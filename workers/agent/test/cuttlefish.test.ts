@@ -39,14 +39,27 @@ name=$(basename "$0")
 printf '%s %s\\n' "$name" "$*" >> "$FAKE_LOG"
 verb=""
 skip=0
+serial=""
 for a in "$@"; do
-  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  if [ "$skip" = 1 ]; then skip=0; serial="$a"; continue; fi
   case "$a" in
     -s) skip=1 ;;
     -*) ;;
     *) verb="$a"; break ;;
   esac
 done
+# D88. A real adb answers only for a serial it has connected, and says so. With adb.serial present
+# the fake does the same, so a device addressed by the wrong serial fails here as it does on a host:
+# cvd 1.57 connects instances as 127.0.0.1:<port>, and the agent asked for 0.0.0.0:<port>.
+if [ "$name" = adb ] && [ -n "$serial" ] && [ -f "$FAKE_DIR/adb.serial" ] && [ "$serial" != "$(cat "$FAKE_DIR/adb.serial")" ]; then
+  echo "adb: device '$serial' not found" >&2
+  exit 1
+fi
+# A real create changes what fleet reports next. cvd.fleet.after-create, when present, becomes the
+# fleet answer the moment create runs.
+if [ "$name" = cvd ] && [ "$verb" = create ] && [ -f "$FAKE_DIR/cvd.fleet.after-create" ]; then
+  cp "$FAKE_DIR/cvd.fleet.after-create" "$FAKE_DIR/cvd.fleet.out"
+fi
 # A getprop is keyed on the PROPERTY as well as the verb, because one device answers several and
 # they are not interchangeable: sys.boot_completed must say 1 while ro.product.cpu.abilist says
 # something else entirely. Without this every getprop shares one answer, and scripting either one
@@ -203,7 +216,7 @@ describe('findFleetInstance', () => {
       }],
     });
     assert.deepEqual(findFleetInstance(json, { adbSerial: '0.0.0.0:6520', localId: 'cf-1', instanceNum: 1 }),
-      { group: 'cvd_1', status: 'Running' });
+      { group: 'cvd_1', status: 'Running', adbSerial: '0.0.0.0:6520' });
   });
 
   test('finds an instance in the flat launch_cvd-era shape', () => {
@@ -211,7 +224,7 @@ describe('findFleetInstance', () => {
       { webrtc_device_id: 'cf-1', adb_serial: '0.0.0.0:6520', status: 'Starting' },
     ]);
     assert.deepEqual(findFleetInstance(json, { adbSerial: '0.0.0.0:6520', localId: 'cf-1', instanceNum: 1 }),
-      { group: undefined, status: 'Starting' });
+      { group: undefined, status: 'Starting', adbSerial: '0.0.0.0:6520' });
   });
 
   test('matches on the webrtc device id when the serial differs', () => {
@@ -238,6 +251,53 @@ describe('findFleetInstance', () => {
     // shape change upstream costs 30 seconds, not a broken worker.
     assert.equal(findFleetInstance('not json at all', { adbSerial: 's', localId: 'l', instanceNum: 1 }), undefined);
     assert.equal(findFleetInstance('{"something":"else"}', { adbSerial: 's', localId: 'l', instanceNum: 1 }), undefined);
+  });
+});
+
+/**
+ * D88. The worker DERIVED each device's adb serial as 0.0.0.0:<port>, and every adb call, the boot
+ * wait and the udid Appium is handed all used it. cvd 1.57 (what Artifact Registry ships today)
+ * connects instances as 127.0.0.1:<port> and says so in cvd fleet. Found on mfarm-cloud on
+ * 2026-12-04: the device booted in 43 s and adb answered, under a serial nobody asked for. A host
+ * on that cvd would boot every device and register none.
+ */
+describe('the adb serial is the one cvd reports (D88)', () => {
+  const fleet = (serial: string | undefined, status: string) => JSON.stringify({
+    groups: [{ group_name: 'cvd_1', instances: [{
+      adb_port: 6520, instance_name: '1', status, ...(serial ? { adb_serial: serial } : {}),
+    }] }],
+  });
+
+  test('a running device cvd reports as 127.0.0.1:6520 is adopted under that serial', async () => {
+    await writeFile(join(dir, 'adb.serial'), '127.0.0.1:6520');
+    await answer('cvd', 'fleet', fleet('127.0.0.1:6520', 'Running'));
+    const d = device();
+    await d.start();
+
+    const all = await calls();
+    assert.equal(all.some((c) => / create /.test(` ${c} `) || /^cvd .*\bstart\b/.test(c)), false,
+      `a running device was rebuilt because adb was asked about the wrong serial:\n${all.join('\n')}`);
+    assert.equal(d.info.adbSerial, '127.0.0.1:6520', 'Appium is handed this as its udid');
+    const adb = all.filter((c) => c.startsWith('adb -s '));
+    assert.ok(adb.length > 0);
+    assert.deepEqual(adb.filter((c) => !c.startsWith('adb -s 127.0.0.1:6520 ')), []);
+  });
+
+  test('a cold boot on a fresh host waits on the serial cvd reports after create', async () => {
+    await writeFile(join(dir, 'adb.serial'), '127.0.0.1:6520');
+    await answer('cvd', 'fleet', '[]');
+    await writeFile(join(dir, 'cvd.fleet.after-create'), fleet('127.0.0.1:6520', 'Running'));
+    await answer('cvd', 'create', 'group:cvd_1|instance(s):1');
+    const d = device();
+    await d.start();
+    assert.equal(d.info.adbSerial, '127.0.0.1:6520');
+  });
+
+  test('an older cvd that reports no serial keeps the derived one', async () => {
+    await answer('cvd', 'fleet', fleet(undefined, 'Running'));
+    const d = device();
+    await d.start();
+    assert.equal(d.info.adbSerial, '0.0.0.0:6520');
   });
 });
 

@@ -25,15 +25,17 @@ CF_REPO="https://github.com/google/android-cuttlefish"
 # we already know can be downloaded, but no build can be DISCOVERED without a browser session on
 # ci.android.com. `cvd fetch` therefore has no unattended path to find an image on its own.
 #
-# 16102939 was read off the grid by hand and both artifacts verified present on 2026-08-18. Pinning
-# it also keeps every device in the farm on one image: two devices drifting onto different builds
-# turns any behavioural difference between them into a debugging problem you did not need.
+# 17087704 is the build cvd chose for itself on 2026-12-04, when the first pin (16102939, read off the
+# grid by hand on 2026-08-18) had been garbage-collected and the listing below had closed. Pinning
+# it keeps every device in the farm on one image: two devices drifting onto different builds turns
+# any behavioural difference between them into a debugging problem you did not need. CI artifacts
+# expire, so a pin is good for months, not forever — the fallback below is what happens after.
 #
 # To move to a different build: open
 #   https://ci.android.com/builds/branches/aosp-android-latest-release/grid?legacy=1
 # pick a green cell under $CF_TARGET whose artifacts include the -img- zip, and either set
 # CF_BUILD_ID=<id> for one run or update this pin.
-CF_PINNED_BUILD_ID="${CF_PINNED_BUILD_ID:-16102939}"
+CF_PINNED_BUILD_ID="${CF_PINNED_BUILD_ID:-17087704}"
 
 c_ok()   { printf '\033[32m  ok\033[0m  %s\n' "$*"; }
 c_info() { printf '\033[36m  ..\033[0m  %s\n' "$*"; }
@@ -351,30 +353,37 @@ for b in d.get("builds", []):
 
   if [ -n "${CF_BUILD_ID:-}" ]; then
     c_ok "using build ${CF_BUILD_ID}"
-  else
-    c_info "resolving newest build that has a published image"
-    CF_BUILD_ID=$(resolve_build_id) \
-      || die "could not find a build with a published image for ${BRANCH}/${CF_TARGET}.
-  The reason is on the lines just above; raw API response is in ${BUILD_LIST_RAW}.
-
-  NOTE: anonymous listing on the v3 build API is being retired, so this search is EXPECTED to fail
-  with a 403. Discovery now needs a browser. Open the grid, pick a green build whose artifacts
-  include ${CF_PRODUCT}-img-<id>.zip, and re-run pinned to it:
-
-      https://ci.android.com/builds/branches/${BRANCH}/grid?legacy=1
-      CF_BUILD_ID=<id> $0
-
-  Pick a build by hand from https://ci.android.com/builds/branches/${BRANCH}/grid — choose a green
-  one that lists ${CF_PRODUCT}-img-<id>.zip among its artifacts — then re-run pinned to it:
-
-      CF_BUILD_ID=<id> $0"
+  elif CF_BUILD_ID=$(resolve_build_id); then
     c_ok "build ${CF_BUILD_ID} has a published image"
+  else
+    # THE LISTING IS GONE, AND cvd NO LONGER NEEDS IT. Anonymous listing on the v3 build API now fails
+    # outright (it did on 2026-12-04, from mfarm-cloud), and this script used to stop here and send a
+    # person to ci.android.com in a browser. cvd 1.57 resolves a bare branch/target itself: on
+    # 2026-12-04 it picked 17087704 and fetched the 3.1 GB image in about a minute, on a host whose
+    # pinned build had expired. The risk the comment above names — the newest build not finished
+    # uploading — is real, so this stays the FALLBACK behind the pin and the probe, and the fetch
+    # below retries. The build it chose is read back and printed, so it can become the next pin.
+    c_warn "no build could be listed; letting cvd fetch the newest build of ${BRANCH} itself"
+    CF_BUILD_ID=""
   fi
 
   c_info "downloading, this is several GB"
-  fetch_once() { cvd fetch --default_build="${CF_BUILD_ID}/${CF_TARGET}" >/tmp/cf_fetch.log 2>&1; }
+  # A build id when one is known; otherwise the branch, which cvd resolves to its newest build.
+  fetch_once() { cvd fetch --default_build="${CF_BUILD_ID:-$BRANCH}/${CF_TARGET}" >/tmp/cf_fetch.log 2>&1; }
   if retry 4 45 "cvd fetch" fetch_once; then
-    c_ok "image fetched via cvd fetch (build ${CF_BUILD_ID})"
+    if [ -z "$CF_BUILD_ID" ]; then
+      CF_BUILD_ID=$(python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+def walk(o):
+    if isinstance(o, dict):
+        if o.get("build_id"): print(o["build_id"]); sys.exit(0)
+        for v in o.values(): walk(v)
+    elif isinstance(o, list):
+        for v in o: walk(v)
+walk(d)' "$WORKDIR/image/fetcher_config.json" 2>/dev/null || true)
+      c_warn "cvd chose build ${CF_BUILD_ID:-?} — pin it (CF_PINNED_BUILD_ID) so every device stays on one image"
+    fi
+    c_ok "image fetched via cvd fetch (build ${CF_BUILD_ID:-?})"
   else
     c_warn "cvd fetch failed; see /tmp/cf_fetch.log"
     rate_limited /tmp/cf_fetch.log \
@@ -443,7 +452,7 @@ Fetch and unpack the host package by hand, then re-run:
 
     cd $WORKDIR/image
     curl -L -o cvd-host_package.tar.gz \\
-      \"${BUILD_API}/builds/${CF_BUILD_ID:-16102939}/${CF_TARGET}/attempts/latest/artifacts/cvd-host_package.tar.gz/url?redirect=true\"
+      \"${BUILD_API}/builds/${CF_BUILD_ID:-17087704}/${CF_TARGET}/attempts/latest/artifacts/cvd-host_package.tar.gz/url?redirect=true\"
     tar xzf cvd-host_package.tar.gz"
 fi
 c_info "host tools: ${HOST_PATH}/bin"
@@ -463,9 +472,24 @@ cvd "$CVD_BOOT" "${PATH_FLAGS[@]}" \
   || die "cvd ${CVD_BOOT} failed. Last lines:
 $(tail -25 /tmp/cf_start.log)"
 
+# THE SERIAL IS CVD'S TO SAY (D88). Older cvd connected the instance as 0.0.0.0:6520, cvd 1.57 as
+# 127.0.0.1:6520, and adb matches the string exactly. This loop asked for 0.0.0.0:6520 and reported
+# "did not reach boot_completed in 300s" about a device that had booted in 43 seconds (mfarm-cloud,
+# 2026-12-04). Read the serial from cvd fleet, and fall back to the old form only if it says none.
+SERIAL=$(cvd fleet 2>/dev/null | python3 -c 'import json,sys
+def walk(o):
+    if isinstance(o, dict):
+        if o.get("adb_serial") and str(o.get("adb_port", "6520")) == "6520": print(o["adb_serial"]); sys.exit(0)
+        for v in o.values(): walk(v)
+    elif isinstance(o, list):
+        for v in o: walk(v)
+try: walk(json.load(sys.stdin))
+except Exception: pass' || true)
+SERIAL=${SERIAL:-0.0.0.0:6520}
+c_info "waiting for ${SERIAL} to report boot_completed"
 BOOTED=no
 for _ in $(seq 1 300); do
-  if adb -s 0.0.0.0:6520 shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then
+  if adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then
     BOOTED=yes; break
   fi
   sleep 1
