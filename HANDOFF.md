@@ -5578,3 +5578,11 @@ when the feature is broken. See issues 37 and 38.
     - `apps/api/test/host-return-log.test.ts` drives the silence, stop and Resume paths through the
       real routes. Past returns are not backfilled.
     - 071 reaches `mfarm-cp` with the next `mfarm-deploy.sh`, which migrates before it restarts.
+
+137. **HOLDING TWO DEVICES SHOWS BOTH (D111).** 2026-12-05. #328, #338.
+    - `heldSessions()` lists every held session, soonest lease first. The header counts them, the
+      sidebar card names the lease that ends first and opens Fleet → Live, every held device's
+      Fleet row offers its cockpit, and the palette opens and releases each by name.
+      `heldSession()` stays for actions that need one device (Apps installs onto it).
+    - "Held" still means held by this org, not by this person; the card says "Your sessions"
+      as it always said "Your session". Whether a person should see only their own is not decided.
