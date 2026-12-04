@@ -5986,6 +5986,36 @@ describe('the infrastructure operations centre', () => {
     assert.ok(mod.commands().some((c: { label: string }) => /Open Infrastructure/.test(c.label)));
   });
 
+  /**
+   * #329: the palette's Go-to list was hand-written and reached five of the ten sidebar pages, so
+   * typing "team" or "settings" answered "Nothing matches that." It is held to the sidebar itself:
+   * every `data-route` button in the markup must have a palette command that goes there.
+   */
+  test('the palette reaches every page in the sidebar, and Fleet\'s tabs by their names', async () => {
+    const html = await readFile(join(PUBLIC, 'index.html'), 'utf8');
+    const routes = [...html.matchAll(/class="navitem" data-route="([a-z]+)"/g)].map((m) => m[1]);
+    assert.ok(routes.length >= 10, `only ${routes.length} sidebar routes were read from the markup`);
+    seed({ name: 'fleet' });
+    mod.state.me.operator = true;
+    const cmds = mod.commands();
+    const loc = (globalThis as any).location;
+    for (const route of routes) {
+      const page = mod.NAV_PAGES.find((p: { route: string }) => p.route === route);
+      assert.ok(page, `the sidebar has ${route} and the palette's page list does not`);
+      const cmd = cmds.find((c: { label: string }) => c.label === `Open ${page.label}`);
+      assert.ok(cmd, `no palette command opens ${page.label}`);
+      loc.hash = '';
+      cmd.run();
+      assert.equal(loc.hash, `#/${route}`, `"Open ${page.label}" went somewhere else`);
+    }
+    // The tabs by the words on them, and the words they used to have still find them.
+    const live = cmds.find((c: { label: string }) => c.label === 'Fleet: Live');
+    assert.ok(live && live.aliases.includes('sessions'));
+    assert.ok(cmds.some((c: { label: string }) => c.label === 'Fleet: Waiting'));
+    assert.ok(!cmds.some((c: { label: string }) => /^Open (Devices|Sessions|Queue)$/.test(c.label)),
+      'the old names are back as labels');
+  });
+
   test('the markup hides the nav item until the chrome unhides it', async () => {
     const html = await readFile(join(PUBLIC, 'index.html'), 'utf8');
     const item = html.slice(html.indexOf('id="nav-infra"') - 200, html.indexOf('id="nav-infra"') + 260);
@@ -6994,6 +7024,30 @@ describe('the cockpit is a workspace (ADR-0041)', () => {
     const selected = tabs.children.filter((t: any) => t.getAttribute('aria-selected') === 'true');
     assert.equal(selected.length, 1);
     assert.match(textOf(selected[0]), /Logs/);
+  });
+
+  /**
+   * #336: a screenshot taken in the cockpit showed under "Captured this session" while the tab said
+   * Evidence 0, and the card claimed "There is no artifact store yet", which the farm has had since
+   * the execution engine.
+   */
+  test('a capture taken here is counted on the Evidence tab, and the card says only what is true', () => {
+    seed({ name: 'cockpit', id: 'sess-1' });
+    mod.state.inspect = { on: false, nodes: [], picked: null, at: null, loading: false, error: null };
+    mod.state.dock = 'logs';
+    mod.state.artifacts = { sessionId: 'sess-1', items: [], failures: [], results: [], loaded: true };
+    mod.state.shots = [{ takenAt: '2026-12-05T10:00:00.000Z', url: 'data:image/png;base64,AAAA', contentType: 'image/png' }];
+    try {
+      const tree = mod.SCREENS.cockpit();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const evidence = findByClass(tree, 'ws-tabs').children.find((t: any) => /Evidence/.test(textOf(t)));
+      assert.equal(findByClass(evidence, 'ws-count')?.textContent, '1', `the tab reads: ${textOf(evidence)}`);
+      const text = textOf(tree);
+      assert.doesNotMatch(text, /no artifact store/, 'the card says the farm has no artifact store');
+      assert.match(text, /a reload, or leaving this session, loses them/);
+    } finally {
+      mod.state.shots = [];
+    }
   });
 
   test('Inspector is a tab only on a device that can fill it', () => {
