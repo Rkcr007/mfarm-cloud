@@ -75,6 +75,10 @@ REGION="${REGION:-lab}"
 
 say "Writing $ENV_FILE"
 umask 077
+# `.state/` is made by farm-up.sh, which a DEVICE HOST never runs: the first farm's lab had one only
+# because it began as an all-in-one box. The first fresh device host (mfarm-cloud, 2026-12-04) had a
+# token in `secrets/` and no `.state/`, and this script died here with "No such file or directory".
+mkdir -p "$STATE_DIR"
 cat > "$ENV_FILE" <<ENV
 CONTROL_PLANE_URL=$CONTROL_PLANE_URL
 WORKER_REGISTRATION_TOKEN=$(cat "$SECRETS_DIR/worker_registration_token")
