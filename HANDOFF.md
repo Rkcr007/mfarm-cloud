@@ -5570,3 +5570,11 @@ when the feature is broken. See issues 37 and 38.
       the farm: the cost trend reads 0h on idle days, an unlabelled key is refused inside the
       dialog, and both CLI commands name `https://farm.mfarm.app`. The session-page and
       device-page fixes need the lab running to see.
+
+136. **A DEVICE BACK FROM ITS HOST SAYS SO (D110, MIGRATION 071).** 2026-12-05. #328, #330.
+    - The three functions that give a host's devices back now log a `recovered` row per device,
+      source `host`, rewritten from their live definitions (invariant 8). The console says "Back in
+      service — its host returned" for it, not "health check passed".
+    - `apps/api/test/host-return-log.test.ts` drives the silence, stop and Resume paths through the
+      real routes. Past returns are not backfilled.
+    - 071 reaches `mfarm-cp` with the next `mfarm-deploy.sh`, which migrates before it restarts.
