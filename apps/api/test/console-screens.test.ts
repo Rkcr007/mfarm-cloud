@@ -220,6 +220,9 @@ function aiState(over: Record<string, unknown> = {}) {
   const run = aiRun();
   return {
     runs: [run], loaded: true, loading: false, busy: false, stepN: null,
+    // The console's own state always has it; without it `checkWatchedRuns` throws, and a test that
+    // runs the poll stops at that line instead of reaching the branch it is about.
+    watch: {},
     pricing: {
       configured: true, currency: '₹', diagnoseEstimateInr: 12,
       profiles: { flash: { estimateInr: 4, stepCap: 40 }, pro: { estimateInr: 9, stepCap: 80 } },
@@ -2192,6 +2195,40 @@ describe('the fleet', () => {
       }
     });
 
+    /**
+     * #333: the quarantine went through, the toast said so, and the page went on saying AVAILABLE
+     * and offering Start session. The page draws the device from its detail read first, and the
+     * action refreshed only the list.
+     */
+    test('after a quarantine goes through, the page stops offering the device', async () => {
+      const quarantined = {
+        ...mod.state.devices[0], state: 'QUARANTINED',
+        quarantine: { at: new Date().toISOString(), reason: 'screen is black', source: 'operator' },
+      };
+      const real = (globalThis as any).fetch;
+      (globalThis as any).fetch = async (_url: string, init: any = {}) => {
+        const payload = init.method === 'POST'
+          ? { quarantined: true, detail: 'Out of the pool.' }
+          : { device: quarantined, devices: [quarantined], forgotten: [], available: 0, events: [] };
+        return { ok: true, status: 200, text: async () => JSON.stringify(payload) };
+      };
+      try {
+        const before = devicePage();
+        assert.ok(findByText(before, 'Start session'), 'the fixture should start out offering a session');
+        findByText(before, 'Quarantine device').click();
+        findByClass(dialog(), 'input').value = 'screen is black';
+        findByText(dialog(), 'Quarantine').click();
+        await settle();
+        const after = mod.SCREENS.device('dev-1');
+        assert.equal(findByText(after, 'Start session'), null,
+          'a session is still offered on a device the allocator will refuse');
+        assert.equal(findByText(after, 'Quarantine device'), null, 'it offers to quarantine it again');
+      } finally {
+        (globalThis as any).fetch = real;
+        mod.closeOverlays();
+      }
+    });
+
     test('a key with no label is refused inside the dialog, and nothing is created', async () => {
       const net = serve(async () => ({ status: 200, body: { key: { plaintextShownOnce: 'mfk_x', label: 'x' } } }));
       try {
@@ -2206,6 +2243,104 @@ describe('the fleet', () => {
         net.restore();
         mod.closeOverlays();
       }
+    });
+  });
+
+  /**
+   * #334: releasing a quarantine and resuming recovery list STEPS, and both were headed "This will
+   * remove", so the dialog read "This will remove: the host is asked to reset the device".
+   */
+  describe('a dialog listing steps does not call them removals', () => {
+    const dialogText = () => textOf((globalThis as unknown as {
+      document: { getElementById(id: string): unknown };
+    }).document.getElementById('dialog'));
+
+    test('Recover on a quarantined device says what happens', () => {
+      seed({ name: 'fleet' });
+      mod.state.devices = [{
+        ...mod.state.devices[0], state: 'QUARANTINED',
+        quarantine: { at: new Date().toISOString(), reason: 'adb keeps dropping', source: 'operator' },
+      }];
+      mod.state.sessions = [];
+      try {
+        const recover = findByText(mod.SCREENS.fleet(), 'Recover');
+        assert.ok(recover, 'a quarantined device on a running host should offer Recover');
+        recover.click();
+        assert.match(dialogText(), /What happens/);
+        assert.doesNotMatch(dialogText(), /This will remove/);
+      } finally {
+        mod.closeOverlays();
+      }
+    });
+
+    test('Resume recovery says what happens', () => {
+      const { device } = seed({ name: 'device', id: 'dev-1' });
+      mod.state.deviceDetail = { id: 'dev-1', loaded: true, device: { ...device, state: 'CLEANING',
+        resetEscalation: { at: new Date().toISOString(), reason: 'reset did not complete after 3 attempts', attempts: 3 } } };
+      try {
+        findByText(mod.SCREENS.device('dev-1'), 'Resume recovery').click();
+        assert.match(dialogText(), /What happens/);
+        assert.doesNotMatch(dialogText(), /This will remove/);
+      } finally {
+        mod.closeOverlays();
+      }
+    });
+  });
+
+  /**
+   * #331: "Host last seen" kept growing on an open device page while the host beat every ten
+   * seconds, because nothing re-read the device. These run one turn of the real poll.
+   */
+  describe('a device page left open keeps its device current', () => {
+    const fresh = new Date().toISOString();
+    const serve = () => {
+      const urls: string[] = [];
+      const real = (globalThis as any).fetch;
+      (globalThis as any).fetch = async (url: string) => {
+        urls.push(String(url));
+        const device = { ...mod.state.devices[0], hostLastSeenAt: fresh };
+        const payload = { device, devices: [device], forgotten: [], available: 1, events: [],
+          sessions: [], actions: [], hosts: [], aiRuns: [] };
+        return { ok: true, status: 200, text: async () => JSON.stringify(payload) };
+      };
+      return { urls, restore: () => { (globalThis as any).fetch = real; } };
+    };
+    const openFor = (ageMs: number) => {
+      const { device } = seed({ name: 'device', id: 'dev-1' });
+      mod.state.deviceDetail = { id: 'dev-1', loaded: true, fetchedAt: Date.now() - ageMs,
+        device: { ...device, hostLastSeenAt: new Date(Date.now() - 5 * 60_000).toISOString() } };
+    };
+
+    test('a detail older than ten seconds is read again, with its quarantine history', async () => {
+      openFor(20_000);
+      const net = serve();
+      try {
+        await mod.pollOnce();
+        assert.ok(net.urls.includes('/v1/devices/dev-1'), `the poll never re-read the device: ${net.urls.join(' ')} (${mod.state.error ?? 'no error'})`);
+        assert.ok(net.urls.includes('/v1/devices/dev-1/quarantine-log'));
+        assert.equal(mod.state.deviceDetail.device.hostLastSeenAt, fresh);
+      } finally {
+        net.restore();
+      }
+    });
+
+    test('a detail read moments ago is left alone', async () => {
+      openFor(2_000);
+      const net = serve();
+      try {
+        await mod.pollOnce();
+        assert.ok(!net.urls.includes('/v1/devices/dev-1'), 'it re-read a detail two seconds old');
+      } finally {
+        net.restore();
+      }
+    });
+
+    test('a newer read repaints the page', () => {
+      openFor(0);
+      const before = mod.pollSignature();
+      mod.state.deviceDetail = { ...mod.state.deviceDetail,
+        device: { ...mod.state.deviceDetail.device, hostLastSeenAt: fresh } };
+      assert.notEqual(mod.pollSignature(), before, 'a new "Host last seen" would never reach the screen');
     });
   });
 
@@ -6813,6 +6948,31 @@ describe('the cockpit is a workspace (ADR-0041)', () => {
     assert.ok(device && findByClass(grid, 'ws-dock'));
     assert.ok(findByClass(device, 'devpanel'), 'the stage belongs to the device panel');
     assert.equal(findByClass(tree, 'rail'), null, 'the six-card rail is back');
+  });
+
+  /**
+   * #337: the Connect tab showed `ws://10.160.0.2:8080`, the host's address inside the VPC. Nobody
+   * outside can dial it, an HTTPS page cannot open plain ws://, and it told every tenant the farm's
+   * internal addressing.
+   */
+  test('Connect gives the public data-plane address, and the internal one only to an operator', () => {
+    const connect = (operator: boolean) => {
+      seed({ name: 'cockpit', id: 'sess-1' });
+      mod.state.me.operator = operator;
+      // `fetchedAt: 0` makes the token too old to dial, so the render opens no socket.
+      mod.state.detail = { ...mod.state.detail, fetchedAt: 0, dataPlane: {
+        endpoint: 'ws://10.160.0.2:8080', browserEndpoint: '/dp/host-1', token: 'made-up', expiresInSeconds: 120 } };
+      mod.state.inspect = { on: false, nodes: [], picked: null, at: null, loading: false, error: null };
+      return textOf(mod.SCREENS.cockpit());
+    };
+    const tenant = connect(false);
+    assert.match(tenant, /wss:\/\/farm\.test\/dp\/host-1/);
+    assert.doesNotMatch(tenant, /10\.160\.0\.2/, 'a tenant was shown the farm\'s internal address');
+    const operator = connect(true);
+    assert.match(operator, /wss:\/\/farm\.test\/dp\/host-1/);
+    assert.match(operator, /on the farm.s network/);
+    assert.match(operator, /ws:\/\/10\.160\.0\.2:8080/);
+    assert.equal(mod.dataPlaneAddress('http://127.0.0.1:8080/dp/h'), 'ws://127.0.0.1:8080/dp/h');
   });
 
   test('every panel is built and exactly one is in front', () => {
