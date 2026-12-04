@@ -101,10 +101,11 @@ Stopped VMs still bill for disks. Only deleting the disks stops that, and that t
 This is not the resting state. `gcloud billing projects describe mfarm-lab` answers
 `billingEnabled: False`, and every Compute read is refused, so neither machine can be started or
 read. The last log line either machine wrote is from 2026-11-16 at 14:21 UTC. `farm.mfarm.dev` does
-not resolve, because its DNS zone is in the same project. Until billing is restored (#320), the
-console, the hub and every link into them are down, including the always-on half that ADR-0006
-exists for. Google deletes a closed account's resources after a grace period of about 30 days; the
-billing page gives the real date.
+not resolve, because its DNS zone is in the same project. The console, the hub and every link into
+them are down, including the always-on half that ADR-0006 exists for. **This project is not coming
+back:** the owner is moving the farm to a new GCP project on a new account (#320), and Google deletes
+the old one's resources about 30 days after the account closed. #320 lists what has to come out of
+it first.
 
 *Before that, read from `gcloud` on 2026-10-30: `mfarm-cp` RUNNING, and `mfarm-lab` TERMINATED since
 2026-10-10 15:06 UTC. That was the resting state, and it held until 2026-11-16.*
@@ -185,8 +186,8 @@ Several of them are closed, and their numbers are referenced elsewhere, so they 
 | 13 | The tunnel gauge counts an enrolled laptop (D84). While one is connected, `farm-check.sh` cannot tell whether the device host's tunnel is up, reports the resting farm as not live, and `MfarmLiveViewHasNoAgent` cannot fire | A gauge of fleet tunnels only, read by `verify-live.sh` and the alert |
 | 14 | The device host still has Fastify 5.12.0. The agent runs out of that machine's checkout, so the update to 5.12.7 (2026-10-30) does not reach it by itself | The lab up: `cd ~/mfarm && git pull -q && ./deploy/worker-deploy.sh`, the same visit as row 12 |
 | 15 | ~~Renew the control plane's registry login~~ **Done 2026-10-31.** Left: a signal for `released=denied` that does not wait for a merge, so the next expiry is not silent (D85) | Building |
-| 16 | **Restore billing on the GCP project (2026-12-04).** Both machines have been off since 2026-11-16, and Google deletes a closed account's resources after a grace period. After it: start `mfarm-cp` by hand, check its registry login (D85), run `check-deployed.sh` | The owner (#320) |
-| 17 | MFarm Arc, Phase 0 (#316): the plan is mapped onto the code in [`ARC_REPO_MAP.md`](ARC_REPO_MAP.md); next, its decisions as ADRs from 0054, then the bake-offs | P0-2 needs #321 answered; the bake-offs need row 16 |
+| 16 | **Move the farm to a new GCP project on a new account (2026-12-04).** Both machines have been off since 2026-11-16 and the old project is not coming back. First save its newest database backup and the `mfarm.dev` domain's management; then bring the farm up in the new project (`MFARM_PROJECT`), and decide whether to restore that backup or start fresh | The owner's new project (#320) |
+| 17 | MFarm Arc, Phase 0 (#316): the plan is mapped onto the code in [`ARC_REPO_MAP.md`](ARC_REPO_MAP.md); next, its decisions as ADRs from 0054, then the bake-offs. The repository stays public for now (#321) | P0-2 needs nothing; the bake-offs need row 16 |
 
 ### 1. Decide whether a four-device farm goes in front of a second team
 

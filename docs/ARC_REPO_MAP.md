@@ -28,8 +28,12 @@ GCP project, and every Compute read is refused. No machine has written a log lin
 14:21 UTC. `farm.mfarm.dev` does not resolve, because its DNS zone is in the same project, and the
 control plane's address does not answer HTTPS. Nothing in this repository recorded it until now.
 
-Restoring billing is the owner's step (#320). Google deletes a closed account's resources after a
-grace period of about 30 days, which would be around 2026-12-16; the billing page gives the real date.
+**The old project is not coming back** (decided 2026-12-04, #320). The owner is creating a new
+Google account with its own credit and a new GCP project, and the farm is rebuilt there from this
+repository; the farm scripts take the project as `MFARM_PROJECT`. Before Google deletes the old
+project (about 30 days after the account closed), its newest database backup and the management of
+the `mfarm.dev` domain need to come out of it. #320 lists what moves, what is lost, and the choice
+between restoring the backup and starting fresh.
 
 That blocks every task that needs a device: P0-3, P0-4, P0-5, the traced run in P0-6, and P0-8.
 **A physical phone does not get around it**, because its agent reaches the farm through the control
@@ -39,11 +43,12 @@ Waiting on people in Phase 0:
 
 | Issue | Needed | Blocks |
 |---|---|---|
-| #320 | Billing restored on the GCP project | P0-3, P0-4, P0-5, P0-6, P0-8 |
-| #321 | The repository made private, or D-01 restated for a public MIT repository (§4, A3) | P0-2 |
+| #320 | A new GCP project on a new account, with billing linked | P0-3, P0-4, P0-5, P0-6, P0-8 |
 | #281 (N1) | A staging build that allows screen capture, and a production build | P0-3, P1-9 |
 | #282 (N2) | Tickets, tasks and journeys from the pilot, kept outside this repository | P0-4, P0-5, P0-7 |
 | #289 (N9) | Whether a second engineer joins | The timeline |
+
+#321 (private or public) was answered on 2026-12-04, so nothing blocks P0-2 (§4, A3).
 
 ---
 
@@ -132,8 +137,13 @@ unless it is turned off.
 
 **A3. "Not open source" (D-01), against this repository.** The repository is public and its
 `LICENSE` is MIT, so everything Arc commits here is published under MIT.
-*Proposed:* the owner chooses (#321) between making the repository private before feature code
-lands, and restating D-01 as "not sold; the code is public; pilot material never enters it".
+**Decided 2026-12-04 (#321): public, for now.** The owner's rule was to go private only if nothing
+broke, and three things would. GitHub Free gives private repositories about 2,000 Actions minutes a
+month and then blocks usage; a merged PR uses about 19 to 36, and September merged 179. A private
+action owned by a personal account can be used only by that user's repositories, so the pilot's CI
+could not use `action.yml`. And the farm fetches `main` without credentials. D-01 therefore reads:
+not sold; the code is public under MIT; pilot material never enters the repository, its issues or
+its PRs. The P0-2 ADR records it.
 
 **A4. "In-house, with no billing" (D-01), against ADR-0043 and ADR-0046.** The AI line charges each
 call at its list price times three (`AI_MARGIN = 3` in `ai/pricing.ts`), against a monthly budget in
@@ -159,8 +169,8 @@ default. Temporal only if the P0-2 ADR shows that this cannot hold an approval w
 **A7. A public endpoint for webhooks, against ADR-0006.** The plan's integration notes put a GCP load
 balancer with Cloud Armor in front of the gateway, which is a new paid resource.
 *Proposed:* webhooks arrive at the API behind the existing Caddy, verified by signature and rate
-limited. Slack over Socket Mode needs no inbound endpoint at all. Neither works until #320 is
-resolved, because the DNS zone is in the same project.
+limited. Slack over Socket Mode needs no inbound endpoint at all. Neither works until the farm is
+rebuilt in its new project (#320).
 
 **A8. Integration credentials, against ADR-0045.** The plan keeps credentials as named secrets. A
 named secret is an org's value that is typed into a device and **never read back by anyone**; a Slack
