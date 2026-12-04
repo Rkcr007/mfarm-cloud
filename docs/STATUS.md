@@ -345,7 +345,7 @@ Bounded and deliberate after ADR-0027. Worth revisiting only if hot-plug becomes
 | Migrations | 70, numbered to 070. The control plane serves `7b42d21` (`check-deployed.sh`, 2026-10-31); the device host was stopped, so its checkout was not read |
 | Decisions | 52 ADRs, numbered to 0053 (there is no 0013) |
 | Merged PRs | 279, as of #279 (2026-10-31). None closed unmerged |
-| Defects | 85 recorded, **81 fixed, 4 open** (D80, D81, D84, D85) — counted from the register's status column on 2026-10-31. Three of the fixed (D74 to D76) are not recorded as watched on the farm |
+| Defects | 86 recorded, **82 fixed, 4 open** (D80, D81, D84, D85) — counted from the register's status column on 2026-12-04; D86 (a fresh control plane could not come up) was found and fixed on the rebuild. Three of the fixed (D74 to D76) are not recorded as watched on the farm |
 | Fleet | 4 Cuttlefish + 2 physical handsets: the OnePlus 8T (working), the `SM-S918B` (quarantined) |
 | Cold boot | ~30s per device |
 | Live view | 49–53 fps, ~39ms round trip, direct path; a phone 60 fps, ~74 ms input to first frame direct, ~175 ms relayed |

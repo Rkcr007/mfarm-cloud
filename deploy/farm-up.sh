@@ -169,7 +169,7 @@ note "ok"
 
 # ---------------------------------------------------------------- 3. control plane
 #
-# Build first, start second, with a permissions step in between — the three cannot be collapsed into
+# Image first, start second, with a permissions step in between — the three cannot be collapsed into
 # `up -d --build`, and the reason is a trap worth stating plainly.
 #
 # COMPOSE BIND-MOUNTS FILE SECRETS WITH THE HOST FILE'S OWNERSHIP AND MODE, AND SILENTLY IGNORES THE
@@ -182,13 +182,21 @@ note "ok"
 #
 # The uid is read back OUT of the image rather than hardcoded, so a base-image change that moves
 # `node` cannot reintroduce this quietly.
-say "Building the API image"
-docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" build
+#
+# The image is RESOLVED, not built by compose: the compose file has had no `build:` since 8a8245c, so
+# `docker compose build` built nothing and this script then looked for a `mfarm-api:latest` that no
+# fresh machine has (D86). Pulled from the registry for this checkout's commit when it can be, built
+# here under the same name when it cannot, and written into deploy/.env as MFARM_IMAGE.
+say "The API image"
+# shellcheck source=deploy/lib/resolve-image.sh
+. "$DEPLOY_DIR/lib/resolve-image.sh"
+mfarm_resolve_image "$REPO_ROOT" "$ENV_FILE" || die "could not pull or build the API image"
+export MFARM_IMAGE="$MFARM_RESOLVED_IMAGE"
 
 say "Granting the API user access to its secrets"
 sudo -n true 2>/dev/null || die "passwordless sudo is needed to chown the secrets to the container's uid"
-api_uid="$(docker run --rm --entrypoint id "mfarm-api:${MFARM_VERSION:-latest}" -u 2>/dev/null || echo '')"
-[ -n "$api_uid" ] || die "could not read the API image's uid; is mfarm-api:${MFARM_VERSION:-latest} built?"
+api_uid="$(docker run --rm --entrypoint id "$MFARM_IMAGE" -u 2>/dev/null || echo '')"
+[ -n "$api_uid" ] || die "could not read the API image's uid from $MFARM_IMAGE"
 # Owner = the container's user (read), group = whoever runs this script (read). Never world: the
 # signing key's private half is in here, and the worker's registration token beside it.
 sudo chown "$api_uid:$(id -g)" "$SECRETS_DIR"/*

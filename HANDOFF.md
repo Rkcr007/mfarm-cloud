@@ -5436,3 +5436,9 @@ when the feature is broken. See issues 37 and 38.
     - **Not done yet:** the control plane's software, the device host, and any verification. The
       `mfarm-api` image is still private on ghcr, so auto-deploy needs a `read:packages` token again
       unless the owner makes it public.
+    - **D86, found by the rebuild and fixed in the same PR.** The first `farm-up.sh --no-worker` on
+      `mfarm-cp` stopped at "could not read the API image's uid", with no image on the machine at
+      all. `docker compose build` has built nothing since 8a8245c removed the compose file's
+      `build:`, and `farm-up.sh` then looked for a `mfarm-api:latest` that only the first farm's old
+      control plane still had. `deploy/lib/resolve-image.sh` now pulls or builds the checked-out
+      commit's image and writes `MFARM_IMAGE` into `deploy/.env`.
