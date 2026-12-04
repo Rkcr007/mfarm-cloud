@@ -818,6 +818,11 @@ export async function costSnapshot(allHosts: HostSnapshot[]): Promise<CostSnapsh
      * of vanishing. A trend line that silently skips its cheapest days is a trend line that slopes
      * the wrong way.
      *
+     * AND THE SUM IS FILTERED TO REAL INTERVALS, because GREATEST and LEAST IGNORE NULLS (#343). The
+     * LEFT JOIN gives an idle day one row of NULLs, and `LEAST(now(), day + 1 day) - GREATEST(NULL,
+     * day)` is the whole day. Unfiltered, a week the farm was off read 24 powered hours a day at no
+     * cost, because the NULL hostname has no rate.
+     *
      * Per host because each host is priced at its own rate, and fleet hosts only because the ledger
      * records every machine that beats — it is a record of powered TIME, and an enrolled laptop's
      * time is not the farm's money. Retired fleet hosts stay in: what a machine cost last week is
@@ -832,7 +837,7 @@ export async function costSnapshot(allHosts: HostSnapshot[]): Promise<CostSnapsh
               COALESCE(SUM(EXTRACT(EPOCH FROM (
                 LEAST(COALESCE(i.ended_at, now()), d.day + interval '1 day')
                 - GREATEST(i.started_at, d.day)
-              ))), 0)::text AS seconds
+              ))) FILTER (WHERE i.started_at IS NOT NULL), 0)::text AS seconds
          FROM days d
          LEFT JOIN (
            SELECT p.started_at, p.ended_at, h.hostname

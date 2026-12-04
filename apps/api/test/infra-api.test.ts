@@ -307,6 +307,36 @@ describe('cost', () => {
     }
   });
 
+  test('a day on which no fleet host was powered reads zero hours, not twenty-four (#343)', async () => {
+    // GREATEST and LEAST IGNORE NULLS. The trend's LEFT JOIN gives a day with no interval one row of
+    // NULLs, and `LEAST(COALESCE(NULL, now()), day + 1 day) - GREATEST(NULL, day)` is the whole day:
+    // the farm was off for a week and the chart said it ran around the clock, at no cost.
+    //
+    // The idle days are read from the ledger rather than assumed, because the trend is farm-wide and
+    // the database is shared: an equality on a total that other files feed is a test that drifts.
+    // Read before and after, and only days idle at both ends are judged. Today is left out because
+    // other suites power hosts on now.
+    const idleDays = () => withSystem(async (c) => (await c.query<{ day: Date }>(
+      `SELECT d.day FROM generate_series(date_trunc('day', now()) - interval '13 days',
+                                         date_trunc('day', now()) - interval '1 day',
+                                         interval '1 day') AS d(day)
+        WHERE NOT EXISTS (
+          SELECT 1 FROM host_power_intervals p JOIN hosts h ON h.id = p.host_id
+           WHERE h.org_id IS NULL
+             AND p.started_at < d.day + interval '1 day'
+             AND COALESCE(p.ended_at, now()) > d.day)`)).rows.map((r) => r.day.toISOString().slice(0, 10)));
+    const idleBefore = await idleDays();
+    const { cost } = (await overview()).json();
+    const idleAfter = await idleDays();
+    const idle = idleBefore.filter((d) => idleAfter.includes(d));
+    assert.ok(idle.length > 0, 'every day of the fortnight had power, so this test is judging nothing');
+    for (const date of idle) {
+      const day = cost.trend.find((d: { date: string }) => d.date === date);
+      assert.deepEqual({ date, poweredHours: day?.poweredHours, cost: day?.cost },
+        { date, poweredHours: 0, cost: 0 });
+    }
+  });
+
   test('a host that was never on has no utilisation figure — null, not 0%', async () => {
     const h = hostIn((await overview()).json(), muteHost);
     assert.equal(h.utilisationPct, null,
