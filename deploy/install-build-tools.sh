@@ -33,6 +33,8 @@ die() { printf '\n\033[31mFAILED: %s\033[0m\n' "$*" >&2; exit 1; }
 
 [ -d "$ANDROID_HOME" ] || die "no SDK at $ANDROID_HOME — run spikes/bootstrap_cuttlefish.sh first"
 
+# `-x` is tested as the user who runs this, which is the worker's user, so a root-only aapt2 (see
+# step 3) falls through and gets its permissions repaired rather than being called present.
 if [ -x "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/aapt2" ] \
    && [ -f "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/lib/apksigner.jar" ]; then
   note "build-tools $BUILD_TOOLS_VERSION already present at $ANDROID_HOME"
@@ -81,8 +83,17 @@ sudo env JAVA_HOME="$JAVA_HOME" "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "build-
 
 aapt2="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/aapt2"
 signer="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/lib/apksigner.jar"
-[ -x "$aapt2" ] || die "aapt2 missing after install"
+[ -e "$aapt2" ] || die "aapt2 missing after install"
 [ -f "$signer" ] || die "apksigner.jar missing after install"
+
+# ROOT INSTALLS IT, SOMEONE ELSE RUNS IT. The sdkmanager in cmdline-tools 24 (the one that arrives
+# as the "Android CLI") writes build-tools' binaries as rwxr--r-- root, where older ones honoured
+# the umask. Appium runs as the worker's user, not root, so aapt2 was on disk and could not be
+# executed — the same `upstream_rejected` as having no build-tools at all. Found on mfarm-cloud's
+# device host, 2026-12-04, by the check below, which then reported it as "missing". `a+rX` adds
+# execute only where the owner already has it, so the data files stay non-executable.
+sudo chmod -R a+rX "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+[ -x "$aapt2" ] || die "aapt2 is installed but $(id -un) cannot execute it: $(stat -c '%A %U' "$aapt2")"
 note "$("$aapt2" version)"
 note "apksigner.jar present"
 
