@@ -1246,6 +1246,28 @@ function lease(sess) {
 
 const webdriverUrl = () => `${location.origin}/wd/hub`;
 
+/**
+ * THE CLI COMMANDS THIS CONSOLE PRINTS NAME THIS FARM (#344).
+ *
+ * They used to say only `npx @mfarm/cli tunnel …`, which dials the CLI's built-in default control
+ * plane, not the farm whose page you copied it from, and the tunnel one left out the key it cannot
+ * start without. The page knows its own origin, so it says it.
+ *
+ * `@latest`, because npx reuses whatever copy it cached last, and a cached CLI from before a command
+ * existed answers "unknown command" for a command the page just told you to run. `CLI_NEEDS` is the
+ * first release that has `tunnel` and `mcp`. It is a fact about the package, so it stays true when
+ * that release is published, where "not on npm yet" would quietly become a lie.
+ */
+export const CLI_NEEDS = '0.2.0';
+export const tunnelCommand = (origin = location.origin) =>
+  `MFARM_API_URL=${origin} MFARM_API_KEY=mfk_… npx @mfarm/cli@latest tunnel --name staging --allow '*.internal'`;
+export const mcpCommand = (origin = location.origin) =>
+  `claude mcp add mfarm --env MFARM_API_URL=${origin} --env MFARM_API_KEY=mfk_… -- npx -y @mfarm/cli@latest mcp`;
+/** Said under both commands. A version check a person can run beats a promise about npm. */
+const cliNeedsLine = () => h('p', { class: 'caption mt-sm' },
+  `Needs @mfarm/cli ${CLI_NEEDS} or later. `, h('code', { class: 'mono', text: 'npx @mfarm/cli@latest --version' }),
+  ' prints the one npm serves.');
+
 /* ---------------------------------------------------------------------------- data */
 
 async function refreshDevices() {
@@ -12055,7 +12077,8 @@ function screenTunnels() {
           h('p', { class: 'caption' },
             'Run this on a machine that can already reach your staging environment. It dials out '
             + '\u2014 nothing listens, and no inbound port is opened.'),
-          copyrow('npx @mfarm/cli tunnel --name staging --allow \'*.internal\'', 'Copy'),
+          copyrow(tunnelCommand(), 'Copy'),
+          cliNeedsLine(),
           h('p', { class: 'caption mt-md' },
             'Then set ', h('code', { class: 'mono', text: 'mfarm:tunnel' }),
             ' to the name in your capabilities, and the device\u2019s traffic goes through it.'),
@@ -12763,7 +12786,8 @@ function aiNewRun(off) {
       + 'scripted suite on the hub.' }),
     h('p', { class: 'caption mt-sm', text: 'Claude Code, Cursor or any MCP client can borrow a device and drive '
       + 'it itself. Register the MFARM server once:' }),
-    copyrow('claude mcp add mfarm --env MFARM_API_KEY=mfk_… -- npx -y @mfarm/cli mcp', 'Copy'));
+    copyrow(mcpCommand(), 'Copy'),
+    cliNeedsLine());
 
   return [form, about];
 }

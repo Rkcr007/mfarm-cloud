@@ -5383,7 +5383,7 @@ describe('the tunnels screen', () => {
     mod.state.tunnels = { items: [], loaded: true, loading: false };
     const text = textOf(mod.SCREENS.tunnels());
     assert.match(text, /No tunnels yet/);
-    assert.match(text, /npx @mfarm\/cli tunnel/, 'the way to have one is to run the client');
+    assert.match(text, /npx @mfarm\/cli@latest tunnel/, 'the way to have one is to run the client');
   });
 
   /**
@@ -5407,6 +5407,37 @@ describe('the tunnels screen', () => {
     const text = textOf(mod.SCREENS.tunnels());
     assert.match(text, /staging/, 'a member can still see what is routing');
     assert.ok(!/Forget/.test(text), 'removing one is an owner or admin decision');
+  });
+
+  /**
+   * THE COMMANDS THE CONSOLE PRINTS MUST REACH THE FARM THEY WERE COPIED FROM (#344). They said only
+   * `npx @mfarm/cli tunnel …`, which dials the CLI's built-in default, and the tunnel one left out the
+   * key it cannot start without. Found by pressing Copy and running it.
+   */
+  test('both CLI commands name this farm and the key, and say which CLI has them', () => {
+    seed({ name: 'tunnels' });
+    mod.state.tunnels = { items: [], loaded: true, loading: false };
+    const tunnels = textOf(mod.SCREENS.tunnels());
+    assert.ok(tunnels.includes("MFARM_API_URL=https://farm.test MFARM_API_KEY=mfk_… npx @mfarm/cli@latest tunnel --name staging"),
+      `the tunnel command does not name this farm: ${tunnels}`);
+    assert.ok(tunnels.includes(`Needs @mfarm/cli ${mod.CLI_NEEDS} or later`));
+
+    seed({ name: 'ai', lens: 'new' });
+    const ai = textOf(mod.SCREENS.ai());
+    assert.ok(ai.includes('--env MFARM_API_URL=https://farm.test --env MFARM_API_KEY=mfk_… -- npx -y @mfarm/cli@latest mcp'),
+      'the MCP command does not name this farm');
+    assert.ok(ai.includes(`Needs @mfarm/cli ${mod.CLI_NEEDS} or later`));
+  });
+
+  test('the CLI version the console asks for is one this repository has reached', async () => {
+    // Read, not restated: a console that asks for a release the CLI never reaches sends people
+    // looking for a version that does not exist.
+    const { readFile } = await import('node:fs/promises');
+    const cli = JSON.parse(await readFile(new URL('../../cli/package.json', import.meta.url), 'utf8'));
+    const parts = (v: string) => v.split('.').map(Number);
+    const [have, need] = [parts(cli.version), parts(mod.CLI_NEEDS)];
+    const cmp = have[0] - need[0] || have[1] - need[1] || have[2] - need[2];
+    assert.ok(cmp >= 0, `the console asks for @mfarm/cli ${mod.CLI_NEEDS}; the repository is at ${cli.version}`);
   });
 });
 
