@@ -326,9 +326,20 @@ else
     node --experimental-strip-types "$REPO_ROOT/apps/api/src/bin/create-user.ts" \
       "$CONSOLE_EMAIL" "$CONSOLE_PASSWORD" >/dev/null \
     || die "could not create the console user"
+  # THE FIRST PERSON ON A FARM OPERATES IT. Infrastructure — the hosts, Start and Stop, snapshots —
+  # is shown only to a fleet operator (migration 053), and that grant is a shell command by design,
+  # never an endpoint. This script never ran it, so a farm built from nothing had a console whose
+  # only user could not see its own machines: mfarm-cloud, 2026-12-04, where the owner signed in and
+  # found no Infrastructure at all (D96). The first farm's admin had been granted by hand.
+  #
+  # Only here, when the user is created: a re-grant would rewrite operator_granted_at on every run.
+  DATABASE_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:${POSTGRES_PORT:-5432}/$POSTGRES_DB" \
+    node --experimental-strip-types "$REPO_ROOT/apps/api/src/bin/grant-operator.ts" \
+      "$CONSOLE_EMAIL" >/dev/null \
+    || die "created $CONSOLE_EMAIL but could not make them a fleet operator"
   printf '%s' "$CONSOLE_PASSWORD" > "$STATE_DIR/console_password"
   chmod 600 "$STATE_DIR/console_password"
-  note "created $CONSOLE_EMAIL — password in $STATE_DIR/console_password"
+  note "created $CONSOLE_EMAIL, a fleet operator — password in $STATE_DIR/console_password"
 fi
 
 if [ "$WITH_WORKER" = 0 ]; then

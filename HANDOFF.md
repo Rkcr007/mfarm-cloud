@@ -5500,3 +5500,15 @@ when the feature is broken. See issues 37 and 38.
     - Both directories are now ignored, with a test that reads them out of `farm-up.sh` and fails
       when the line is removed. A throwaway build on the control plane passed with the fix.
     - The ghcr decision would also have avoided this: with a pull, nothing is built on the box.
+
+131. **THE FARM'S ONLY USER COULD NOT SEE INFRASTRUCTURE (D96).** 2026-12-04, night. #320.
+    - The owner signed in to `https://farm.mfarm.app` and found no Infrastructure in the menu. It is
+      shown only to a fleet operator (migration 053), the grant is a shell command by design, and
+      `farm-up.sh` never ran it; the first farm's admin had been granted by hand. None of the
+      verify scripts in entry 129 signs in as a person, so all of them passed without it.
+    - `admin@mfarm.local` was granted on `mfarm-cp` with
+      `docker exec mfarm-api-1 node --experimental-strip-types apps/api/src/bin/grant-operator.ts`.
+    - `farm-up.sh` now grants the user it creates, only on creation (a re-grant rewrites
+      `operator_granted_at`). The block was run against the local database exactly as written: the
+      user came out an operator with a grant time. No automated test: `farm-up.test.mjs` covers the
+      host-role decision only and has no database. RUNBOOK gives the command for a farm built before.

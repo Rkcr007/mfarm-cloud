@@ -36,7 +36,8 @@ device host's own account and deletion protection are already in place.
 stopped once and was fixed (D86 to D94):
 
 1. **Control plane** (`mfarm-cp`): clone the repo to `~/mfarm`, then `./deploy/farm-up.sh --no-worker`
-   (secrets, Postgres, the API image for the checked-out commit, a console user),
+   (secrets, Postgres, the API image for the checked-out commit, a console user who is a fleet
+   operator — without that grant the console has no Infrastructure page at all, D96),
    `./deploy/setup-ingress.sh` (Caddy and the certificate), `./deploy/setup-turn.sh` (the relay).
 2. **The token across:** copy `deploy/secrets/worker_registration_token` from the control plane to
    the same path on the device host, mode 600, with no trailing newline.
@@ -50,7 +51,15 @@ stopped once and was fixed (D86 to D94):
 ## The console is already up
 
 **https://farm.mfarm.app** — user `admin@mfarm.local`, password in
-`~/mfarm/deploy/.state/console_password` on `mfarm-cp`. The address is reserved and the certificate
+`~/mfarm/deploy/.state/console_password` on `mfarm-cp`.
+
+**No Infrastructure in the menu?** The signed-in user is not a fleet operator. `farm-up.sh` grants it
+to the user it creates; anyone else, or a farm built before D96, gets it on the control plane with
+the following command, then a page reload:
+
+```bash
+docker exec mfarm-api-1 node --experimental-strip-types apps/api/src/bin/grant-operator.ts <email>
+``` The address is reserved and the certificate
 survives restarts, so this URL does not change.
 
 With the device host off you get a working console with an empty fleet. That is the point of the
