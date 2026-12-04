@@ -58,6 +58,7 @@ switch (verb) {
     if (fmt.includes('sourceRanges')) console.log(r.sourceRanges || '');
     else if (fmt.includes('address')) console.log(r.address || '');
     else if (fmt.includes('rrdatas')) console.log(r.rrdatas || '');
+    else if (fmt.includes('deletionProtection')) console.log(r.deletionProtection || 'False');
     else console.log('name: ' + name);
     process.exit(0);
   }
@@ -66,7 +67,8 @@ switch (verb) {
     save(); process.exit(0);
   case 'update':
     state[key] = { ...state[key], sourceRanges: flag('--source-ranges') ?? state[key]?.sourceRanges,
-                   rrdatas: flag('--rrdatas') ?? state[key]?.rrdatas };
+                   rrdatas: flag('--rrdatas') ?? state[key]?.rrdatas,
+                   deletionProtection: args.includes('--deletion-protection') ? 'True' : state[key]?.deletionProtection };
     save(); process.exit(0);
   case 'delete':
     delete state[key]; save(); process.exit(0);
@@ -116,6 +118,9 @@ test('an empty project gets the control plane, the firewall and DNS, but no devi
     assert.equal(flagOf(cp, '--tags'), 'mfarm-web,mfarm-turn');
     assert.equal(flagOf(cp, '--address'), 'mfarm-cp-ip');
     assert.equal(flagOf(cp, '--private-network-ip'), '10.160.0.3');
+
+    assert.equal(find(calls, 'instances', 'update', 'mfarm-cp', '--deletion-protection').length, 1,
+      'the machine holding the database must not be deletable by one click (ADR-0049)');
 
     assert.equal(find(calls, 'instances', 'create', 'mfarm-lab').length, 0,
       'the device host bills by the hour and must only be created when asked for');

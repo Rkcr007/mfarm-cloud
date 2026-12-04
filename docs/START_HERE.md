@@ -32,7 +32,7 @@ Two things must be true before anything else works. Both fail with confusing err
 ssh-add ~/.ssh/google_compute_engine
 
 # You should be pointed at the right project.
-gcloud config get-value project        # expect: mfarm-lab
+gcloud config get-value project        # expect: mfarm-cloud
 ```
 
 If `ssh-add` says the key is not found, the key is created on first `gcloud compute ssh` — run step 3
@@ -101,7 +101,7 @@ that answers "0 devices" thirty seconds in would say the farm is broken when it 
 Control plane
   ✓ API answering on http://127.0.0.1:3000
   ✓ running commit 303585f
-  ✓ public HTTPS reachable at https://34-100-138-213.sslip.io
+  ✓ public HTTPS reachable at https://farm.mfarm.app
   ✓ /dp reaches the device host's data plane (426 = websocket only)
 
 Fleet
@@ -127,11 +127,11 @@ understanding, because they are the ones that catch real breakage:
 
 ## 5. Open the console
 
-**https://34-100-138-213.sslip.io** — sign in with the account created by `farm-up.sh`:
+**https://farm.mfarm.app** — sign in with the account created by `farm-up.sh`:
 
 ```bash
 # if you need to look the password up again
-gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-lab --zone asia-south1-c --tunnel-through-iap \
+gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-cloud --zone asia-south1-c --tunnel-through-iap \
   --command 'cat ~/mfarm/deploy/.state/console_password'
 ```
 
@@ -168,7 +168,7 @@ It is set to `powerwash` (`~/mfarm/deploy/.state/worker.env` on `mfarm-lab`). Ch
 ## 7. Put it away
 
 ```bash
-gcloud compute instances stop mfarm-lab mfarm-cp --project mfarm-lab --zone asia-south1-c
+gcloud compute instances stop mfarm-lab mfarm-cp --project mfarm-cloud --zone asia-south1-c
 ```
 
 Release any held session in the console first, so no device is left mid-reset. Nothing else is
@@ -190,7 +190,7 @@ needed: the disks, the snapshots and the console's reserved IP all survive.
 
 ```bash
 git push origin main                      # CI + Release build ghcr.io/rkcr007/mfarm-api:<sha>
-gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-lab --zone asia-south1-c --tunnel-through-iap \
+gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-cloud --zone asia-south1-c --tunnel-through-iap \
   --command 'cd ~/mfarm && git pull && bash deploy/mfarm-deploy.sh HEAD'
 ```
 

@@ -157,6 +157,10 @@ have g compute instances describe "$CP" --zone "$ZONE" ||
     --address "$ADDRESS" --private-network-ip "$CP_PRIVATE_IP" \
     --tags mfarm-web,mfarm-turn \
     --service-account "$CP_SA" --scopes cloud-platform
+# The machine that holds the database must not be one confirm-click from gone (ADR-0049 §4).
+if [ "$(g compute instances describe "$CP" --zone "$ZONE" --format='value(deletionProtection)')" != True ]; then
+  g compute instances update "$CP" --zone "$ZONE" --deletion-protection
+fi
 
 if [ "$WITH_LAB" = 1 ]; then
   say "Device host $LAB ($LAB_TYPE)"

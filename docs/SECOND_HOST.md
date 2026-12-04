@@ -52,12 +52,12 @@ suite asks for it by name. Use the same region unless you specifically want a se
 
 ```bash
 gcloud compute instances create mfarm-lab-2 \
-  --project mfarm-lab --zone asia-south1-c \
+  --project mfarm-cloud --zone asia-south1-c \
   --machine-type n2-standard-16 \
   --enable-nested-virtualization \
   --image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud \
   --boot-disk-size 200GB --boot-disk-type pd-balanced \
-  --service-account mfarm-lab@mfarm-lab.iam.gserviceaccount.com \
+  --service-account mfarm-lab@mfarm-cloud.iam.gserviceaccount.com \
   --scopes logging-write,monitoring-write
 ```
 
@@ -122,7 +122,7 @@ rather than a whitespace one.
 ### 4c. The worker and the boot unit
 
 ```bash
-CONTROL_PLANE_URL=https://farm.mfarm.dev \
+CONTROL_PLANE_URL=https://farm.mfarm.app \
 REGION=lab \
 CF_INSTANCES=4 \
   ./deploy/install-worker-service.sh
@@ -198,7 +198,7 @@ agent dialled out — and it is the only claim here that a device count cannot v
 # sessions already on it finish.
 #   (console: Health -> Machines -> the host -> Quarantine)
 
-gcloud compute instances stop mfarm-lab-2 --project mfarm-lab --zone asia-south1-c
+gcloud compute instances stop mfarm-lab-2 --project mfarm-cloud --zone asia-south1-c
 ```
 
 A stopped host stops beating; the reaper quarantines it after 90 seconds (migration 038) and the

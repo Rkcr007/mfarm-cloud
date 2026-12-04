@@ -52,6 +52,9 @@ DNS and the code on that day:
 
 **Not read on that day:** anything on either machine. Neither can be reached.
 
+**Updated 2026-12-04, evening**, for the rebuild (#320): §2's machine table and current state, and
+§4 row 16. Read from `gcloud` on the new project `mfarm-cloud`, and from public DNS.
+
 Two other documents complete the picture and nothing else is required reading:
 
 | | |
@@ -88,7 +91,7 @@ This is the constraint that shapes every operational decision in the repo.
 | Machine | What it is | Running | Stopped |
 |---|---|---|---|
 | `mfarm-cp` | control plane: Postgres, API, console, Caddy/TLS, coturn (the media relay, ADR-0047) | ~₹3/hour (~₹2,300/mo) | ~₹250/mo (disk) |
-| `mfarm-lab` | device host: four Cuttlefish devices, Appium, worker | **~₹65/hour** | ~₹1,260/mo (disk) |
+| `mfarm-lab` | device host: Cuttlefish devices, Appium, worker. **n2-standard-8 on the rebuild** (a free trial allows 12 CPUs in all); the first farm's was n2-standard-16 with four devices | **~₹33/hour** (an estimate: half of the 16-core ₹65, not yet read from a bill) | ~₹1,260/mo (disk) |
 
 **The device host is ~95% of the bill, so it is stopped between sessions and the control plane is
 not.** That split is why ADR-0006 puts them on separate machines at all: the thing you look at is
@@ -97,17 +100,22 @@ while the expensive half is off.
 
 Stopped VMs still bill for disks. Only deleting the disks stops that, and that throws away the farm.
 
-**Current state, read 2026-12-04: BOTH machines are off, because the project's billing is closed.**
-This is not the resting state. `gcloud billing projects describe mfarm-lab` answers
-`billingEnabled: False`, and every Compute read is refused, so neither machine can be started or
-read. The last log line either machine wrote is from 2026-11-16 at 14:21 UTC. `farm.mfarm.dev` does
-not resolve, because its DNS zone is in the same project. The console, the hub and every link into
-them are down, including the always-on half that ADR-0006 exists for. **This project is not coming
-back:** the owner is moving the farm to a new GCP project on a new account (#320), and Google deletes
-the old one's resources about 30 days after the account closed. #320 lists what has to come out of
-it first.
+**Current state, read 2026-12-04 evening: the farm is being rebuilt in a new project, and is not
+serving yet.** The first project, `mfarm-lab`, has been off since 2026-11-16, when its free trial's
+billing account closed. Nothing could be taken out of it: its backup bucket lists its 576 objects
+but refuses every download, and its DNS and domain refuse to read at all while billing is off. The
+owner chose to start clean rather than turn that billing back on (#320). Google deletes it about
+2026-12-16, and `mfarm.dev` goes with it.
 
-*Before that, read from `gcloud` on 2026-10-30: `mfarm-cp` RUNNING, and `mfarm-lab` TERMINATED since
+The new project is **`mfarm-cloud`** on a new account. `deploy/project-up.sh` built its cloud side:
+`mfarm-cp` is RUNNING at 8.231.96.86 with Docker and Node installed and nothing else yet, and
+`farm.mfarm.app` and `turn.mfarm.app` resolve to it. **`mfarm-lab` does not exist yet.** The
+database starts empty: no users, keys or history come across.
+
+**The trial ends 90 days after the account was opened, whatever credit is left.** That is what
+stopped the first farm. Upgrade the billing account before then (the unused credit carries over).
+
+*In the first project, read from `gcloud` on 2026-10-30: `mfarm-cp` RUNNING, and `mfarm-lab` TERMINATED since
 2026-10-10 15:06 UTC. That was the resting state, and it held until 2026-11-16.*
 
 **This sentence was WRONG for three and a half hours on 2026-09-12, and the correction is the
@@ -130,11 +138,8 @@ checked.** Without it, the rule fires into nothing.
 **Do not trust this line. Ask the machine:**
 
 ```bash
-gcloud compute instances list --project mfarm-lab --format='table(name,status)'
+gcloud compute instances list --project mfarm-cloud --format='table(name,status)'
 ```
-
-While billing is closed that command is refused, and `gcloud billing projects describe mfarm-lab`
-says why.
 
 ---
 
@@ -186,7 +191,7 @@ Several of them are closed, and their numbers are referenced elsewhere, so they 
 | 13 | The tunnel gauge counts an enrolled laptop (D84). While one is connected, `farm-check.sh` cannot tell whether the device host's tunnel is up, reports the resting farm as not live, and `MfarmLiveViewHasNoAgent` cannot fire | A gauge of fleet tunnels only, read by `verify-live.sh` and the alert |
 | 14 | The device host still has Fastify 5.12.0. The agent runs out of that machine's checkout, so the update to 5.12.7 (2026-10-30) does not reach it by itself | The lab up: `cd ~/mfarm && git pull -q && ./deploy/worker-deploy.sh`, the same visit as row 12 |
 | 15 | ~~Renew the control plane's registry login~~ **Done 2026-10-31.** Left: a signal for `released=denied` that does not wait for a merge, so the next expiry is not silent (D85) | Building |
-| 16 | **Move the farm to a new GCP project on a new account (2026-12-04).** Both machines have been off since 2026-11-16 and the old project is not coming back. First save its newest database backup and the `mfarm.dev` domain's management; then bring the farm up in the new project (`MFARM_PROJECT`), and decide whether to restore that backup or start fresh | The owner's new project (#320) |
+| 16 | **Rebuild the farm in `mfarm-cloud` (started 2026-12-04).** Done: the project, its cloud side (`deploy/project-up.sh`: firewall, accounts, roles, bucket, control plane, DNS) and the domain `mfarm.app`. Left: the control plane's software (`farm-up.sh`, ingress, relay, auto-deploy, backups), the device host (`project-up.sh --lab`, then SECOND_HOST §4), verifying it end to end, and the trial's 90-day end | In progress (#320) |
 | 17 | MFarm Arc, Phase 0 (#316): the plan is mapped onto the code in [`ARC_REPO_MAP.md`](ARC_REPO_MAP.md); next, its decisions as ADRs from 0054, then the bake-offs. The repository stays public for now (#321) | P0-2 needs nothing; the bake-offs need row 16 |
 
 ### 1. Decide whether a four-device farm goes in front of a second team

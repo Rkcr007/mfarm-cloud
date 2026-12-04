@@ -48,14 +48,19 @@ set -euo pipefail
 FARM_ENV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/farm.env"
 # shellcheck disable=SC1090
 [ -f "$FARM_ENV" ] && . "$FARM_ENV"
-HOSTNAME_PUBLIC="${HOSTNAME_PUBLIC:-${MFARM_PUBLIC_HOST:-34-100-138-213.sslip.io}}"
+HOSTNAME_PUBLIC="${HOSTNAME_PUBLIC:-${MFARM_PUBLIC_HOST:?MFARM_PUBLIC_HOST is not set in deploy/farm.env}}"
 # A SECOND name Caddy also answers on, so a rename is not a cutover.
 #
 # Both names get their own Let's Encrypt certificate and both serve the same site, which means a
 # link somebody bookmarked or pasted into a CI config keeps working while everyone moves. Set it
 # empty once nobody is on the old name — leaving a name served forever is how you end up unable to
 # ever release the address behind it.
-HOSTNAME_LEGACY="${HOSTNAME_LEGACY:-34-100-138-213.sslip.io}"
+#
+# EMPTY BY DEFAULT since the rebuild (issue #320). It used to default to the first farm's sslip.io
+# name, which encodes 34.100.138.213 — an address that died with project mfarm-lab. On the rebuilt
+# control plane that default would have asked Let's Encrypt for a certificate on a name pointing at
+# somebody else's machine, failing on every renewal. Pass HOSTNAME_LEGACY=<name> for a real rename.
+HOSTNAME_LEGACY="${HOSTNAME_LEGACY:-}"
 [ "$HOSTNAME_LEGACY" = "$HOSTNAME_PUBLIC" ] && HOSTNAME_LEGACY=""
 UPSTREAM="127.0.0.1:3000"
 # The device host's data plane, reached over the VPC (ADR-0006 put it on its own machine).
