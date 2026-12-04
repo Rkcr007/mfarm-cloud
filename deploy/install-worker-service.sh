@@ -72,6 +72,19 @@ CF_INSTANCES="${CF_INSTANCES:-4}"
 # quietly booting a default.
 CF_PROFILES="${CF_PROFILES:-cf-3=mfarm-x1-pro,cf-4=mfarm-x1}"
 REGION="${REGION:-lab}"
+# HOW A DEVICE IS RECYCLED BETWEEN TENANTS, AND WHETHER THIS FARM HAS A LIVE VIEW AT ALL (#335).
+#
+# A Cuttlefish restored from a snapshot publishes no display (ADR-0007): the console connects, audio
+# arrives and no picture ever does. `powerwash` cold-boots instead, ~40-80s against ~10s, and streams.
+# The agent's own default is `snapshot`, so a host installed without this line has no live view, and
+# every verify script still passes because none of them looks at one. The first farm ran `powerwash`
+# from a line somebody typed on the box; its rebuild (mfarm-cloud, 2026-12-05) could not inherit it.
+# Set `CF_RESET_MODE=snapshot` only for a host that serves Appium and nobody watches.
+CF_RESET_MODE="${CF_RESET_MODE:-powerwash}"
+case "$CF_RESET_MODE" in
+  powerwash|snapshot) ;;
+  *) die "CF_RESET_MODE is '$CF_RESET_MODE'; it is powerwash or snapshot" ;;
+esac
 
 say "Writing $ENV_FILE"
 umask 077
@@ -99,6 +112,7 @@ ANDROID_SDK_ROOT=$ANDROID_HOME_RESOLVED
 CF_IMAGE_DIR=$CF_IMAGE_DIR
 CF_INSTANCES=$CF_INSTANCES
 CF_PROFILES=$CF_PROFILES
+CF_RESET_MODE=$CF_RESET_MODE
 ENV
 chmod 600 "$ENV_FILE"
 
