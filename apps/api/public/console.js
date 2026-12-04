@@ -1216,6 +1216,20 @@ function heldSession() {
   return state.sessions.find((s) => LIVE_SESSION_STATES.has(s.state) && s.deviceId) || null;
 }
 
+/**
+ * EVERY SESSION THIS ORG IS HOLDING, the lease that ends first leading (#338).
+ *
+ * `heldSession` returns one, and the header, the sidebar card, the Fleet rows and the palette were
+ * all drawn from it. With two devices held, the older one appeared nowhere outside Fleet → Live, and
+ * its lease ran out unseen, which resets the device with whatever was on it. Everything that says
+ * what you hold reads this; `heldSession` stays for the actions that need one device to act on.
+ */
+export function heldSessions() {
+  const ends = (s) => (s.expiresAt ? Date.parse(s.expiresAt) : Infinity);
+  return state.sessions.filter((s) => LIVE_SESSION_STATES.has(s.state) && s.deviceId)
+    .sort((a, b) => ends(a) - ends(b));
+}
+
 const deviceById = (id) => state.devices.find((d) => d.id === id) || null;
 const appById = (id) => state.apps.find((a) => a.id === id) || null;
 const queuedSessions = () => state.sessions.filter((s) => s.state === 'QUEUED');
@@ -2368,8 +2382,10 @@ function renderChrome() {
   paintInfraAlert();
 
   // The one place that already resolved the name correctly, now through the shared helper so it
-  // cannot drift from the six that did not.
-  $('fs-held').textContent = held ? deviceLabel(held) : 'nothing';
+  // cannot drift from the six that did not. With more than one held it says how many (#338).
+  const holding = heldSessions();
+  $('fs-held').textContent = holding.length > 1 ? `${holding.length} devices`
+    : held ? deviceLabel(held) : 'nothing';
   $('fs-holding').hidden = !held;
 
   // Nav highlight. The two detail routes keep their parent lit rather than lighting nothing.
@@ -2385,17 +2401,37 @@ function renderChrome() {
   const stub = $('sessionstub');
   sideCard.hidden = !held;
   stub.hidden = !held;
-  if (held) {
+  if (holding.length > 1) {
+    // Several: how many, and the lease that ends first, because that is the one about to be lost.
+    // Open goes to Fleet → Live, which lists each with its own countdown (#338).
+    const first = holding[0];
+    const l = lease(first);
+    const text = l ? `${deviceLabel(first)}'s lease ends first, in ${clock(l.ms)}` : `${holding.length} sessions live`;
+    $('sc-title').textContent = 'Your sessions';
+    $('sc-device').textContent = `${holding.length} devices`;
+    $('sc-lease').textContent = text;
+    $('sc-open').textContent = 'See them all';
+    stub.title = `${holding.length} devices · ${text}`;
+  } else if (held) {
+    $('sc-title').textContent = 'Your session';
     $('sc-device').textContent = deviceLabel(held);
     const l = lease(state.held?.id === held.id ? state.held : null);
     const text = l ? `lease ${clock(l.ms)} left` : `${(SESSION_STATE[held.state]?.label || held.state).toLowerCase()}`;
     $('sc-lease').textContent = text;
+    $('sc-open').textContent = 'Open cockpit';
     stub.title = `${deviceLabel(held)} · ${text}`;
   }
 }
 
-$('sc-open').addEventListener('click', () => { const s = heldSession(); if (s) go(`#/sessions/${s.id}`); });
-$('sessionstub').addEventListener('click', () => { const s = heldSession(); if (s) go(`#/sessions/${s.id}`); });
+/** Where the sidebar card's button goes: the one cockpit, or Fleet → Live when there are several. */
+function openHeld() {
+  const holding = heldSessions();
+  if (holding.length > 1) go('#/fleet/live');
+  else if (holding.length === 1) go(`#/sessions/${holding[0].id}`);
+}
+
+$('sc-open').addEventListener('click', openHeld);
+$('sessionstub').addEventListener('click', openHeld);
 $('farmstat').addEventListener('click', () => go('#/health'));
 /**
  * THE HOST SEGMENT GOES WHERE ITS FACT CAN BE ACTED ON. The whole pill opened Farm health, so the one
@@ -2807,8 +2843,9 @@ function leaseBlock(sess) {
 
 function deviceCard(d) {
   const st = DEVICE_STATE[d.state] || { label: d.state, tone: '', note: '' };
-  const held = heldSession();
-  const mine = held && held.deviceId === d.id;
+  // The session holding THIS device, of however many are held (#338).
+  const held = heldSessions().find((x) => x.deviceId === d.id) || null;
+  const mine = Boolean(held);
   const detail = mine && state.held?.id === held.id ? state.held : null;
   const app = mine ? installedOn(held.id) : null;
 
@@ -3294,7 +3331,8 @@ function fleetCapacity() {
       const st = DEVICE_STATE[d.state] || { label: d.state, tone: '', note: '' };
       const sess = sessionHolding(d.id);
       const who = holderOf(sess);
-      const mine = sess && heldSession()?.id === sess.id;
+      // Any session this org holds, not only the newest: the older one's row offered nothing (#338).
+      const mine = sess && heldSessions().some((x) => x.id === sess.id);
 
       return h('tr', null,
         /**
@@ -11766,7 +11804,17 @@ export function commands() {
     list.push({ icon: 'host', label: 'Infrastructure: hosts and what they cost', group: 'Go to', run: () => go('#/infra/usage') });
     list.push({ icon: 'host', label: 'Infrastructure: what happened recently', group: 'Go to', run: () => go('#/infra/events') });
   }
-  if (held) {
+  const holding = heldSessions();
+  if (holding.length > 1) {
+    // One entry per device, by name. "Release your device" with two held released whichever came
+    // first in a list, which is not a choice anybody made (#338).
+    for (const x of [...holding].reverse()) {
+      list.unshift({ icon: 'sessions', label: `Open the cockpit for ${deviceLabel(x)}`, group: 'Go to', run: () => go(`#/sessions/${x.id}`) });
+    }
+    for (const x of holding) {
+      list.push({ icon: 'power', label: `Release ${deviceLabel(x)}`, group: 'Do', run: () => askRelease(x) });
+    }
+  } else if (held) {
     list.unshift({ icon: 'sessions', label: 'Open your session cockpit', group: 'Go to', run: () => go(`#/sessions/${held.id}`) });
     list.push({ icon: 'power', label: 'Release your device', group: 'Do', run: () => askRelease(held) });
   }

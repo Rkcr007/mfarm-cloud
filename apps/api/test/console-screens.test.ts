@@ -2288,10 +2288,6 @@ describe('the fleet', () => {
   });
 
   /**
-   * #331: "Host last seen" kept growing on an open device page while the host beat every ten
-   * seconds, because nothing re-read the device. These run one turn of the real poll.
-   */
-  /**
    * #330: a device given back by its host now has a `recovered` row with source `host`. That path
    * runs no health check, so its history must not say one passed.
    */
@@ -2308,6 +2304,63 @@ describe('the fleet', () => {
     assert.doesNotMatch(text, /health check passed/);
   });
 
+  /**
+   * #338: with two devices held, the header, the sidebar card and the palette showed only the newest.
+   * The older one's lease ran out unseen, which resets the device with whatever was on it.
+   */
+  describe('holding two devices shows both', () => {
+    const el = (id: string) => (globalThis as any).document.getElementById(id);
+    const holdTwo = () => {
+      seed({ name: 'fleet' });
+      const second = { ...mod.state.devices[0], id: 'dev-2', model: 'MFARM X1', profile: null };
+      mod.state.devices = [...mod.state.devices, second];
+      mod.state.sessions = [
+        { ...mod.state.sessions[0], expiresAt: new Date(Date.now() + 20 * 60_000).toISOString() },
+        { ...mod.state.sessions[0], id: 'sess-2', deviceId: 'dev-2', device: 'cf-2',
+          expiresAt: new Date(Date.now() + 3 * 60_000).toISOString() },
+      ];
+    };
+
+    test('the header and the sidebar card count them, and name the lease that ends first', () => {
+      holdTwo();
+      mod.render();
+      assert.equal(el('fs-held').textContent, '2 devices');
+      assert.equal(el('sc-device').textContent, '2 devices');
+      assert.equal(el('sc-title').textContent, 'Your sessions');
+      const first = mod.heldSessions()[0];
+      assert.equal(first.id, 'sess-2', 'the lease that ends first should lead');
+      assert.match(el('sc-lease').textContent, /ends first, in [0-9]{1,2}:[0-9]{2}/);
+      assert.equal(el('sc-open').textContent, 'See them all');
+    });
+
+    test('the palette names each device it would open or release', () => {
+      holdTwo();
+      const labels = mod.commands().map((c: { label: string }) => c.label);
+      assert.equal(labels.filter((l: string) => /^Release /.test(l)).length, 2, labels.join(' | '));
+      assert.equal(labels.filter((l: string) => /^Open the cockpit for /.test(l)).length, 2);
+      assert.ok(!labels.includes('Release your device'), 'it would release one of two without saying which');
+    });
+
+    test('each held device\'s Fleet row offers its own cockpit', () => {
+      holdTwo();
+      mod.state.fleet = { ...(mod.state.fleet || {}), lens: 'capacity' };
+      const opens = findAllByText(mod.SCREENS.fleet(), 'Open cockpit');
+      assert.equal(opens.length, 2, 'only the newest session\'s row offered its cockpit');
+    });
+
+    test('one held device reads as it always did', () => {
+      seed({ name: 'fleet' });
+      mod.render();
+      assert.equal(el('sc-title').textContent, 'Your session');
+      assert.equal(el('sc-open').textContent, 'Open cockpit');
+      assert.ok(mod.commands().some((c: { label: string }) => c.label === 'Release your device'));
+    });
+  });
+
+  /**
+   * #331: "Host last seen" kept growing on an open device page while the host beat every ten
+   * seconds, because nothing re-read the device. These run one turn of the real poll.
+   */
   describe('a device page left open keeps its device current', () => {
     const fresh = new Date().toISOString();
     const serve = () => {
