@@ -5393,3 +5393,20 @@ when the feature is broken. See issues 37 and 38.
     - **Tests.** `npm run test:deploy`: 139 of 139. Docs only, so the API suite was left to CI.
     - **Next.** P0-2 (#291), the ADRs from 0054, once #321 is answered. No feature code before they
       merge.
+
+127. **THE REPOSITORY STAYS PUBLIC, AND THE FARM MOVES TO A NEW PROJECT.** 2026-12-04, later the same
+    day. The owner's answers to #321 and #320.
+    - **#321, public for now.** The rule was to go private only if nothing broke, and three things
+      would. GitHub Free gives private repositories $12 of Actions usage a month, about 2,000 Linux
+      minutes, and then blocks usage. A merged PR measured on #322 used about 19 minutes (about 36 if
+      each job is rounded up), and September merged 179. A private action owned by a personal account
+      is usable only by that user's repositories, so the pilot's CI could not use `action.yml`. And
+      `auto-deploy.sh` and `worker-deploy.sh` fetch `main` without credentials. Nothing else would
+      have been lost: no stars, forks or watchers, no protected branch (the one ruleset is disabled),
+      and secret scanning was already off. Closed; P0-2 (#291) is unblocked.
+    - **#320, a new project.** The old project is not restored. The owner makes a new account and
+      project, and the farm is rebuilt with `MFARM_PROJECT` set. Before the old project is deleted:
+      its backups bucket is still readable and holds only database dumps, the newest from
+      2026-11-16 09:34 UTC, and the `mfarm.dev` domain is managed from it. A restore in the new
+      project cannot read saved named secrets, because `farm-up.sh` makes a new signing key and the
+      vault's key is derived from it (ADR-0045).

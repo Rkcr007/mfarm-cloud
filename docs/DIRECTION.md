@@ -56,8 +56,9 @@ outside this repository, because it describes a pilot app and the repository is 
 
 Two of its decisions reverse what the AI line wrote down as settled: that MFARM is sold, and that each
 AI call is billed at a margin ([ADR-0043](adrs/0043-mfarm-ai-is-an-agent-on-our-own-hub.md),
-[ADR-0046](adrs/0046-the-model-writes-the-test-once.md)). A third, "not open source", meets a
-repository published under MIT. **They become ADRs from 0054 in P0-2 (#291); until those merge, every
+[ADR-0046](adrs/0046-the-model-writes-the-test-once.md)). A third, "not open source", met a
+repository published under MIT, and was answered the same day: **the repository stays public for
+now**, and pilot material never enters it (#321). **They become ADRs from 0054 in P0-2 (#291); until those merge, every
 ADR in §3 is in force.** [`ARC_REPO_MAP.md`](ARC_REPO_MAP.md) maps the plan onto the code and gives
 each conflict a proposed resolution.
 
