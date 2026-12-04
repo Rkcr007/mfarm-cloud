@@ -4313,7 +4313,11 @@ function quarantineHistoryCard(id) {
   return card('Quarantine history', {},
     events.length
       ? timeline(events.map((e) => {
-          const meta = QUARANTINE_EVENT[e.event] || { tone: '', verb: e.event };
+          // A device its HOST gave back ran no health check, so it does not say it passed one
+          // (#330, migration 071). The reason says which way the host came back.
+          const meta = e.event === 'recovered' && e.source === 'host'
+            ? { tone: 'ok', verb: 'Back in service — its host returned' }
+            : QUARANTINE_EVENT[e.event] || { tone: '', verb: e.event };
           // The actor on a release, the reason on everything else. A release has no reason of its
           // own — the reason it names is the one it is recovering FROM, and showing that here would
           // read as a second quarantine.

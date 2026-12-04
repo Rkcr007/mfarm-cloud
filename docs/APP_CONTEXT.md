@@ -181,7 +181,7 @@ while the expensive half is off.
 
 ```
 apps/api/          Fastify + Postgres. Allocation, leases, fencing, runs, artifacts,
-                   the WebDriver hub, RLS tenancy, metrics. 70 migrations.
+                   the WebDriver hub, RLS tenancy, metrics. 71 migrations.
 apps/api/src/infra/  The operations centre's read side: host freshness, the power ledger,
                    cost, the health rollup, and the append-only operations log (ADR-0038).
 apps/api/public/   The console — plain JavaScript, no build step, served by the API.
@@ -266,7 +266,7 @@ measuring nothing, which is why the first line is first.
 
 ## 8. How this project finds bugs, and why that matters to a reader
 
-**One hundred and nine defects are recorded. Almost none were found by the test suite.** They were found by
+**One hundred and ten defects are recorded. Almost none were found by the test suite.** They were found by
 using the product. The suite was 2,523 tests on 2026-10-09 and it catches different things — it caught two security
 regressions this month — but the pattern is consistent enough to be worth stating plainly to anybody
 evaluating this code:

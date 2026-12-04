@@ -2291,6 +2291,23 @@ describe('the fleet', () => {
    * #331: "Host last seen" kept growing on an open device page while the host beat every ten
    * seconds, because nothing re-read the device. These run one turn of the real poll.
    */
+  /**
+   * #330: a device given back by its host now has a `recovered` row with source `host`. That path
+   * runs no health check, so its history must not say one passed.
+   */
+  test('a device its host gave back reads "back in service", not "health check passed"', () => {
+    const { device } = seed({ name: 'device', id: 'dev-1' });
+    mod.state.deviceDetail = { id: 'dev-1', device, loaded: true };
+    mod.state.quarantineLog = { id: 'dev-1', loaded: true, events: [
+      { event: 'recovered', source: 'host', reason: 'its host was started again', occurredAt: new Date().toISOString() },
+      { event: 'quarantined', source: 'host', reason: 'its host was stopped: from the console', occurredAt: new Date(Date.now() - 3_600_000).toISOString() },
+    ] };
+    const text = textOf(mod.SCREENS.device('dev-1'));
+    assert.match(text, /Back in service — its host returned/);
+    assert.match(text, /its host was started again/);
+    assert.doesNotMatch(text, /health check passed/);
+  });
+
   describe('a device page left open keeps its device current', () => {
     const fresh = new Date().toISOString();
     const serve = () => {
