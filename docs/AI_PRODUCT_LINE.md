@@ -57,7 +57,7 @@ was a flat ₹4 / ₹9 derived from Opus 5 prices — ADR-0046 replaced it.)
 |---|---|---|---|
 | C1 | **MCP server** (`mfarm mcp`) | Stdio MCP server in the zero-dep CLI: list devices/apps, start a session, screenshot, UI tree, tap/type/swipe/key, launch app, logcat, end session | Pure Model A — the customer's agent is the process; we only expose the hub |
 | C2 | **AI run engine** | Server-side observe→act loop over the hub: screenshot + accessibility tree in, one action out, per-step persistence | Reuses sessions, evidence, reset and billing; one engine for Android and iOS |
-| C3 | **Flash / Pro profiles** | Flash: act each turn. Pro: plan with checkpoints, pre-action check, final verdict + report | Mirrors Artemis's two modes; lets a customer trade speed for rigour |
+| C3 | **Flash / Pro profiles** | Flash: act each turn. Pro: plan with checkpoints, then a final verdict re-checked on a fresh screen. *(Corrected 2026-12-04: this row also listed a pre-action check, which was never built. Nothing classifies or holds an action before it reaches the device; MFarm Arc's P1-3, #301, builds that policy.)* | Mirrors Artemis's two modes; lets a customer trade speed for rigour |
 | C4 | **AI step metering** | Every step billed at a server price, tokens recorded; step cap and monthly budget | Owner decision: MFARM pays, bills per step |
 | C5 | **Console "AI testing" section** | New nav section: write a prompt, pick app/device/profile, run; list and detail with a step trajectory (screenshot, reasoning, action) and live progress | The sellable surface for non-coders |
 | C6 | **Saved AI tests** | Name and save a prompt+app+profile; re-run in one click; history per saved test | Turns a one-off into a regression suite |

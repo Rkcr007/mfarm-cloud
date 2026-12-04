@@ -5371,3 +5371,25 @@ when the feature is broken. See issues 37 and 38.
     - **Still open.** D85's missing signal, so another expired login would be just as silent. The
       device host still has Fastify 5.12.0 and the checks in `STATUS.md` §4, rows 12 and 14, need its
       visit.
+
+126. **MFARM ARC IS MAPPED ONTO THE REPOSITORY, AND THE FARM HAS BEEN OFF SINCE 2026-11-16.**
+    2026-12-04. The first task of MFarm Arc, P0-1 (#290).
+    - **The tracking.** The Arc plan's issue script created 16 labels, three milestones and #281 to
+      #319: nine needs-input issues, 26 tasks, a tracker per phase (#316 to #318) and a deferred
+      backlog (#319). The plan stays outside the repository because it describes the pilot app.
+    - **The map.** `docs/ARC_REPO_MAP.md`: each Arc piece on the code that exists, what Arc adds,
+      nine conflicts with an accepted ADR or with the code, each with a proposed resolution, and seven
+      corrections to the plan's picture of the repository. Every path in it was opened, not quoted.
+    - **Two things the documents said that the code does not.** `AI_PRODUCT_LINE.md` listed a
+      pre-action check under C3; Pro has a plan and a re-checked verdict, and nothing classifies or
+      holds an action (row corrected, noted on #301). The plan's physical device is the quarantined
+      `SM-S918B`; the one that works is the OnePlus (noted on #292).
+    - **The farm is off.** Billing is disabled on the project, every Compute read is refused, the
+      last log line from either machine is 2026-11-16 14:21 UTC, and `farm.mfarm.dev` does not
+      resolve. Filed as #320, which blocks every Phase 0 task that needs a device. `STATUS.md` §2 said
+      `mfarm-cp` RUNNING until this change.
+    - **The licence.** The plan says Arc is not open source; the repository is public under MIT. Filed
+      as #321, which blocks P0-2.
+    - **Tests.** `npm run test:deploy`: 139 of 139. Docs only, so the API suite was left to CI.
+    - **Next.** P0-2 (#291), the ADRs from 0054, once #321 is answered. No feature code before they
+      merge.
