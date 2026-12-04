@@ -5450,3 +5450,41 @@ when the feature is broken. See issues 37 and 38.
       come ready-built from Artifact Registry). Phase 2 stopped: the pinned build 16102939 has expired
       and the anonymous build listing is gone, as the script's comment predicted. Continued in the next
       entry.
+
+129. **THE DEVICE HOST JOINS, AND THE FARM IS VERIFIED END TO END IN `mfarm-cloud`.** 2026-12-04,
+    night. #320, continued from entry 128. Branch `infra/320-device-host`.
+    - **Two devices, on an n2-standard-8**: `cf-1` plain and `cf-2` an MFARM X1
+      (`CF_INSTANCES=2 CF_PROFILES=cf-2=mfarm-x1`), six of the eight vCPUs. Fresh Android 17 image,
+      build 17087704. Both restart from snapshot in about 11 s.
+    - **Seven defects, one per step of the documented bring-up, all fixed here (D88 to D94).** cvd
+      1.57 puts devices on `127.0.0.1:<port>` and the agent asked adb for `0.0.0.0:<port>` (D88; the
+      serial now comes from `cvd fleet`, with three tests and a fake adb that refuses a wrong serial).
+      The bootstrap's pinned build had expired and its listing fallback was dead (D89; cvd's own
+      newest-build lookup now). `install-build-tools.sh` could not find the renamed download and died
+      silently under `pipefail` (D90), then installed build tools only root could run (D91).
+      `install-worker-service.sh` assumed a `deploy/.state/` only `farm-up.sh` makes (D92). Appium
+      had no installer at all (D93; `deploy/install-appium.sh`, Appium 3.9.1 and UiAutomator2 8.7.3,
+      4.0 passed over on purpose), and the agent's own message said fixing it needed no restart when
+      it does (D94).
+    - **Verified on the farm, all passing:** `farm-check.sh` ("Farm is live", 2 devices READY, the
+      relay answering); `verify-webdriver` (M3: a real session through the hub in 9.2 s);
+      `verify-dataplane` (through `https://farm.mfarm.app`); `verify-allocation` 4/4;
+      `verify-execution` 26/26; `verify-queue`; `verify-hub-contract` 30/30;
+      `verify-device-detail` 7/7.
+    - **`verify-allocation` needed a fix of its own.** Its no-class check picked a device from a list
+      read before the two class checks released theirs; on a two-device farm both were still
+      resetting, the claim queued, and the allocator was reported broken on every run. It now asks
+      the fleet again and waits up to 120 s. Running the scripts back to back also fails `execution`
+      and `queue` for the same reason; wait for both devices to be READY between scripts.
+    - **The control plane's power and snapshots are on**: `GCP_PROJECT=mfarm-cloud`,
+      `MFARM_POWER_INSTANCES=mfarm-lab.asia-south1-c.c.mfarm-cloud.internal=mfarm-lab:asia-south1-c`,
+      `MFARM_SNAPSHOT_DISKS=mfarm-cp:asia-south1-c,mfarm-lab:asia-south1-c`. The startup line
+      confirms all three. Neither has been pressed yet.
+    - **RUNBOOK's "On an empty project" now has the on-box order**, and SECOND_HOST has the Appium
+      step, the 8-vCPU defaults and the trial's CPU limit (no room for a second host until the
+      billing account is upgraded). RUNBOOK also named `/etc/mfarm/worker.env`, which no script
+      writes; it is `~/mfarm/deploy/.state/worker.env`.
+    - **Not done:** the live view checked in a browser (needs a person signed in); auto-deploy (the
+      ghcr decision); the Slack webhook; a disk snapshot; the trial's end date in STATUS. The API
+      runs `909eee4`, whose API code is identical to main's; it is redeployed to this PR's merge
+      commit after merge.

@@ -1348,7 +1348,10 @@ async function main(): Promise<void> {
      */
     console.error(
       `[agent] ${localId} can no longer serve \`webdriver\`; it stays in the fleet for everything ` +
-      'else. Fix Appium on this host to get WebDriver back on it — no restart needed.',
+      // It used to end "— no restart needed", which was never true: a supervisor in `failed` is
+      // never started again (appium.ts), so an operator who fixed Appium and waited, waited forever.
+      'else. Fix Appium on this host (deploy/install-appium.sh), then restart the worker — the ' +
+      'supervisor does not try again once it has given up.',
     );
   };
 

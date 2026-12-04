@@ -12,6 +12,11 @@ was the tooling in `deploy/`, and that is fixed — see §5.
 > **This costs money.** A second `n2-standard-16` is another **~₹65/hour while running** and
 > **~₹1,260/month in disk even stopped**. Nothing below is reversible for free: deleting the disk is
 > what stops the standing charge, and deleting the disk throws that host's devices away.
+>
+> **And on a free trial it does not fit at all.** A trial allows 12 vCPUs across every region
+> (`CPUS_ALL_REGIONS`) and cannot ask for more. `mfarm-cloud` already uses 10 — the control plane's
+> e2-medium and the first host's n2-standard-8 — so a second host waits for the billing account to
+> be upgraded.
 
 ---
 
@@ -70,7 +75,7 @@ cloud leaves open"; changing it later needs the instance stopped.
 instance.** Cuttlefish needs KVM; without it `cvd start` fails in a way that reads like a Cuttlefish
 problem rather than a VM one.
 
-**No reserved address, and it needs none.** The relay (`coturn`, `turn.mfarm.dev`) runs on the
+**No reserved address, and it needs none.** The relay (`coturn`, `turn.mfarm.app`) runs on the
 control plane (ADR-0047): a browser watching a device on any host relays through it, because TURN is
 a relay and not a device service. Add the new host's PRIVATE address to `MFARM_RELAY_PEERS` in
 `deploy/farm.env` and re-run `deploy/setup-turn.sh` on the control plane, or the relay will refuse to
@@ -97,7 +102,19 @@ npm install
 
 ./spikes/bootstrap_cuttlefish.sh     # run, reboot when it says to, run again
 ./deploy/install-build-tools.sh      # a JDK and Android Build Tools
+./deploy/install-appium.sh           # Appium 3 and the UiAutomator2 driver, as YOU, not root
 ```
+
+**The device image is whatever cvd says is newest when the pin has expired** (D89). The pinned
+build ages out of Google's build server after a few months; the bootstrap then asks
+`cvd fetch --default_build=<branch>/<target>` for the newest one and tells you which id to pin. On
+2026-12-04 that was 17087704, Android 17.
+
+**`install-appium.sh` is the step this page did not have until 2026-12-04** (D93). Without it the
+worker boots every device, logs `spawn appium ENOENT`, and registers them without `webdriver`: the
+live view works and no automation session can start. Run it as the account that owns the checkout,
+because the driver installs into that user's `~/.appium`. If the worker was already running,
+restart it afterwards — Appium's supervisor does not try again once it has given up (D94).
 
 **`install-build-tools.sh` is not optional even though the farm appears to work without it.** The
 first host ran real WebDriver sessions for days before anybody noticed: a session naming an
@@ -130,6 +147,11 @@ CF_INSTANCES=4 \
 sudo -v && ./deploy/install-farm-service.sh
 sudo systemctl enable mfarm-farm.service
 ```
+
+**`CF_INSTANCES` is what the machine can carry, not a target.** An n2-standard-16 runs four; the
+n2-standard-8 a trial allows runs two, which is what `mfarm-lab` in `mfarm-cloud` was set up with:
+`CF_INSTANCES=2 CF_PROFILES=cf-2=mfarm-x1` — one plain device and one MFARM X1 (4 vCPU, 6 GB), six of
+the eight vCPUs.
 
 **`REGION` is the variable, not `MFARM_REGION`** — and it defaults to `lab`, which is the first
 host's region. A device is allocated by region and never by host, so leaving the default is what

@@ -111,6 +111,12 @@ export interface FleetInstance {
    * appears, and a snapshot is only valid for the HOME it was taken under — see `snapshotIsStale`.
    */
   instanceDir?: string;
+  /**
+   * The serial adb knows this instance by, AS CVD REPORTS IT. Carried because it is not derivable:
+   * older cvd connected instances as `0.0.0.0:<port>`, cvd 1.57 as `127.0.0.1:<port>` (D88), and
+   * adb matches the string exactly. Absent when cvd does not report one.
+   */
+  adbSerial?: string;
 }
 
 /**
@@ -161,9 +167,11 @@ export function findFleetInstance(
     if (identifies) {
       // Returned two ways rather than with an undefined field: a `deepStrictEqual` on the parser's
       // output counts an explicitly-undefined key as present, and older shapes genuinely lack it.
-      return typeof obj.instance_dir === 'string'
+      const found: FleetInstance = typeof obj.instance_dir === 'string'
         ? { group: g, status: s, instanceDir: obj.instance_dir }
         : { group: g, status: s };
+      if (typeof obj.adb_serial === 'string' && obj.adb_serial) found.adbSerial = obj.adb_serial;
+      return found;
     }
 
     for (const value of Object.values(obj)) {
@@ -269,7 +277,8 @@ export function defaultGatewayFrom(routeTable: string): string | undefined {
 export class CuttlefishDevice implements DeviceControl {
   readonly info: DeviceInfo;
   private readonly opts: Required<Pick<CuttlefishOptions, 'webrtcPort' | 'gpuMode'>> & CuttlefishOptions;
-  private readonly adbSerial: string;
+  /** Derived at construction, then replaced by whatever cvd reports (D88) — see `adoptAdbSerial`. */
+  private adbSerial: string;
   /** Assigned by cvd at create time, parsed out of its output; needed as a selector afterwards. */
   private groupName?: string;
   /** Non-null exactly while `record_cvd` is recording this instance — see `startRecording`. */
@@ -277,7 +286,9 @@ export class CuttlefishDevice implements DeviceControl {
 
   constructor(opts: CuttlefishOptions) {
     this.opts = { webrtcPort: 8443, gpuMode: 'guest_swiftshader', ...opts };
-    // cvd assigns adb ports sequentially from 6520 by instance number
+    // cvd assigns adb ports sequentially from 6520 by instance number. The HOST part is cvd's choice
+    // and has changed (D88), so this is only the starting guess: `findExisting` replaces it with the
+    // serial cvd reports as soon as cvd reports one, before anything asks adb about the device.
     this.adbSerial = `0.0.0.0:${6519 + opts.instanceNum}`;
     this.info = {
       localId: opts.localId,
@@ -664,11 +675,27 @@ export class CuttlefishDevice implements DeviceControl {
   private async findExisting(): Promise<FleetInstance | undefined> {
     const out = await run('cvd', ['fleet'], this.opts.imageDir, 30_000).catch(() => '');
     if (!out) return undefined;
-    return findFleetInstance(out, {
+    const found = findFleetInstance(out, {
       adbSerial: this.adbSerial,
       localId: this.info.localId,
       instanceNum: this.opts.instanceNum,
     });
+    this.adoptAdbSerial(found);
+    return found;
+  }
+
+  /**
+   * Believe cvd about the serial, over our derivation (D88). Every adb call, the boot wait and the
+   * `appium:udid` the hub sends use it, and adb matches it as an exact string — so a device under
+   * `127.0.0.1:6520` asked about as `0.0.0.0:6520` is "not found", and the agent restarted, then
+   * discarded, then cold booted a device that had booted in 43 seconds. Published on `info` too,
+   * because registration carries it to the hub.
+   */
+  private adoptAdbSerial(found: FleetInstance | undefined): void {
+    if (!found?.adbSerial || found.adbSerial === this.adbSerial) return;
+    console.log(`[cuttlefish] ${this.info.localId}: cvd reports adb serial ${found.adbSerial} (derived ${this.adbSerial})`);
+    this.adbSerial = found.adbSerial;
+    this.info.adbSerial = found.adbSerial;
   }
 
   private async adbAlive(): Promise<boolean> {
@@ -683,6 +710,9 @@ export class CuttlefishDevice implements DeviceControl {
   }
 
   private async waitForBoot(timeoutMs = this.opts.bootTimeoutMs ?? 300_000): Promise<void> {
+    // After a create, restart or restore, cvd knows the serial before adb does. Ask once, so the
+    // loop below polls the serial the device will actually appear under (D88).
+    await this.findExisting();
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       try {
