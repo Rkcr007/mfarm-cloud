@@ -5528,3 +5528,20 @@ when the feature is broken. See issues 37 and 38.
       `CF_RESET_MODE=powerwash` is in the lab's `worker.env` (#335; writing it on the lab is the
       owner's command); the cost trend counts 24 h on every day the farm was off (#343); dialogs
       close when the server refuses them (#332); the console's CLI commands cannot work (#344).
+
+133. **FOUR MORE FROM THE EXPLORATORY TEST (D100–D103): THE COST TREND, DIALOGS, CLI COMMANDS, THE LIVE VIEW.**
+    2026-12-05. #328, #343, #332, #344, #335.
+    - D100 (#343): the cost trend drew every day the farm was off as 24 powered hours. GREATEST and
+      LEAST ignore NULLs, and the trend's LEFT JOIN gives an idle day a row of them. Its test now
+      reads the idle days from the ledger and requires zero; it reads 24 against the old query.
+    - D101 (#332): both dialog helpers closed before awaiting, so every refusal closed its form. A
+      refusal is now said under the fields; success closes only the dialog still on screen.
+    - D102 (#344): Tunnels and AI testing print commands built from the page's origin, with the key,
+      and say which CLI release has the command. npm still serves 0.1.0, which has neither
+      `tunnel` nor `mcp`, so publishing 0.2.0 (the owner's 2FA) is what makes them run.
+    - D103 (#335): `install-worker-service.sh` writes `CF_RESET_MODE`, defaulting to `powerwash`;
+      a test runs the script against stubs. **Still open on `mfarm-lab`**: its `worker.env` needs
+      the line and the worker a restart, which is the owner's command. The live view on this farm
+      has not been seen yet.
+    - `deploy/doc-numbers.test.mjs` learnt the hundreds: its number words stopped at ninety-nine.
+    - `seed-lab.mjs` labels the bootstrap key it creates (#345's Settings item).

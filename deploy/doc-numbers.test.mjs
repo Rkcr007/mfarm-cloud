@@ -85,15 +85,21 @@ describe('APP_CONTEXT.md says true things about the repo', () => {
   test('the defect count is not behind the register', () => {
     // Spelled in words here, because this one is in prose. Both spellings are checked so that
     // rewriting the sentence cannot quietly drop the check.
-    // Generated rather than listed: a hand-written table ran out at every new decade.
+    // Generated rather than listed: a hand-written table ran out at every new decade, and then
+    // at the first hundred (D100, 2026-12-05), whose name has spaces in it.
     const WORDS = {};
-    const TENS = { forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
     const ONES = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
+    const TEENS = { ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
+      sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
+    const TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+    Object.assign(WORDS, ONES, TEENS);
     for (const [t, tv] of Object.entries(TENS)) {
       WORDS[t] = tv;
       for (const [o, ov] of Object.entries(ONES)) WORDS[`${t}-${o}`] = tv + ov;
     }
-    const m = context.match(/\*\*([A-Za-z-]+) defects are recorded/);
+    for (const [w, v] of Object.entries({ ...WORDS })) WORDS[`one hundred and ${w}`] = 100 + v;
+    WORDS['one hundred'] = 100;
+    const m = context.match(/\*\*([A-Za-z][A-Za-z -]*?) defects are recorded/);
     assert.ok(m, 'APP_CONTEXT.md should state how many defects are recorded');
     const claimed = WORDS[m[1].toLowerCase()];
     assert.ok(claimed, `unrecognised number word "${m[1]}" — add it to WORDS above`);
