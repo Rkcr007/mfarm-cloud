@@ -10,9 +10,10 @@ For where things stand today read [`STATUS.md`](STATUS.md); for what is wrong wi
 
 ## 1. The pivots, in order
 
-Four times the direction changed materially. Each is dated, and each reversed something that had
+Five times the direction changed materially. Each is dated, and each reversed something that had
 been written down as settled — which is why they are listed together rather than buried in the
-document that each one contradicted.
+document that each one contradicted. The fifth is recorded before its ADRs, so that nobody reads an
+ADR below as overruled by a plan they cannot see.
 
 ### 2026-08-17 — from a hosted SaaS to a self-hosted two-device farm
 
@@ -45,6 +46,20 @@ cores and writes **no identity into the guest**.
 customer's test code. That contradicts [ADR-0002](adrs/0002-cli-is-a-wrapper.md) and costs a sandbox,
 per-framework knowledge, custody of customer source and CI secrets. **The test process stays the
 customer's; the end of a run is declared, never derived.**
+
+### 2026-12-04 — MFarm Arc: missions around the farm, built in-house
+
+The Arc plan turns the farm and the AI line into one in-house programme. A ticket ready for QA, a new
+build or a nightly schedule becomes a **mission**: eight stages that end in evidence and in bug
+drafts a person approves before anything is filed. Models propose; code decides. The plan is kept
+outside this repository, because it describes a pilot app and the repository is public.
+
+Two of its decisions reverse what the AI line wrote down as settled: that MFARM is sold, and that each
+AI call is billed at a margin ([ADR-0043](adrs/0043-mfarm-ai-is-an-agent-on-our-own-hub.md),
+[ADR-0046](adrs/0046-the-model-writes-the-test-once.md)). A third, "not open source", meets a
+repository published under MIT. **They become ADRs from 0054 in P0-2 (#291); until those merge, every
+ADR in §3 is in force.** [`ARC_REPO_MAP.md`](ARC_REPO_MAP.md) maps the plan onto the code and gives
+each conflict a proposed resolution.
 
 ---
 

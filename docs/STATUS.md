@@ -44,6 +44,14 @@ Fastify 5.12.7. Re-read for that:
 
 The device host was not started, so nothing device-side was read.
 
+**Updated 2026-12-04**, for MFarm Arc's first task (#290). Read from `gcloud`, the project's logs,
+DNS and the code on that day:
+- §2's power state: **the farm has been off since 2026-11-16**, because billing is closed;
+- two rows added at the top of §4;
+- §7, which gains [`ARC_REPO_MAP.md`](ARC_REPO_MAP.md).
+
+**Not read on that day:** anything on either machine. Neither can be reached.
+
 Two other documents complete the picture and nothing else is required reading:
 
 | | |
@@ -89,9 +97,17 @@ while the expensive half is off.
 
 Stopped VMs still bill for disks. Only deleting the disks stops that, and that throws away the farm.
 
-**Current state: `mfarm-lab` STOPPED, `mfarm-cp` RUNNING.** That is the resting state, not a
-half-finished one. Read from `gcloud` on 2026-10-30: `mfarm-cp` RUNNING, and `mfarm-lab` TERMINATED
-since 2026-10-10 15:06 UTC.
+**Current state, read 2026-12-04: BOTH machines are off, because the project's billing is closed.**
+This is not the resting state. `gcloud billing projects describe mfarm-lab` answers
+`billingEnabled: False`, and every Compute read is refused, so neither machine can be started or
+read. The last log line either machine wrote is from 2026-11-16 at 14:21 UTC. `farm.mfarm.dev` does
+not resolve, because its DNS zone is in the same project. Until billing is restored (#320), the
+console, the hub and every link into them are down, including the always-on half that ADR-0006
+exists for. Google deletes a closed account's resources after a grace period of about 30 days; the
+billing page gives the real date.
+
+*Before that, read from `gcloud` on 2026-10-30: `mfarm-cp` RUNNING, and `mfarm-lab` TERMINATED since
+2026-10-10 15:06 UTC. That was the resting state, and it held until 2026-11-16.*
 
 **This sentence was WRONG for three and a half hours on 2026-09-12, and the correction is the
 point.** It used to end "…and returned to rest afterwards", written on 2026-09-11 about the
@@ -115,6 +131,9 @@ checked.** Without it, the rule fires into nothing.
 ```bash
 gcloud compute instances list --project mfarm-lab --format='table(name,status)'
 ```
+
+While billing is closed that command is refused, and `gcloud billing projects describe mfarm-lab`
+says why.
 
 ---
 
@@ -166,6 +185,8 @@ Several of them are closed, and their numbers are referenced elsewhere, so they 
 | 13 | The tunnel gauge counts an enrolled laptop (D84). While one is connected, `farm-check.sh` cannot tell whether the device host's tunnel is up, reports the resting farm as not live, and `MfarmLiveViewHasNoAgent` cannot fire | A gauge of fleet tunnels only, read by `verify-live.sh` and the alert |
 | 14 | The device host still has Fastify 5.12.0. The agent runs out of that machine's checkout, so the update to 5.12.7 (2026-10-30) does not reach it by itself | The lab up: `cd ~/mfarm && git pull -q && ./deploy/worker-deploy.sh`, the same visit as row 12 |
 | 15 | ~~Renew the control plane's registry login~~ **Done 2026-10-31.** Left: a signal for `released=denied` that does not wait for a merge, so the next expiry is not silent (D85) | Building |
+| 16 | **Restore billing on the GCP project (2026-12-04).** Both machines have been off since 2026-11-16, and Google deletes a closed account's resources after a grace period. After it: start `mfarm-cp` by hand, check its registry login (D85), run `check-deployed.sh` | The owner (#320) |
+| 17 | MFarm Arc, Phase 0 (#316): the plan is mapped onto the code in [`ARC_REPO_MAP.md`](ARC_REPO_MAP.md); next, its decisions as ADRs from 0054, then the bake-offs | P0-2 needs #321 answered; the bake-offs need row 16 |
 
 ### 1. Decide whether a four-device farm goes in front of a second team
 
@@ -361,7 +382,8 @@ These three documents are the whole picture. The rest is reference, and each sit
   device host, and what is still single afterwards).
 - **Building it** — [`EXECUTION_ROADMAP.md`](EXECUTION_ROADMAP.md), the sequenced plan from here to
   a production execution engine: what each step changes in the schema, in the code, and how it is
-  verified.
+  verified. [`ARC_REPO_MAP.md`](ARC_REPO_MAP.md): MFarm Arc, the mission programme, mapped onto this
+  code, with every place its plan meets an accepted ADR.
 - **Using it** — [`EXECUTION_MODEL.md`](EXECUTION_MODEL.md), [`ci.md`](ci.md),
   [`../examples/medishop-suite/README.md`](../examples/medishop-suite/README.md).
 - **The record** — [`../HANDOFF.md`](../HANDOFF.md) is the numbered session log. **Trust its dated
