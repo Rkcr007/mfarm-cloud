@@ -5442,3 +5442,6 @@ when the feature is broken. See issues 37 and 38.
       `build:`, and `farm-up.sh` then looked for a `mfarm-api:latest` that only the first farm's old
       control plane still had. `deploy/lib/resolve-image.sh` now pulls or builds the checked-out
       commit's image and writes `MFARM_IMAGE` into `deploy/.env`.
+    - **D87, the next step along.** `setup-turn.sh` generated the relay secret only when the file was
+      absent, and `farm-up.sh` leaves it empty, so the documented order refused a fresh control
+      plane. An empty file is now filled in place, keeping the API's ownership.

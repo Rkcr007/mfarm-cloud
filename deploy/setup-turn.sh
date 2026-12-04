@@ -81,14 +81,25 @@ else
 fi
 
 say "Secret"
-if [ ! -f "$SECRET_FILE" ]; then
-  mkdir -p "$(dirname "$SECRET_FILE")"
-  chmod 700 "$(dirname "$SECRET_FILE")"
+# ABSENT OR EMPTY, both generated (D87). `farm-up.sh` creates this file EMPTY on purpose, from the
+# days the relay ran on the device host and an empty file meant "not copied over yet". Since
+# ADR-0047 the relay runs on the control plane and SECRET_FILE is the API's own file, so an empty one
+# means "never set" — and refusing it, as this script did, meant no fresh control plane could get a
+# relay by the documented steps. Found rebuilding the farm on 2026-12-04.
+if [ ! -s "$SECRET_FILE" ]; then
   # Generated here and never committed, like every other secret in deploy/. The API derives every
   # per-session credential from it with HMAC-SHA1 (`apps/api/src/turn.ts`), so this one value is the
   # whole trust relationship between the control plane and the relay.
-  openssl rand -hex 32 > "$SECRET_FILE"
-  chmod 600 "$SECRET_FILE"
+  if [ -e "$SECRET_FILE" ]; then
+    # Written IN PLACE, so the file keeps the owner and mode farm-up.sh gave it — the API's uid, which
+    # is the reader that matters. A new file here would be root's, mode 600, and unreadable to it.
+    openssl rand -hex 32 > "$SECRET_FILE"
+  else
+    mkdir -p "$(dirname "$SECRET_FILE")"
+    chmod 700 "$(dirname "$SECRET_FILE")"
+    openssl rand -hex 32 > "$SECRET_FILE"
+    chmod 600 "$SECRET_FILE"
+  fi
   echo "    generated $SECRET_FILE"
 else
   echo "    reusing $SECRET_FILE"
