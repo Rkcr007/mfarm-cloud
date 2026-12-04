@@ -82,6 +82,17 @@ async function claim({ region, platform, tier, profile, matchProfile }) {
   return r;
 }
 
+/** The READY devices now, waiting up to `ms` for at least one — a released device resets first. */
+async function readyAgain(ms) {
+  const until = Date.now() + ms;
+  for (;;) {
+    const r = await api('/v1/devices');
+    const now = (r.body?.devices || []).filter((d) => d.state === 'READY');
+    if (now.length || Date.now() >= until) return now;
+    await new Promise((res) => setTimeout(res, 3000));
+  }
+}
+
 const main = async () => {
   say(`Allocation by class, against ${BASE}`);
 
@@ -174,13 +185,22 @@ const main = async () => {
   // host is stopped, i.e. most of the time it is not being paid for.
   //
   // A verification script that crashes on a legitimate fleet state teaches people to ignore it.
+  //
+  // AND IT ASKS THE FLEET AGAIN FIRST. `ready` was read before the two class checks, and each of
+  // those released a device that then spends ~30s restoring its snapshot. On the first farm a
+  // second plain device was always free; on `mfarm-cloud`'s two-device farm (2026-12-04) both were
+  // still resetting, so this claim was QUEUED and reported as a failure of the allocator — every
+  // run, while the CLI and the hub allocated correctly.
   say('A caller that names no class (the CLI and the hub)');
+  const free = await readyAgain(ready.length ? 120_000 : 0);
   if (!ready.length) {
     console.log('  \x1b[33m·\x1b[0m nothing is READY on this farm; skipping the unchanged-caller check');
+  } else if (!free.length) {
+    bad('no device came back READY within 120s of the class checks releasing theirs');
   } else {
     let id = null;
     try {
-      const d = ready[0];
+      const d = free[0];
       const r = await claim({ region: d.region, platform: d.platform, tier: d.tier });
       id = r.body?.session?.id ?? null;
       const got = devices.find((x) => x.id === r.body?.session?.deviceId);
