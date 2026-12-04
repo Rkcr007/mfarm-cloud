@@ -5512,3 +5512,19 @@ when the feature is broken. See issues 37 and 38.
       `operator_granted_at`). The block was run against the local database exactly as written: the
       user came out an operator with a grant time. No automated test: `farm-up.test.mjs` covers the
       host-role decision only and has no database. RUNBOOK gives the command for a farm built before.
+
+132. **THE CONSOLE, PAGE BY PAGE, AS ITS OWNER WOULD USE IT; THREE SESSION-PAGE DEFECTS FIXED (D97–D99).**
+    2026-12-05. #328, #339, #340, #341.
+    - Every page of `https://farm.mfarm.app` was opened in Chrome and every control pressed as a
+      person would. Each finding is a sub-issue of #328 (#329–#345); #328's body lists what was
+      pressed for real and what was only opened and cancelled. The lab's console **Stop** was pressed
+      (the VM really stopped at the provider), and the owner had pressed **Start** earlier, so both
+      power directions have now run on `mfarm-cloud`.
+    - D97 (#339): returning to a cockpit after two minutes dialled with an expired data-plane token.
+      D98 (#340): no captured Cuttlefish log line parsed, because the device prints a zone the
+      pattern did not allow. D99 (#341): straight after Release the page said no log existed and the
+      device was back, and never updated. All three were in code with green tests.
+    - Still open from the test, in order of weight: no live view on this farm until
+      `CF_RESET_MODE=powerwash` is in the lab's `worker.env` (#335; writing it on the lab is the
+      owner's command); the cost trend counts 24 h on every day the farm was off (#343); dialogs
+      close when the server refuses them (#332); the console's CLI commands cannot work (#344).

@@ -1200,9 +1200,12 @@ async function refreshSessions() {
  * Both screens need both: Settings shows who can mint a key, Team shows nothing without members.
  * One round trip pair on navigation is cheaper than two screens each fetching on mount.
  */
-async function loadArtifacts(sessionId) {
-  if (state.artifacts.sessionId === sessionId && state.artifacts.loaded) return;
-  state.artifacts = { sessionId, items: [], failures: [], results: [], loaded: false };
+async function loadArtifacts(sessionId, { again = false } = {}) {
+  const have = state.artifacts.sessionId === sessionId && state.artifacts.loaded;
+  if (have && !again) return;
+  // A RE-READ KEEPS WHAT IS ON SCREEN until the answer lands (#341). Blanking first would flash the
+  // card to "Loading…" every five seconds while a just-released session's evidence arrives.
+  if (!have) state.artifacts = { sessionId, items: [], failures: [], results: [], loaded: false };
   try {
     /**
      * The results ride along with the artifacts, because the video needs them.
@@ -1239,8 +1242,33 @@ async function loadArtifacts(sessionId) {
       loaded: true,
     };
   } catch {
-    state.artifacts = { sessionId, items: [], failures: [], results: [], loaded: true };
+    // A failed RE-READ keeps the list it already had: the next poll tries again.
+    if (!have) state.artifacts = { sessionId, items: [], failures: [], results: [], loaded: true };
   }
+}
+
+/** How long after a session ends its release capture may still be on its way. */
+const EVIDENCE_SETTLE_MS = 2 * 60_000;
+
+/**
+ * Whether a session that has just ended may still be receiving its evidence (#341).
+ *
+ * THE CAPTURE HAPPENS AFTER THE SESSION ENDS. Release marks the session ENDED at once; the worker
+ * then dumps logcat, takes a final screenshot and uploads both — about eight seconds on the lab
+ * box (2026-12-04), and up to the dump's own 60-second timeout on a slow device. The page used to
+ * read the evidence list once, at the moment of release, find it empty, and say "No log was
+ * captured" for as long as it stayed open, while the log sat on the farm.
+ *
+ * Settling ends when a log has arrived or two minutes have passed. A device that never produces a
+ * log (no `logcat` capability, or unreachable at release) then gets the ordinary "nothing was
+ * captured" wording, two minutes late rather than wrongly at once.
+ */
+export function evidenceSettling(sess, now = Date.now()) {
+  if (!sess?.endedAt || LIVE_SESSION_STATES.has(sess.state)) return false;
+  const ended = Date.parse(sess.endedAt);
+  if (!Number.isFinite(ended) || now - ended > EVIDENCE_SETTLE_MS) return false;
+  const items = state.artifacts.sessionId === sess.id ? state.artifacts.items : [];
+  return !items.some((a) => a.kind === 'logcat');
 }
 
 /**
@@ -1254,14 +1282,21 @@ async function loadArtifacts(sessionId) {
 const LOG_TAIL_BYTES = 256 * 1024;
 
 /**
- * A threadtime line with an absolute stamp: `2026-09-07 14:44:45.123  1234  5678 I Tag: message`.
+ * A threadtime line with an absolute stamp, AS THE DEVICE PRINTS IT:
+ * `2026-12-04 18:04:59.451 +0000  2794  2849 W Looper  : Slow dispatch took 39ms`.
+ *
+ * THE ZONE IS THERE, AND IT WAS NOT (#340). `logcat -v year -v UTC` prints the offset after the
+ * time — copied above from a real Cuttlefish dump, Android 17 — and this pattern was written from a
+ * hand-made fixture without it. No line from any Cuttlefish log ever matched: every level filter
+ * showed nothing, and the card blamed the log for having no timestamps. The offset is optional so a
+ * physical handset's plain `threadtime` (no year, no zone) still parses.
  *
  * NAMED FOR THE CAPTURED LOG, not for logs in general. `parseLogLine` is already imported from
  * `/live.js` for the live dock's ring buffer, and a local function of that name SHADOWS the import
  * — silently, and only the live view breaks. The first draft here did exactly that.
  */
 const CAPTURED_LOG_LINE =
-  /^(?:(\d{4})-)?(\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}\.\d{3})\s+\d+\s+\d+\s+([VDIWEF])\s+([^:]*?):\s?([\s\S]*)$/;
+  /^(?:(\d{4})-)?(\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}\.\d{3})(?:\s+([+-]\d{4}))?\s+\d+\s+\d+\s+([VDIWEF])\s+([^:]*?):\s?([\s\S]*)$/;
 
 /**
  * Parse one line into an instant and a level, or nulls.
@@ -1278,7 +1313,7 @@ export function parseCapturedLine(line) {
   // Kept and shown verbatim rather than dropped: a Java stack trace IS the answer surprisingly
   // often, and it arrives as a dozen lines none of which match this shape.
   if (!m) return { at: null, level: null, time: '', tag: '', message: line, raw: line };
-  const [, year, monthDay, time, level, tag, message] = m;
+  const [, year, monthDay, time, zone, level, tag, message] = m;
   /**
    * THE YEAR IS THE ONLY OPTIONAL PART, and everything else still works without it.
    *
@@ -1288,8 +1323,11 @@ export function parseCapturedLine(line) {
    * on the year; the filters do not, and taking them away too would have made this card useless on
    * exactly the logs somebody is most likely to be reading a fortnight from now.
    */
+  // `+0530` → `+05:30`: ISO 8601 wants the colon, and `Date.parse` is only obliged to read ISO.
+  // No zone means the `-v UTC` stamp of a device that does not print one, read as UTC as before.
+  const offset = zone ? `${zone.slice(0, 3)}:${zone.slice(3)}` : 'Z';
   return {
-    at: year ? Date.parse(`${year}-${monthDay}T${time}Z`) : null,
+    at: year ? Date.parse(`${year}-${monthDay}T${time}${offset}`) : null,
     level, time, tag: tag.trim(), message, raw: line,
   };
 }
@@ -1341,9 +1379,10 @@ function capturedLogCard(sess) {
   const logArtifact = (state.artifacts.sessionId === sess.id ? state.artifacts.items : [])
     .find((a) => a.kind === 'logcat');
   if (!logArtifact) {
-    return card('Log', {}, h('p', { class: 'caption', text:
-      'No log was captured for this session — either the device could not be reached when it was '
-      + 'released, or the capture has passed its retention window.' }));
+    return card('Log', {}, h('p', { class: 'caption', text: evidenceSettling(sess)
+      ? 'Capturing the log from the device as it is released. It appears here in a few seconds.'
+      : 'No log was captured for this session — either the device could not be reached when it was '
+        + 'released, or the capture has passed its retention window.' }));
   }
 
   const st = state.capturedLog;
@@ -4485,6 +4524,25 @@ function screenDevice(id) {
 /* ------------------------------------------------------------------ the live device connection */
 
 /**
+ * Whether the data-plane token on this session detail can still open a connection (#339).
+ *
+ * A TOKEN LIVES 120 SECONDS (`DEFAULT_TTL_SECONDS`, apps/api/src/tokens.ts), and a session detail
+ * outlives it easily. Leaving the cockpit closes the socket; coming back renders BEFORE the route
+ * has fetched the session again, so `screenCockpit` handed `ensureLive` the detail from the last
+ * visit — twenty minutes old in the exploratory test — and the worker refused it: "Session token
+ * rejected", with logcat, screenshots and the Inspector all dead until somebody pressed Try again.
+ * `ensureLive` is idempotent, so the fresh detail that landed a moment later never replaced it.
+ *
+ * Declining here costs nothing: the route load and the five-second poll both fetch the detail
+ * again, and the next render opens the connection with that token. Fifteen seconds of margin
+ * cover the request, the upgrade and a slow `hello`.
+ */
+function tokenStillGood(sess, now = Date.now()) {
+  const lifeMs = (sess?.dataPlane?.expiresInSeconds ?? 120) * 1000;
+  return typeof sess?.fetchedAt === 'number' && now - sess.fetchedAt < lifeMs - 15_000;
+}
+
+/**
  * Open — or reuse — the viewer for a session.
  *
  * Idempotent, because both the bring-up screen and the cockpit call it on every render and a render
@@ -4495,9 +4553,11 @@ function screenDevice(id) {
  * is up is the one the cockpit then draws from, so arriving at the cockpit does not mean waiting for
  * a second negotiation to show the first frame.
  */
-function ensureLive(sess) {
+export function ensureLive(sess) {
   if (!sess?.dataPlane || !LIVE_SESSION_STATES.has(sess.state)) return null;
   if (state.live && state.live.sessionId === sess.id) return state.live;
+  // NEVER DIAL WITH A TOKEN THAT HAS EXPIRED (#339). See `tokenStillGood`.
+  if (!tokenStillGood(sess)) return null;
   if (state.live) closeLive();
 
   const url = sess.dataPlane.browserEndpoint;
@@ -6019,10 +6079,28 @@ function endedSentence(sess) {
     : '';
   const ran = sess?.startedAt && sess?.endedAt ? `, after ${lengthInWords(sess.startedAt, sess.endedAt)}` : '';
 
-  // Virtual devices reset from a snapshot between tenants; a handset does not have one.
-  const fate = !device || isRealDevice(device)
-    ? 'The device is back in the pool.'
-    : 'The device was reset from its clean snapshot and is back in the pool.';
+  /**
+   * WHAT IS TRUE OF THE DEVICE NOW, not what will be true once it has reset (#341).
+   *
+   * This used to say "was reset … and is back in the pool" the instant Release was pressed, while
+   * the header beside it still said 1 of 2 ready and the reset had thirty seconds to run. The device
+   * row is on the five-second poll, so the sentence moves on by itself when the reset finishes.
+   * A device that is busy again — somebody else's session — did come back, so it keeps the old words.
+   */
+  const real = !device || isRealDevice(device);
+  const heldByAnother = (state.sessions || []).some((s) => s.id !== sess?.id
+    && s.deviceId === sess?.deviceId && LIVE_SESSION_STATES.has(s.state));
+  const endedAt = sess?.endedAt ? Date.parse(sess.endedAt) : NaN;
+  const justEnded = Number.isFinite(endedAt) && Date.now() - endedAt < EVIDENCE_SETTLE_MS;
+  const resetting = device && !heldByAnother && (['CLEANING', 'BOOTING', 'PREPARING'].includes(device.state)
+    // The device row lags the release by up to one poll and still reads busy. The device list
+    // carries no holder id, so "busy, just after this ended, and not one of ours" is the test.
+    || (justEnded && ['RESERVED', 'SESSION_ACTIVE'].includes(device.state)));
+  const out = device && ['QUARANTINED', 'OFFLINE'].includes(device.state);
+  const fate = out ? 'The device is out of the pool right now.'
+    : resetting ? (real ? 'The device is being made ready for the next person.' : 'The device is being reset from its clean snapshot.')
+      : real ? 'The device is back in the pool.'
+        : 'The device was reset from its clean snapshot and is back in the pool.';
 
   return `${cause}${clockAt}${ran}. ${fate}`;
 }
@@ -7630,7 +7708,9 @@ function evidenceCard(sess, live) {
           )))
         : h('p', { class: 'caption' }, live
             ? 'The log and a final screenshot are collected when this device is released and reset.'
-            : 'Nothing was captured — either the worker could not reach the device, or these have passed their retention window.'),
+            : evidenceSettling(sess)
+              ? 'Capturing the log and a final screenshot as the device is released…'
+              : 'Nothing was captured — either the worker could not reach the device, or these have passed their retention window.'),
     /**
      * WHERE THE EXPIRY DATES COME FROM, said next to them.
      *
@@ -14719,7 +14799,7 @@ function startTick() {
  * `fetchedAt` and the data-plane token are excluded: both change on every fetch and neither is
  * drawn. Including them would make the signature differ every time and quietly disable this.
  */
-function pollSignature() {
+export function pollSignature() {
   const stable = (o) => {
     if (!o) return null;
     const { fetchedAt, dataPlane, ice, ...rest } = o;
@@ -14734,6 +14814,8 @@ function pollSignature() {
     actions: state.actions,
     held: stable(state.held),
     detail: stable(state.detail),
+    // Which evidence exists, by id: a release capture landing has to repaint the page (#341).
+    artifacts: `${state.artifacts.sessionId}:${state.artifacts.items.map((a) => a.id).join(',')}`,
     error: state.error,
     /**
      * Rounded to the MINUTE, deliberately. Including raw uptime would make the signature differ on
@@ -14806,6 +14888,11 @@ function startPoll() {
       if (state.route.name === 'cockpit' && state.detail?.id === state.route.id
           && Date.now() - (state.detail.fetchedAt || 0) > 10_000) {
         await loadSessionDetail(state.route.id);
+      }
+      // A session released moments ago is still receiving its log and final screenshot (#341).
+      if (state.route.name === 'cockpit' && state.detail?.id === state.route.id
+          && evidenceSettling(state.detail)) {
+        await loadArtifacts(state.route.id, { again: true });
       }
       if (state.error) clearToast('api-down');
       state.error = null;

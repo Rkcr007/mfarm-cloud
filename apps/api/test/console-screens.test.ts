@@ -1641,6 +1641,138 @@ describe('the copy rules hold', () => {
   });
 });
 
+/**
+ * #339. Found in the exploratory test: leave a cockpit for the Apps page, come back after two
+ * minutes, and "Session token rejected" — logcat, Screenshot and the Inspector all dead until Try
+ * again. A data-plane token lives 120 seconds; the render that reopens the connection ran before
+ * the route fetched the session again, with the detail (and token) from the previous visit.
+ *
+ * Driven through the render, because the render is where the connection is opened.
+ */
+describe('a cockpit never dials with a token that has expired', () => {
+  const dataPlane = { browserEndpoint: '/dp/host-1', token: 'tok', expiresInSeconds: 120 };
+
+  function cockpitFetched(agoMs: number | null): string[] {
+    const g = globalThis as Record<string, unknown>;
+    const original = g.WebSocket;
+    const dialled: string[] = [];
+    g.WebSocket = class { static OPEN = 1; constructor(url: string) { dialled.push(url); } close() {} send() {} addEventListener() {} };
+    try {
+      seed({ name: 'cockpit', id: 'sess-1' });
+      mod.state.live = null;
+      mod.state.detail = {
+        ...mod.state.sessions[0], dataPlane, ice: null,
+        ...(agoMs === null ? {} : { fetchedAt: Date.now() - agoMs }),
+      };
+      mod.SCREENS.cockpit();
+      return dialled;
+    } finally {
+      // A connection this test opened must not outlive it: the stats sampler is a real interval.
+      clearInterval(mod.state.liveStatsTimer);
+      mod.state.liveStatsTimer = null;
+      mod.state.live?.close?.();
+      mod.state.live = null;
+      g.WebSocket = original;
+    }
+  }
+
+  test('a detail fetched twenty minutes ago opens nothing', () => {
+    assert.deepEqual(cockpitFetched(20 * 60_000), [],
+      'dialled the data plane with a token the worker rejects as expired');
+  });
+
+  test('a detail fetched just now opens the connection, once', () => {
+    assert.deepEqual(cockpitFetched(2_000), ['/dp/host-1']);
+  });
+
+  test('the margin is taken before the token runs out, not after', () => {
+    assert.deepEqual(cockpitFetched(110_000), [], 'a 120-second token at 110 seconds will expire in flight');
+    assert.deepEqual(cockpitFetched(90_000), ['/dp/host-1']);
+  });
+
+  test('a detail that does not say when it was fetched is not trusted', () => {
+    assert.deepEqual(cockpitFetched(null), []);
+  });
+});
+
+/**
+ * #341. Found in the exploratory test: press Release & reset and stay on the page. It said "No log
+ * was captured for this session" and "The device was reset … and is back in the pool" at once, and
+ * neither changed while the page stayed open — although the worker stored a 4.6 MB logcat and a
+ * screenshot eight seconds later and the reset took thirty.
+ */
+describe('a session released moments ago is still receiving its evidence', () => {
+  const LOG = { id: 'art-l', kind: 'logcat', sizeBytes: 4_600_000, contentType: 'text/plain',
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(), context: {} };
+
+  function released(agoMs: number, items: unknown[] = [], deviceState = 'CLEANING') {
+    seed({ name: 'cockpit', id: 'sess-1' });
+    const ended = {
+      ...mod.state.sessions[0], state: 'ENDED', endReason: 'client_request',
+      endedAt: new Date(Date.now() - agoMs).toISOString(),
+    };
+    mod.state.sessions = [ended];
+    mod.state.detail = { ...ended, dataPlane: null, ice: null, fetchedAt: Date.now() };
+    mod.state.devices[0].state = deviceState;
+    mod.state.artifacts = { sessionId: 'sess-1', loaded: true, items, failures: [], results: [] };
+    mod.state.stage = null;
+    mod.state.live = null;
+  }
+
+  test('seconds after release, with no log yet, the page says it is capturing one', () => {
+    released(5_000);
+    assert.equal(mod.evidenceSettling(mod.state.detail), true);
+    const text = textOf(mod.SCREENS.cockpit());
+    assert.match(text, /Capturing the log/);
+    assert.doesNotMatch(text, /No log was captured/, 'said the log did not exist while it was on its way');
+  });
+
+  test('once the log has arrived, nothing is waiting', () => {
+    released(5_000, [LOG]);
+    assert.equal(mod.evidenceSettling(mod.state.detail), false);
+  });
+
+  test('two minutes on with nothing, it says plainly that nothing was captured', () => {
+    released(3 * 60_000, [], 'READY');
+    assert.equal(mod.evidenceSettling(mod.state.detail), false);
+    assert.match(textOf(mod.SCREENS.cockpit()), /No log was captured/);
+  });
+
+  test('a live session is never settling', () => {
+    released(5_000);
+    assert.equal(mod.evidenceSettling({ ...mod.state.detail, state: 'ACTIVE' }), false);
+  });
+
+  test('the summary says the device is being reset while it is, and back once it is', () => {
+    released(5_000, [], 'CLEANING');
+    let text = textOf(mod.SCREENS.cockpit());
+    assert.match(text, /being reset from its clean snapshot/);
+    assert.doesNotMatch(text, /back in the pool/, 'claimed the reset was done while it was running');
+    released(60_000, [LOG], 'READY');
+    text = textOf(mod.SCREENS.cockpit());
+    assert.match(text, /was reset from its clean snapshot and is back in the pool/);
+  });
+
+  test('a device row still reading busy just after release is the lag, not a new tenant', () => {
+    released(5_000, [], 'SESSION_ACTIVE');
+    assert.match(textOf(mod.SCREENS.cockpit()), /being reset/);
+  });
+
+  test('a device busy with another of this org\'s sessions did come back', () => {
+    released(5_000, [], 'SESSION_ACTIVE');
+    mod.state.sessions.push({ ...mod.state.sessions[0], id: 'sess-2', state: 'ACTIVE', endedAt: null, endReason: null });
+    assert.match(textOf(mod.SCREENS.cockpit()), /back in the pool/);
+  });
+
+  test('evidence arriving changes what the poll compares, so the page repaints', () => {
+    released(5_000);
+    const before = mod.pollSignature();
+    mod.state.artifacts = { ...mod.state.artifacts, items: [LOG] };
+    assert.notEqual(mod.pollSignature(), before,
+      'the poll would fetch the log and then skip the render that shows it');
+  });
+});
+
 
 /**
  * THE FLEET SURFACE — direction B, one route with four lenses.
@@ -4646,7 +4778,41 @@ describe('a session screen explains the failure that led to it', () => {
  * fifteen seconds, which is worse than showing none.
  */
 describe('the captured log can be lined up with the failure', () => {
-  test('a stamped UTC line yields an instant, a level, a tag and a message', () => {
+  /**
+   * #340. COPIED FROM A REAL DUMP, never typed from memory: these are lines `logcat -d -v threadtime
+   * -v year -v UTC` printed on the lab's Cuttlefish (Android 17, 2026-12-04), read back from the
+   * console's own captured-log card; the third is cut short after `main=false`. The fixture this
+   * replaced had no `+0000`, so the pattern was written to match a line no device prints, and every
+   * captured Cuttlefish log parsed to nothing while this test stayed green.
+   */
+  const REAL_DUMP = [
+    '2026-12-04 18:04:59.448 +0000  3104  3104 D ExtendedEditText: onWindowFocusChanged: hasWindowFocus=false',
+    '2026-12-04 18:04:59.450 +0000  2794  2918 I Surface : Creating surface for consumer unnamed-2794-3 with slotExpansion=1 for 64 slots',
+    '2026-12-04 18:04:59.451 +0000  2794  2849 W Looper  : Slow dispatch took 39ms wmshell.main app=com.android.systemui main=false',
+  ];
+
+  test('every line of a real Cuttlefish dump parses, with its level and tag', () => {
+    const parsed = REAL_DUMP.map((l) => mod.parseCapturedLine(l));
+    assert.deepEqual(parsed.map((p: { level: string }) => p.level), ['D', 'I', 'W'],
+      'a line that does not parse loses its level, and the level filters then show nothing');
+    assert.equal(parsed[0].tag, 'ExtendedEditText');
+    assert.equal(parsed[2].tag, 'Looper', 'the tag is padded before its colon on the device');
+    assert.match(parsed[2].message, /^Slow dispatch took 39ms/);
+  });
+
+  test('a stamped UTC line with its zone yields the instant it names', () => {
+    const p = mod.parseCapturedLine(REAL_DUMP[2]);
+    assert.equal(p.at, Date.parse('2026-12-04T18:04:59.451Z'));
+  });
+
+  test('a zone other than UTC moves the instant, rather than being read as UTC', () => {
+    // A device left on local time (`-v year -v zone` without UTC) prints its own offset. Ignoring it
+    // would put the failure window five and a half hours away from the failure.
+    const p = mod.parseCapturedLine('2026-12-04 23:34:59.451 +0530  2794  2849 W Looper  : Slow dispatch took 39ms');
+    assert.equal(p.at, Date.parse('2026-12-04T18:04:59.451Z'));
+  });
+
+  test('a stamped line with no zone is still read as UTC', () => {
     const p = mod.parseCapturedLine('2026-09-07 14:44:45.123  1234  5678 E OkHttp: <-- 500 https://api.acme.io');
     assert.equal(p.at, Date.parse('2026-09-07T14:44:45.123Z'));
     assert.equal(p.level, 'E');
