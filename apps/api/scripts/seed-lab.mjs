@@ -75,9 +75,12 @@ try {
   const orgId = orgRows[0].id;
 
   const key = generateApiKey();
+  // LABELLED, because migration 049's default is the label for keys nobody named before labels
+  // existed. Left to it, a farm built yesterday showed its own bootstrap key in Settings as "unnamed —
+  // created before keys had labels" (#345), which reads like a key of unknown origin to revoke.
   await client.query(
-    `INSERT INTO api_keys (org_id, prefix, key_hash) VALUES ($1, $2, $3)`,
-    [orgId, key.prefix, key.hash],
+    `INSERT INTO api_keys (org_id, prefix, key_hash, label) VALUES ($1, $2, $3, $4)`,
+    [orgId, key.prefix, key.hash, 'farm-up bootstrap key'],
   );
 
   await client.query('COMMIT');

@@ -1009,6 +1009,9 @@ function clearToast(key) {
 
 let dialogOpen = false;
 
+/** Which filling of the one `#dialog` element is on screen, so a late answer cannot close another. */
+let dialogSeq = 0;
+
 /**
  * OVERLAYS GIVE FOCUS BACK, AND KEEP IT WHILE OPEN (ADR-0041).
  *
@@ -1026,6 +1029,9 @@ function rememberOpener() {
 function openedDialog() {
   rememberOpener();
   dialogOpen = true;
+  // Every opener comes through here, so every filling of `#dialog` gets its own number (#332).
+  dialogSeq += 1;
+  $('dialog').dataset.seq = String(dialogSeq);
 }
 
 function trapFocus(e) {
@@ -1044,12 +1050,69 @@ function trapFocus(e) {
   return false;
 }
 
+/** The line under a dialog's fields where a refusal is said. Hidden until there is one. */
+const dialogErrorLine = () => h('p', { class: 'error-text mt-md', role: 'alert', hidden: true });
+
+/**
+ * RUN A DIALOG'S ACTION WITH THE DIALOG STILL OPEN, and close it only when the action went through
+ * (#332).
+ *
+ * Both helpers used to close first and await second, so every refusal closed the form it came from:
+ * a quarantine with no reason lost the dialog, and "Add someone" with no address threw away the
+ * password it had generated. The person had to find the button and start again, reading the reason
+ * in a toast across the screen.
+ *
+ * An action that throws keeps the dialog: the message goes on the line under the fields and the
+ * button comes back. An action that returns closes it. The button is disabled while the request is in
+ * flight, because a second press on a slow farm is a second quarantine, key or user.
+ *
+ * A LATE ANSWER CLOSES ONLY ITS OWN DIALOG. If the person pressed Escape meanwhile, or the action
+ * opened another dialog (which refills the same element), this one is no longer on screen. Its error
+ * then goes to a toast, and success closes nothing.
+ */
+async function runInDialog(button, errorLine, action) {
+  const d = $('dialog');
+  const seq = d.dataset.seq;
+  const stillOurs = () => !d.hidden && d.dataset.seq === seq;
+  button.disabled = true;
+  errorLine.hidden = true;
+  try {
+    await action();
+  } catch (e) {
+    const message = e?.message || String(e);
+    if (stillOurs()) {
+      errorLine.textContent = message;
+      errorLine.hidden = false;
+      button.disabled = false;
+    } else {
+      toast('That did not go through', message, 'bad');
+    }
+    return;
+  }
+  if (stillOurs()) closeOverlays();
+}
+
+/**
+ * Bring the page up to date after an action that WENT THROUGH. A failure here is not the action's:
+ * thrown inside a dialog, it would keep the dialog open over something already done, and the second
+ * press would make a second key (#332).
+ */
+async function refreshAfterDone(done, refresh) {
+  try {
+    await refresh();
+  } catch (e) {
+    toast(`${done}. This page has not caught up yet`, e?.message || String(e), 'warn');
+  }
+}
+
 /** Never `confirm()`: a modal dialog blocks the page, and this console polls behind it. */
 function confirmDialog({
   title, lead, removes, removesLabel = 'This will remove', keeps,
   fields, cancel = 'Cancel', confirm, confirmClass = 'danger-solid', onConfirm,
 }) {
   const d = $('dialog');
+  const errorLine = dialogErrorLine();
+  const go = btn(confirm, confirmClass, () => runInDialog(go, errorLine, onConfirm));
   fill(d,
     h('h2', { id: 'dialog-title', text: title }),
     h('p', { class: 'help mt-xs', text: lead }),
@@ -1072,9 +1135,10 @@ function confirmDialog({
     // — WHY. `formDialog` collects fields and asks no permission; this asks permission and may also
     // collect one. Two dialogs would be two places for Escape, the scrim and focus to drift.
     fields?.length ? h('div', { class: 'stack mt-lg' }, fields) : null,
+    errorLine,
     h('div', { class: 'row end mt-xl' },
       btn(cancel, 'ghost', closeOverlays),
-      btn(confirm, confirmClass, async () => { closeOverlays(); await onConfirm(); }),
+      go,
     ),
   );
   d.hidden = false;
@@ -1092,14 +1156,16 @@ function confirmDialog({
  */
 function formDialog({ title, lead, fields, submit, onSubmit }) {
   const d = $('dialog');
-  const go = async () => { closeOverlays(); await onSubmit(); };
+  const errorLine = dialogErrorLine();
+  const go = btn(submit, 'primary', () => runInDialog(go, errorLine, onSubmit));
   fill(d,
     h('h2', { id: 'dialog-title', text: title }),
     lead ? h('p', { class: 'help mt-xs', text: lead }) : null,
     h('div', { class: 'stack mt-lg' }, fields),
+    errorLine,
     h('div', { class: 'row end mt-xl' },
       btn('Cancel', 'ghost', closeOverlays),
-      btn(submit, 'primary', go),
+      go,
     ),
   );
   d.hidden = false;
@@ -1179,6 +1245,28 @@ function lease(sess) {
 }
 
 const webdriverUrl = () => `${location.origin}/wd/hub`;
+
+/**
+ * THE CLI COMMANDS THIS CONSOLE PRINTS NAME THIS FARM (#344).
+ *
+ * They used to say only `npx @mfarm/cli tunnel …`, which dials the CLI's built-in default control
+ * plane, not the farm whose page you copied it from, and the tunnel one left out the key it cannot
+ * start without. The page knows its own origin, so it says it.
+ *
+ * `@latest`, because npx reuses whatever copy it cached last, and a cached CLI from before a command
+ * existed answers "unknown command" for a command the page just told you to run. `CLI_NEEDS` is the
+ * first release that has `tunnel` and `mcp`. It is a fact about the package, so it stays true when
+ * that release is published, where "not on npm yet" would quietly become a lie.
+ */
+export const CLI_NEEDS = '0.2.0';
+export const tunnelCommand = (origin = location.origin) =>
+  `MFARM_API_URL=${origin} MFARM_API_KEY=mfk_… npx @mfarm/cli@latest tunnel --name staging --allow '*.internal'`;
+export const mcpCommand = (origin = location.origin) =>
+  `claude mcp add mfarm --env MFARM_API_URL=${origin} --env MFARM_API_KEY=mfk_… -- npx -y @mfarm/cli@latest mcp`;
+/** Said under both commands. A version check a person can run beats a promise about npm. */
+const cliNeedsLine = () => h('p', { class: 'caption mt-sm' },
+  `Needs @mfarm/cli ${CLI_NEEDS} or later. `, h('code', { class: 'mono', text: 'npx @mfarm/cli@latest --version' }),
+  ' prints the one npm serves.');
 
 /* ---------------------------------------------------------------------------- data */
 
@@ -3951,19 +4039,22 @@ function askQuarantine(d) {
   });
 }
 
+/**
+ * THROWS RATHER THAN TOASTS. Its only caller is the dialog that asked for the reason, and that
+ * dialog says a refusal under the field and stays open (#332). It used to close and toast, so a
+ * missing reason cost the person the dialog.
+ */
 async function quarantineDevice(id, reason) {
-  if (!reason) { toast('A reason is required', 'A quarantine with no reason cannot be triaged.', 'warn'); return; }
-  try {
-    const out = await api(`/v1/devices/${encodeURIComponent(id)}/quarantine`,
-      { method: 'POST', body: { reason } });
-    toast(out.quarantined ? 'Device quarantined' : 'Nothing changed', out.detail,
-      out.quarantined ? '' : 'warn');
+  if (!reason) throw new Error('A reason is required. Whoever triages this device next has only this sentence to go on.');
+  const out = await api(`/v1/devices/${encodeURIComponent(id)}/quarantine`,
+    { method: 'POST', body: { reason } });
+  const done = out.quarantined ? 'Device quarantined' : 'Nothing changed';
+  toast(done, out.detail, out.quarantined ? '' : 'warn');
+  await refreshAfterDone(done, async () => {
     await refreshDevices();
     await loadQuarantineLog(id);
-    render();
-  } catch (e) {
-    toast('Could not quarantine the device', e.message, 'bad');
-  }
+  });
+  render();
 }
 
 /**
@@ -11986,7 +12077,8 @@ function screenTunnels() {
           h('p', { class: 'caption' },
             'Run this on a machine that can already reach your staging environment. It dials out '
             + '\u2014 nothing listens, and no inbound port is opened.'),
-          copyrow('npx @mfarm/cli tunnel --name staging --allow \'*.internal\'', 'Copy'),
+          copyrow(tunnelCommand(), 'Copy'),
+          cliNeedsLine(),
           h('p', { class: 'caption mt-md' },
             'Then set ', h('code', { class: 'mono', text: 'mfarm:tunnel' }),
             ' to the name in your capabilities, and the device\u2019s traffic goes through it.'),
@@ -12694,7 +12786,8 @@ function aiNewRun(off) {
       + 'scripted suite on the hub.' }),
     h('p', { class: 'caption mt-sm', text: 'Claude Code, Cursor or any MCP client can borrow a device and drive '
       + 'it itself. Register the MFARM server once:' }),
-    copyrow('claude mcp add mfarm --env MFARM_API_KEY=mfk_… -- npx -y @mfarm/cli mcp', 'Copy'));
+    copyrow(mcpCommand(), 'Copy'),
+    cliNeedsLine());
 
   return [form, about];
 }
@@ -14414,15 +14507,13 @@ function addMemberDialog(existing) {
       const email = (existing?.email || emailInput.value).trim();
       const password = passInput.value;
       const role = roleSelect.value;
-      try {
-        const out = await api('/v1/account/members', { method: 'POST', body: { email, password, role } });
-        await refreshOrg();
-        render();
-        toast(out.created ? 'Added' : 'Password reset',
-          `${email} · ${role} · password ${password}`);
-      } catch (e) {
-        toast(existing ? 'Could not reset' : 'Could not add', e.message, 'bad');
-      }
+      // A refusal is thrown to the dialog, which keeps the generated password and the role on screen
+      // (#332). It used to close and toast, so a typo in the address cost the person both.
+      const out = await api('/v1/account/members', { method: 'POST', body: { email, password, role } });
+      const done = out.created ? 'Added' : 'Password reset';
+      toast(done, `${email} · ${role} · password ${password}`);
+      await refreshAfterDone(done, refreshOrg);
+      render();
     },
   });
 }
@@ -14536,21 +14627,20 @@ function createKey() {
     submit: 'Create key',
     onSubmit: async () => {
       const label = labelInput.value.trim();
-      if (!label) { toast('A key needs a label', 'Say what it is for, so it can be recognised later.', 'bad'); return; }
+      // Thrown, so the dialog says it under the fields and stays open (#332).
+      if (!label) throw new Error('A key needs a label. Say what it is for, so it can be recognised later.');
       const days = expirySelect.value;
-      try {
-        const { key } = await api('/v1/account/api-keys', {
-          method: 'POST',
-          body: { label, scope: scopeSelect.value, ...(days ? { expiresInDays: Number(days) } : {}) },
-        });
-        // Held in memory only, and only until the person dismisses it. The server keeps a hash.
-        state.org.newKey = key.plaintextShownOnce;
-        state.org.newKeyLabel = key.label;
-        await refreshOrg();
-        render();
-      } catch (e) {
-        toast('Could not create a key', e.message, 'bad');
-      }
+      const { key } = await api('/v1/account/api-keys', {
+        method: 'POST',
+        body: { label, scope: scopeSelect.value, ...(days ? { expiresInDays: Number(days) } : {}) },
+      });
+      // Held in memory only, and only until the person dismisses it. The server keeps a hash.
+      state.org.newKey = key.plaintextShownOnce;
+      state.org.newKeyLabel = key.label;
+      // Rendered whatever the refresh does: the key is shown once, and a failed list read must not
+      // be the reason it was never seen.
+      await refreshAfterDone('Key created', refreshOrg);
+      render();
     },
   });
 }

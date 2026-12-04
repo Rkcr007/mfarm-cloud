@@ -163,6 +163,14 @@ pool that nothing schedules onto until a suite asks for it by name.
 classes as the first, which is what you want for capacity; naming different ones gives you a host
 that only serves certain classes, which is almost never what you want.
 
+**`CF_RESET_MODE` decides whether this host has a live view**, and the installer now writes
+`powerwash` unless you say otherwise (#335). A Cuttlefish restored from a snapshot publishes no
+display, so the console shows "Connected, but no display" while logs, screenshots and Appium all
+work. That is exactly what the rebuilt farm did on 2026-12-05, because the first farm's `powerwash`
+had been typed on the box and nothing in the repo carried it. Pass `CF_RESET_MODE=snapshot` only for
+a host that serves Appium and that nobody watches: it recycles in ~10 s instead of ~40–80 s. The
+installer refuses any other value, because the agent reads anything but `powerwash` as `snapshot`.
+
 **`install-farm-service.sh` is the step people skip**, and the symptom arrives a week later: the
 host reboots, the devices do not come back, and the console shows a host that beats with no devices
 on it. Installing it **from the repo** rather than editing it on the box is D20: the unit existed

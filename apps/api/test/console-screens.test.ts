@@ -2076,6 +2076,139 @@ describe('the fleet', () => {
     });
   });
 
+  /**
+   * A DIALOG KEEPS WHAT WAS TYPED WHEN THE ANSWER IS NO (#332).
+   *
+   * Both dialog helpers closed themselves BEFORE awaiting the request, so every refusal closed the
+   * form it came from: a quarantine with no reason lost the dialog, and "Add someone" with no address
+   * threw away the password it had generated. Found pressing the buttons on the farm; these press
+   * them here, through the real button handlers, and read where the refusal ended up.
+   */
+  describe('a dialog keeps what was typed when the answer is no', () => {
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+    const dialog = () => (globalThis as unknown as {
+      document: { getElementById(id: string): any };
+    }).document.getElementById('dialog');
+    const errorLine = () => findByClass(dialog(), 'error-text');
+    const devicePage = () => {
+      seed({ name: 'device', id: 'dev-1' });
+      const device = mod.state.devices[0];
+      mod.state.deviceDetail = { id: 'dev-1', device, loaded: true };
+      return mod.SCREENS.device('dev-1');
+    };
+    /** Answer every POST with `answer`, and everything else with an empty success. */
+    const serve = (answer: (url: string, body: any) => Promise<{ status: number; body: unknown }>) => {
+      const sent: Array<{ url: string; body: any }> = [];
+      const real = (globalThis as any).fetch;
+      (globalThis as any).fetch = async (url: string, init: any = {}) => {
+        if (init.method === 'POST') {
+          const body = init.body ? JSON.parse(init.body) : null;
+          sent.push({ url: String(url), body });
+          const out = await answer(String(url), body);
+          return { ok: out.status < 400, status: out.status, text: async () => JSON.stringify(out.body) };
+        }
+        const payload = { devices: [], forgotten: [], available: 0, events: [], members: [], keys: [] };
+        return { ok: true, status: 200, text: async () => JSON.stringify(payload) };
+      };
+      return { sent, restore: () => { (globalThis as any).fetch = real; } };
+    };
+
+    test('a quarantine with no reason stays open and says why, and asks the server nothing', async () => {
+      const net = serve(async () => ({ status: 200, body: { quarantined: true } }));
+      try {
+        findByText(devicePage(), 'Quarantine device').click();
+        findByText(dialog(), 'Quarantine').click();
+        await settle();
+        assert.equal(dialog().hidden, false, 'the dialog closed on a missing reason');
+        assert.equal(errorLine()?.hidden, false, 'the refusal was not said inside the dialog');
+        assert.match(errorLine().textContent, /reason is required/);
+        assert.equal(net.sent.length, 0, 'a quarantine with no reason was sent');
+        assert.equal(findByText(dialog(), 'Quarantine').disabled, false, 'the button did not come back');
+      } finally {
+        net.restore();
+        mod.closeOverlays();
+      }
+    });
+
+    test('a refusal from the server is said under the field, and the reason typed is still there', async () => {
+      const net = serve(async () => ({ status: 409, body: { error: { message: 'The device is held by a session that cannot be ended' } } }));
+      try {
+        findByText(devicePage(), 'Quarantine device').click();
+        const field = findByClass(dialog(), 'input');
+        field.value = 'adb keeps dropping';
+        findByText(dialog(), 'Quarantine').click();
+        await settle();
+        assert.equal(net.sent.length, 1);
+        assert.equal(dialog().hidden, false, 'the dialog closed on a refusal');
+        assert.match(errorLine().textContent, /held by a session/);
+        assert.equal(findByClass(dialog(), 'input').value, 'adb keeps dropping', 'what was typed is gone');
+      } finally {
+        net.restore();
+        mod.closeOverlays();
+      }
+    });
+
+    test('an action that went through closes the dialog, and the button is off while it is in flight', async () => {
+      let answer!: () => void;
+      const net = serve(() => new Promise((r) => {
+        answer = () => r({ status: 200, body: { quarantined: true, detail: 'Out of the pool.' } });
+      }));
+      try {
+        findByText(devicePage(), 'Quarantine device').click();
+        findByClass(dialog(), 'input').value = 'screen is black';
+        const button = findByText(dialog(), 'Quarantine');
+        button.click();
+        await settle();
+        assert.equal(button.disabled, true, 'a second press while the first is in flight is a second quarantine');
+        assert.equal(dialog().hidden, false, 'the dialog closed before the farm answered');
+        answer();
+        await settle();
+        assert.equal(dialog().hidden, true, 'the dialog stayed open after the quarantine went through');
+      } finally {
+        net.restore();
+        mod.closeOverlays();
+      }
+    });
+
+    test('a late answer closes only its own dialog, never the one opened after it', async () => {
+      let answer!: () => void;
+      const net = serve(() => new Promise((r) => {
+        answer = () => r({ status: 200, body: { quarantined: true } });
+      }));
+      try {
+        findByText(devicePage(), 'Quarantine device').click();
+        findByClass(dialog(), 'input').value = 'screen is black';
+        findByText(dialog(), 'Quarantine').click();
+        await settle();
+        // Escape, then something else opened in the same element while the first was in flight.
+        mod.closeOverlays();
+        findByText(devicePage(), 'Quarantine device').click();
+        answer();
+        await settle();
+        assert.equal(dialog().hidden, false, 'the first dialog\'s answer closed the second one');
+      } finally {
+        net.restore();
+        mod.closeOverlays();
+      }
+    });
+
+    test('a key with no label is refused inside the dialog, and nothing is created', async () => {
+      const net = serve(async () => ({ status: 200, body: { key: { plaintextShownOnce: 'mfk_x', label: 'x' } } }));
+      try {
+        seed({ name: 'settings' });
+        findByText(mod.SCREENS.settings(), 'New API key').click();
+        findByText(dialog(), 'Create key').click();
+        await settle();
+        assert.equal(dialog().hidden, false, 'the dialog closed on a missing label');
+        assert.match(errorLine().textContent, /needs a label/);
+        assert.equal(net.sent.length, 0, 'a key with no label was requested');
+      } finally {
+        net.restore();
+        mod.closeOverlays();
+      }
+    });
+  });
+
   describe('a farm whose host is off', () => {
     const hostOff = (reason = 'its host was stopped: stopped from the console') => {
       seed({ name: 'fleet' });
@@ -5250,7 +5383,7 @@ describe('the tunnels screen', () => {
     mod.state.tunnels = { items: [], loaded: true, loading: false };
     const text = textOf(mod.SCREENS.tunnels());
     assert.match(text, /No tunnels yet/);
-    assert.match(text, /npx @mfarm\/cli tunnel/, 'the way to have one is to run the client');
+    assert.match(text, /npx @mfarm\/cli@latest tunnel/, 'the way to have one is to run the client');
   });
 
   /**
@@ -5274,6 +5407,37 @@ describe('the tunnels screen', () => {
     const text = textOf(mod.SCREENS.tunnels());
     assert.match(text, /staging/, 'a member can still see what is routing');
     assert.ok(!/Forget/.test(text), 'removing one is an owner or admin decision');
+  });
+
+  /**
+   * THE COMMANDS THE CONSOLE PRINTS MUST REACH THE FARM THEY WERE COPIED FROM (#344). They said only
+   * `npx @mfarm/cli tunnel …`, which dials the CLI's built-in default, and the tunnel one left out the
+   * key it cannot start without. Found by pressing Copy and running it.
+   */
+  test('both CLI commands name this farm and the key, and say which CLI has them', () => {
+    seed({ name: 'tunnels' });
+    mod.state.tunnels = { items: [], loaded: true, loading: false };
+    const tunnels = textOf(mod.SCREENS.tunnels());
+    assert.ok(tunnels.includes("MFARM_API_URL=https://farm.test MFARM_API_KEY=mfk_… npx @mfarm/cli@latest tunnel --name staging"),
+      `the tunnel command does not name this farm: ${tunnels}`);
+    assert.ok(tunnels.includes(`Needs @mfarm/cli ${mod.CLI_NEEDS} or later`));
+
+    seed({ name: 'ai', lens: 'new' });
+    const ai = textOf(mod.SCREENS.ai());
+    assert.ok(ai.includes('--env MFARM_API_URL=https://farm.test --env MFARM_API_KEY=mfk_… -- npx -y @mfarm/cli@latest mcp'),
+      'the MCP command does not name this farm');
+    assert.ok(ai.includes(`Needs @mfarm/cli ${mod.CLI_NEEDS} or later`));
+  });
+
+  test('the CLI version the console asks for is one this repository has reached', async () => {
+    // Read, not restated: a console that asks for a release the CLI never reaches sends people
+    // looking for a version that does not exist.
+    const { readFile } = await import('node:fs/promises');
+    const cli = JSON.parse(await readFile(new URL('../../cli/package.json', import.meta.url), 'utf8'));
+    const parts = (v: string) => v.split('.').map(Number);
+    const [have, need] = [parts(cli.version), parts(mod.CLI_NEEDS)];
+    const cmp = have[0] - need[0] || have[1] - need[1] || have[2] - need[2];
+    assert.ok(cmp >= 0, `the console asks for @mfarm/cli ${mod.CLI_NEEDS}; the repository is at ${cli.version}`);
   });
 });
 
