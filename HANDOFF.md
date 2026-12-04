@@ -5558,3 +5558,15 @@ when the feature is broken. See issues 37 and 38.
     - Still open from #328: #329 (palette), #330 (quarantine history after a host outage, API),
       #336 (screenshots lost on reload), #338 (holding two devices), #342 (retention ceiling, the
       owner's decision), #335's lab half, and the #345 polish list.
+
+135. **THE PALETTE AND THE CAPTURES CARD (D108, D109).** 2026-12-05. #328, #329, #336.
+    - D108 (#329): the palette's Go-to list is built from `NAV_PAGES`, and a test holds it to
+      `index.html`'s sidebar, so a new page cannot be left out of it. Fleet's tabs go by their
+      names ("Fleet: Live"), and the old words still find them.
+    - D109 (#336): the captures card no longer says the farm has no artifact store, and the
+      Evidence tab counts the captures. #336 stays open as an enhancement: keeping a deliberate
+      capture with the session's evidence is feature work, after the P0-2 ADRs.
+    - Deployed to `mfarm-cp` this session: 67ea7ab (#346, #347), then main after #348. Checked on
+      the farm: the cost trend reads 0h on idle days, an unlabelled key is refused inside the
+      dialog, and both CLI commands name `https://farm.mfarm.app`. The session-page and
+      device-page fixes need the lab running to see.

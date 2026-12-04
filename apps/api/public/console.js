@@ -6547,7 +6547,14 @@ function capturesCard() {
       class: 'shot', href: s.url, download: `mfarm-${s.takenAt.replace(/[:.]/g, '-')}.png`,
       title: `${s.takenAt} — click to download`,
     }, h('img', { src: s.url, alt: `Screenshot at ${s.takenAt}` })))),
-    h('p', { class: 'caption mt-sm', text: 'Held in this tab only. There is no artifact store yet, so a reload loses them — download anything worth keeping.' }),
+    /**
+     * WHAT IS TRUE, AND NOTHING ELSE (#336). This said "There is no artifact store yet", which
+     * described an earlier product: the farm stores a session's evidence, and the cards above read it
+     * back. What is true is narrower. A capture taken here is held in this tab, and closing the
+     * connection (a reload, or leaving this session) clears it. Keeping them with the session's
+     * evidence is a feature, and waits for its turn.
+     */
+    h('p', { class: 'caption mt-sm', text: 'Kept in this tab only: a reload, or leaving this session, loses them. Download anything worth keeping. The evidence above is stored on the farm.' }),
   );
 }
 
@@ -8061,7 +8068,8 @@ function cockpitDock(sess, live, device, acts) {
     logs: live ? visibleLog().length : null,
     steps: cmds ? cmds.length : null,
     actions: acts.length,
-    evidence: arts ? arts.length : null,
+    // The captures in this tab count too: the badge read 0 over a panel showing one (#336).
+    evidence: arts || state.shots.length ? (arts?.length || 0) + state.shots.length : null,
   };
 
   /**
@@ -11690,6 +11698,32 @@ function screenHealth() {
 /* ---------------------------------------------------------------------------- palette */
 
 /**
+ * EVERY PAGE IN THE SIDEBAR, as the palette offers it (#329).
+ *
+ * The palette's Go-to list was written by hand and reached five of the ten sidebar pages: AI
+ * testing, Agents, Tunnels, Team and Settings were not in it, so typing "team" answered "Nothing
+ * matches that." This is the list both are held to. A test reads `index.html`'s `data-route`
+ * buttons and fails when one is missing here, so a new page cannot be left out again. `operator`
+ * marks a page drawn only for a fleet operator; `aliases` are words that still find it.
+ */
+export const NAV_PAGES = [
+  { route: 'fleet', label: 'Fleet', icon: 'devices' },
+  { route: 'apps', label: 'Apps', icon: 'apps' },
+  { route: 'runs', label: 'Runs', icon: 'runs' },
+  { route: 'ai', label: 'AI testing', icon: 'ai' },
+  { route: 'health', label: 'Health', icon: 'health', aliases: ['farm health'] },
+  { route: 'infra', label: 'Infrastructure', icon: 'host', operator: true },
+  { route: 'agents', label: 'Agents', icon: 'agents' },
+  { route: 'tunnels', label: 'Tunnels', icon: 'agents' },
+  { route: 'team', label: 'Team', icon: 'team' },
+  { route: 'settings', label: 'Settings', icon: 'settings' },
+];
+
+/** Fleet's tabs went by other names in the palette ("Open Devices"); those still find them. */
+const LENS_ALIASES = { capacity: ['devices'], live: ['sessions'], waiting: ['queue'] };
+const LENS_ICONS = { capacity: 'devices', catalogue: 'devices', live: 'sessions', waiting: 'queue' };
+
+/**
  * Everything the palette can do, in two groups and never interleaved.
  *
  * GO TO is a destination and DO is a verb, and 06 is firm that they do not mix: a list where
@@ -11707,12 +11741,17 @@ export function commands() {
   const held = heldSession();
   const list = [
     { icon: 'launch',   label: 'Launch a device', group: 'Go to', run: () => go('#/launch') },
-    { icon: 'devices',  label: 'Open Devices', group: 'Go to', run: () => go('#/devices') },
-    { icon: 'apps',     label: 'Open Apps', group: 'Go to', run: () => go('#/apps') },
-    { icon: 'sessions', label: 'Open Sessions', group: 'Go to', run: () => go('#/sessions') },
-    { icon: 'runs',     label: 'Open Runs', group: 'Go to', run: () => go('#/runs') },
-    { icon: 'queue',    label: 'Open Queue', group: 'Go to', run: () => go('#/queue') },
-    { icon: 'health',   label: 'Open Farm health', group: 'Go to', run: () => go('#/health') },
+    // Every sidebar page, from the one table that lists them (#329). Infrastructure only for an
+    // operator, by the rule below.
+    ...NAV_PAGES.filter((p) => !p.operator || isOperator()).map((p) => ({
+      icon: p.icon, label: `Open ${p.label}`, aliases: p.aliases || [], group: 'Go to',
+      run: () => go(`#/${p.route}`),
+    })),
+    // Fleet's tabs, by the names on them. The words they used to go by still find them.
+    ...LENSES.map(([key, name]) => ({
+      icon: LENS_ICONS[key] || 'devices', label: `Fleet: ${name}`, aliases: LENS_ALIASES[key] || [],
+      group: 'Go to', run: () => go(`#/fleet/${key}`),
+    })),
   ];
   /**
    * OFFERED ONLY TO AN OPERATOR, which is the same rule every other conditional entry in this list
@@ -11720,7 +11759,6 @@ export function commands() {
    * for one the device lacks.
    */
   if (isOperator()) {
-    list.push({ icon: 'host', label: 'Open Infrastructure', group: 'Go to', run: () => go('#/infra') });
     list.push({ icon: 'host', label: 'Infrastructure: hosts and what they cost', group: 'Go to', run: () => go('#/infra/usage') });
     list.push({ icon: 'host', label: 'Infrastructure: what happened recently', group: 'Go to', run: () => go('#/infra/events') });
   }
@@ -11797,7 +11835,8 @@ function paletteMatches() {
   const q = $('palette-input').value.trim().toLowerCase();
   const all = commands();
   const hits = q
-    ? all.filter((c) => c.label.toLowerCase().includes(q) || c.group.toLowerCase().includes(q))
+    ? all.filter((c) => c.label.toLowerCase().includes(q) || c.group.toLowerCase().includes(q)
+        || (c.aliases || []).some((a) => a.includes(q)))
     : all;
   return hits.sort((a, b) => PALETTE_GROUPS.indexOf(a.group) - PALETTE_GROUPS.indexOf(b.group));
 }
