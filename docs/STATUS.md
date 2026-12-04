@@ -107,10 +107,16 @@ but refuses every download, and its DNS and domain refuse to read at all while b
 owner chose to start clean rather than turn that billing back on (#320). Google deletes it about
 2026-12-16, and `mfarm.dev` goes with it.
 
-The new project is **`mfarm-cloud`** on a new account. `deploy/project-up.sh` built its cloud side:
-`mfarm-cp` is RUNNING at 8.231.96.86 with Docker and Node installed and nothing else yet, and
-`farm.mfarm.app` and `turn.mfarm.app` resolve to it. **`mfarm-lab` does not exist yet.** The
-database starts empty: no users, keys or history come across.
+The new project is **`mfarm-cloud`** on a new account. `deploy/project-up.sh` built its cloud side,
+and by 17:30 UTC the **control plane was serving**: `https://farm.mfarm.app` answers with a Let's
+Encrypt certificate (read from this Mac), the database, API and both backup jobs run on the image
+built for `909eee4` (built on the box: the ghcr package is private and the box has no login yet),
+and the relay on `turn.mfarm.app` answers STUN from the internet on UDP and TCP. Two defects stopped
+the documented bring-up of a fresh control plane, and both were fixed on the way (D86, D87).
+**`mfarm-lab` exists (n2-standard-8) and is being bootstrapped**; the pinned Cuttlefish build has
+expired from Google's build server, so its image is not fetched yet. The database starts empty: no
+users, keys or history come across. Not set up yet: auto-deploy (needs the ghcr decision), the
+Slack webhook (alerts reach nobody), the console's power and snapshot lines, and a disk snapshot.
 
 **The trial ends 90 days after the account was opened, whatever credit is left.** That is what
 stopped the first farm. Upgrade the billing account before then (the unused credit carries over).
@@ -191,7 +197,7 @@ Several of them are closed, and their numbers are referenced elsewhere, so they 
 | 13 | The tunnel gauge counts an enrolled laptop (D84). While one is connected, `farm-check.sh` cannot tell whether the device host's tunnel is up, reports the resting farm as not live, and `MfarmLiveViewHasNoAgent` cannot fire | A gauge of fleet tunnels only, read by `verify-live.sh` and the alert |
 | 14 | The device host still has Fastify 5.12.0. The agent runs out of that machine's checkout, so the update to 5.12.7 (2026-10-30) does not reach it by itself | The lab up: `cd ~/mfarm && git pull -q && ./deploy/worker-deploy.sh`, the same visit as row 12 |
 | 15 | ~~Renew the control plane's registry login~~ **Done 2026-10-31.** Left: a signal for `released=denied` that does not wait for a merge, so the next expiry is not silent (D85) | Building |
-| 16 | **Rebuild the farm in `mfarm-cloud` (started 2026-12-04).** Done: the project, its cloud side (`deploy/project-up.sh`: firewall, accounts, roles, bucket, control plane, DNS) and the domain `mfarm.app`. Left: the control plane's software (`farm-up.sh`, ingress, relay, auto-deploy, backups), the device host (`project-up.sh --lab`, then SECOND_HOST §4), verifying it end to end, and the trial's 90-day end | In progress (#320) |
+| 16 | **Rebuild the farm in `mfarm-cloud` (started 2026-12-04).** Done: the project, its cloud side (`deploy/project-up.sh`), the domain `mfarm.app`, and the control plane serving with TLS and the relay (D86 and D87 fixed on the way). Left: the device host's image (the pinned build expired), its worker and boot unit, verifying devices end to end, auto-deploy, alerts, and the trial's 90-day end | In progress (#320) |
 | 17 | MFarm Arc, Phase 0 (#316): the plan is mapped onto the code in [`ARC_REPO_MAP.md`](ARC_REPO_MAP.md); next, its decisions as ADRs from 0054, then the bake-offs. The repository stays public for now (#321) | P0-2 needs nothing; the bake-offs need row 16 |
 
 ### 1. Decide whether a four-device farm goes in front of a second team

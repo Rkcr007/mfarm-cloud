@@ -5445,3 +5445,8 @@ when the feature is broken. See issues 37 and 38.
     - **D87, the next step along.** `setup-turn.sh` generated the relay secret only when the file was
       absent, and `farm-up.sh` leaves it empty, so the documented order refused a fresh control
       plane. An empty file is now filled in place, keeping the API's ownership.
+    - **Where it stood at merge (about 17:30 UTC):** the control plane serving `https://farm.mfarm.app`
+      with TLS and the relay; `mfarm-lab` created and through bootstrap phase 1 (the host packages now
+      come ready-built from Artifact Registry). Phase 2 stopped: the pinned build 16102939 has expired
+      and the anonymous build listing is gone, as the script's comment predicted. Continued in the next
+      entry.
