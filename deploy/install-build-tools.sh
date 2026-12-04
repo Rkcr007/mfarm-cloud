@@ -53,11 +53,16 @@ note "$(java -version 2>&1 | head -1)  (JAVA_HOME=$JAVA_HOME)"
 say "Command-line tools"
 SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 if [ ! -x "$SDKMANAGER" ]; then
-  # Scraped rather than pinned: the filename carries a build number that changes with every release,
+  # Scraped rather than pinned: the filename carried a build number that changed with every release,
   # and a pinned URL becomes a 404 rather than an old-but-working download.
+  #
+  # THE BUILD NUMBER IS OPTIONAL NOW. By 2026-12-04 the page linked a stable
+  # `commandlinetools-linux_latest.zip` with no number, the old pattern matched nothing, and under
+  # `pipefail` the empty grep ended the script on this line, before the `die` below could say why:
+  # the log read "Command-line tools", then nothing. `|| true` is what lets the message happen.
   url="$(curl -fsSL https://developer.android.com/studio \
-        | grep -oE 'https://dl\.google\.com/android/repository/commandlinetools-linux-[0-9]+_latest\.zip' \
-        | head -1)"
+        | grep -oE 'https://dl\.google\.com/android/repository/commandlinetools-linux(-[0-9]+)?_latest\.zip' \
+        | head -1 || true)"
   [ -n "$url" ] || die "could not find the cmdline-tools download URL on developer.android.com"
   note "$url"
   tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
