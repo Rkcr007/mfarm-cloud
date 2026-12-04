@@ -14,7 +14,7 @@
  * READ-ONLY. It allocates nothing, changes nothing, and is safe to run against a farm somebody is
  * using — unlike `verify-allocation.mjs`, which opens real sessions.
  */
-const BASE = (process.argv[2] || 'https://farm.mfarm.dev').replace(/\/$/, '');
+const BASE = (process.argv[2] || 'https://farm.mfarm.app').replace(/\/$/, '');
 const KEY = process.env.MFARM_API_KEY;
 
 if (!KEY) {

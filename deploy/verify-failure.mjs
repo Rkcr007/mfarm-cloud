@@ -26,12 +26,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const exec = promisify(execFile);
 
-const PROJECT = process.env.MFARM_PROJECT ?? 'mfarm-lab';
+const PROJECT = process.env.MFARM_PROJECT ?? 'mfarm-cloud';
 const ZONE    = process.env.MFARM_ZONE    ?? 'asia-south1-c';
 const SSH_USER= process.env.MFARM_SSH_USER?? 'rkcr070707';
 const CP      = process.env.MFARM_CP      ?? 'mfarm-cp';
 const LAB     = process.env.MFARM_LAB     ?? 'mfarm-lab';
-const HUB     = process.env.HUB           ?? 'https://farm.mfarm.dev';
+const HUB     = process.env.HUB           ?? 'https://farm.mfarm.app';
 const REGION  = process.env.REGION        ?? 'lab';
 
 const argv = process.argv.slice(2);

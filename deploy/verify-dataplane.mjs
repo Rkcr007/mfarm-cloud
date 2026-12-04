@@ -29,7 +29,7 @@ if (!hostId) {
   process.exit(2);
 }
 
-const ORIGIN = process.env.DP_ORIGIN ?? 'https://farm.mfarm.dev';
+const ORIGIN = process.env.DP_ORIGIN ?? 'https://farm.mfarm.app';
 const { protocol, hostname, port } = new URL(ORIGIN);
 const tls = protocol === 'https:';
 const { request } = await import(tls ? 'node:https' : 'node:http');

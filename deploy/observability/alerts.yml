@@ -67,7 +67,7 @@ groups:
             incident, where the farm ran for twenty hours and forty-eight minutes after a check that
             needed two. Stop it from the Infrastructure page, or drain it if you are keeping it for
             something.
-          runbook: https://farm.mfarm.dev/#/infra/hosts
+          runbook: https://farm.mfarm.app/#/infra/hosts
 
   # ------------------------------------------------------------------ devices
   - name: mfarm-devices
