@@ -5488,3 +5488,15 @@ when the feature is broken. See issues 37 and 38.
       ghcr decision); the Slack webhook; a disk snapshot; the trial's end date in STATUS. The API
       runs `909eee4`, whose API code is identical to main's; it is redeployed to this PR's merge
       commit after merge.
+
+130. **THE CONTROL PLANE COULD BUILD ITS OWN IMAGE ONLY ONCE (D95).** 2026-12-04, night. #320.
+    - Deploying #325's merge commit (`b66c015`) to the API stopped at "checking context: no
+      permission to read from deploy/secrets/metrics_token". `mfarm-deploy.sh` builds on the box
+      because the registry refuses the pull (the package is private, the box has no login), and the
+      box's Docker has no buildx, so the legacy builder reads the whole context. `deploy/secrets` and
+      `deploy/.state` were not in `.dockerignore`; the first build had worked only because it ran
+      before `farm-up.sh` wrote any secrets. The Dockerfile copies neither directory, so no image
+      ever held a secret.
+    - Both directories are now ignored, with a test that reads them out of `farm-up.sh` and fails
+      when the line is removed. A throwaway build on the control plane passed with the fix.
+    - The ghcr decision would also have avoided this: with a pull, nothing is built on the box.
