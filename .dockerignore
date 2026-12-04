@@ -7,6 +7,14 @@ node_modules
 # copy shipped to wherever the image goes.
 deploy/.env
 deploy/backups
+# And the two directories farm-up.sh fills. Neither is COPY'd, so neither ever reached an image, but
+# the legacy builder (any Docker without buildx) reads the WHOLE context before it builds, and the
+# secrets are owned by the containers' uids. On mfarm-cloud's control plane (2026-12-04) that made
+# every local build after the first fail on `deploy/secrets/metrics_token` — and the local build is
+# mfarm-deploy.sh's only path while the registry refuses a pull (D95). Secrets have no business in a
+# build context whichever builder reads it.
+deploy/secrets
+deploy/.state
 
 # Build output of the DELETED React console. Nothing produces this any more, but a developer whose
 # tree predates the removal still has it on disk — and with the console build stage gone, `COPY
