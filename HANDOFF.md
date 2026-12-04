@@ -5545,3 +5545,16 @@ when the feature is broken. See issues 37 and 38.
       has not been seen yet.
     - `deploy/doc-numbers.test.mjs` learnt the hundreds: its number words stopped at ninety-nine.
     - `seed-lab.mjs` labels the bootstrap key it creates (#345's Settings item).
+
+134. **THE DEVICE PAGE, TWO DIALOG HEADINGS AND THE CONNECT TAB (D104–D107).**
+    2026-12-05. #328, #331, #333, #334, #337.
+    - D104 (#331): an open device page never re-read its device, so "Host last seen" grew while the
+      host beat. The poll re-reads it at ten seconds. The poll's body is now `pollOnce`, exported,
+      and tests run a turn of it; before this, no test could run the poll.
+    - D105 (#333): a quarantine or a recovery re-reads the device as well as the list, so the page
+      stops offering Start session on a device the allocator will refuse.
+    - D106 (#334): Recover and Resume recovery head their steps "What happens".
+    - D107 (#337): Connect shows `wss://<farm>/dp/<host>`; only an operator sees the VPC address.
+    - Still open from #328: #329 (palette), #330 (quarantine history after a host outage, API),
+      #336 (screenshots lost on reload), #338 (holding two devices), #342 (retention ceiling, the
+      owner's decision), #335's lab half, and the #345 polish list.
