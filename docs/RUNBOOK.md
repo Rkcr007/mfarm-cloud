@@ -9,14 +9,33 @@ and is off unless someone is using devices.
 | | machine | what it runs | cost while running | cost while stopped |
 |---|---|---|---|---|
 | `mfarm-cp` | e2-medium | Postgres, API, console, Caddy, backups | ~₹3/hour (~₹2,300/mo) | ~₹250/mo (disk) |
-| `mfarm-lab` | n2-standard-16 | Cuttlefish, Appium, worker agent | **~₹65/hour** | ~₹1,260/mo (150 GB disk) |
+| `mfarm-lab` | n2-standard-8 (16 on a paid account; a free trial allows 12 CPUs in all) | Cuttlefish, Appium, worker agent | **~₹33/hour** (estimate; the 16-core host was ~₹65) | ~₹1,260/mo (150 GB disk) |
 
-Everything below assumes `gcloud` is authenticated and `--project mfarm-lab --zone asia-south1-c`,
+Everything below assumes `gcloud` is authenticated and `--project mfarm-cloud --zone asia-south1-c`,
 which is why every command carries them.
+
+## On an empty project
+
+`deploy/project-up.sh` builds the whole cloud side in one idempotent run: the APIs, the firewall
+(SSH through IAP only, the web and relay ports on the control plane only), both service accounts,
+the three custom roles below, the backup bucket, the control plane with deletion protection, and
+the DNS records. `--lab` adds the device host, which bills by the hour from then on. It is the
+August 2026 build, which was done by hand, gathered from the five places it was written down, and it
+is how `mfarm-cloud` was built on 2026-12-04 after the first project died with its trial (#320).
+
+```bash
+./deploy/project-up.sh          # everything but the device host
+./deploy/project-up.sh --lab    # and the device host
+```
+
+After it, "Turn on Stop and Start" and "Close what the cloud leaves open" below need only their
+`deploy/.env` lines and the control plane's disk snapshot: the roles, the scopes, the firewall, the
+device host's own account and deletion protection are already in place. The on-box bring-up of a
+bare control plane is being verified on the rebuild and is written up when it has been.
 
 ## The console is already up
 
-**https://34-100-138-213.sslip.io** — user `admin@mfarm.local`, password in
+**https://farm.mfarm.app** — user `admin@mfarm.local`, password in
 `~/mfarm/deploy/.state/console_password` on `mfarm-cp`. The address is reserved and the certificate
 survives restarts, so this URL does not change.
 
@@ -26,7 +45,7 @@ split: the thing you look at is not the thing that costs ₹65/hour.
 ## Bring the devices up (~6 minutes, one command)
 
 ```bash
-gcloud compute instances start mfarm-lab --project mfarm-lab --zone asia-south1-c
+gcloud compute instances start mfarm-lab --project mfarm-cloud --zone asia-south1-c
 ```
 
 That is genuinely all. The worker is a systemd unit (`mfarm-worker.service`, enabled), so on boot it
@@ -41,12 +60,12 @@ Watch it arrive, either in the console's Devices tab or from a terminal:
 
 ```bash
 # the fleet, as the control plane sees it
-gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-lab --zone asia-south1-c --tunnel-through-iap \
+gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-cloud --zone asia-south1-c --tunnel-through-iap \
   --command 'curl -s -H "Authorization: Bearer $(cat ~/mfarm/deploy/.state/api_key)" \
               http://127.0.0.1:3000/v1/devices'
 
 # what the worker is doing, live
-gcloud compute ssh rkcr070707@mfarm-lab --project mfarm-lab --zone asia-south1-c --tunnel-through-iap \
+gcloud compute ssh rkcr070707@mfarm-lab --project mfarm-cloud --zone asia-south1-c --tunnel-through-iap \
   --command 'journalctl -u mfarm-worker -f'
 ```
 
@@ -155,7 +174,7 @@ Fix `deploy/.state/worker.env` and restart the service.
 
 ```bash
 # the expensive half. Do this whenever you stop using devices.
-gcloud compute instances stop mfarm-lab --project mfarm-lab --zone asia-south1-c
+gcloud compute instances stop mfarm-lab --project mfarm-cloud --zone asia-south1-c
 ```
 
 Nothing is lost: the image, the Android system image, Appium and the agent all live on the disk.
@@ -165,8 +184,8 @@ Only the ~₹65/hour stops.
 always-on URL — stop the control plane as well:
 
 ```bash
-gcloud compute instances stop mfarm-cp --project mfarm-lab --zone asia-south1-c   # optional
-gcloud compute instances start mfarm-cp --project mfarm-lab --zone asia-south1-c  # ~60s to return
+gcloud compute instances stop mfarm-cp --project mfarm-cloud --zone asia-south1-c   # optional
+gcloud compute instances start mfarm-cp --project mfarm-cloud --zone asia-south1-c  # ~60s to return
 ```
 
 The control plane comes back on its own: containers carry `restart: unless-stopped`, the reserved
@@ -192,9 +211,9 @@ Project-wide `roles/compute.instanceAdmin.v1` would let the control plane reshap
 grants four verbs on two named machines.
 
 ```bash
-PROJECT=mfarm-lab
+PROJECT=mfarm-cloud
 ZONE=asia-south1-c
-SA=mfarm-cp@mfarm-lab.iam.gserviceaccount.com
+SA=mfarm-cp@mfarm-cloud.iam.gserviceaccount.com
 
 gcloud iam roles create mfarmHostPower --project "$PROJECT" \
   --title "MFARM host power" \
@@ -249,13 +268,14 @@ docker exec $(docker ps -q -f name=postgres) \
   psql -U mfarm -d mfarm -c 'SELECT hostname, state FROM hosts ORDER BY hostname'
 ```
 
-On this farm (checked 2026-09-13) that is `mfarm-lab.asia-south1-c.c.mfarm-lab.internal`, while the
+On the first farm (checked 2026-09-13) that was `mfarm-lab.asia-south1-c.c.mfarm-lab.internal`; on
+`mfarm-cloud` the project part changes with it, so read it rather than copy this line. The
 GCE instance is plain `mfarm-lab` — which is exactly what the `<host>=<instance>:<zone>` form is for:
 
 ```bash
 # deploy/.env on mfarm-cp
-GCP_PROJECT=mfarm-lab
-MFARM_POWER_INSTANCES=mfarm-lab.asia-south1-c.c.mfarm-lab.internal=mfarm-lab:asia-south1-c
+GCP_PROJECT=mfarm-cloud
+MFARM_POWER_INSTANCES=mfarm-lab.asia-south1-c.c.mfarm-cloud.internal=mfarm-lab:asia-south1-c
 ```
 
 The startup log prints the resolved list — `powerInstances: <host>-><instance>@<zone>` — and the
@@ -312,7 +332,7 @@ disk you list and **Delete** on their older snapshots. It never deletes the newe
 a disk, and never a snapshot of a disk that is not on the list.
 
 ```bash
-PROJECT=mfarm-lab; SA="mfarm-cp@$PROJECT.iam.gserviceaccount.com"
+PROJECT=mfarm-cloud; SA="mfarm-cp@$PROJECT.iam.gserviceaccount.com"
 gcloud iam roles create mfarmSnapshots --project "$PROJECT" --title "MFARM snapshots" --description "Take and delete disk snapshots from the console." --permissions compute.disks.createSnapshot,compute.snapshots.create,compute.snapshots.get,compute.snapshots.delete,compute.snapshots.setLabels --stage GA
 gcloud projects add-iam-policy-binding "$PROJECT" --member "serviceAccount:$SA" --role "projects/$PROJECT/roles/mfarmSnapshots" --condition=None
 ```
@@ -351,7 +371,7 @@ Four changes to the GCP project, none of them to this repository. Each is follow
 that shows whether it has been done, so this section never has to be believed.
 
 ```bash
-PROJECT=mfarm-lab; ZONE=asia-south1-c
+PROJECT=mfarm-cloud; ZONE=asia-south1-c
 ```
 
 ### 1. The device host stops being the project's Editor
@@ -394,7 +414,7 @@ gcloud compute firewall-rules update default-allow-ssh --project "$PROJECT" \
 gcloud compute firewall-rules list --project "$PROJECT" \
   --format='table(name,sourceRanges.list(),allowed[].map().firewall_rule().list(),disabled)'
 # … port 22 no longer answers from outside (this should time out) …
-nc -z -G 5 farm.mfarm.dev 22 && echo "STILL OPEN" || echo "closed"
+nc -z -G 5 farm.mfarm.app 22 && echo "STILL OPEN" || echo "closed"
 # … and the tunnel still works
 ./deploy/farm-check.sh
 ```
@@ -510,7 +530,7 @@ waits in the queue instead and starts by itself when the provider is back (given
 the reason, nothing billed). Check it from anywhere:
 
 ```sh
-curl -s -H "Authorization: Bearer $KEY" "https://farm.mfarm.dev/v1/ai/readiness?platform=android" | jq '.blocking, .message'
+curl -s -H "Authorization: Bearer $KEY" "https://farm.mfarm.app/v1/ai/readiness?platform=android" | jq '.blocking, .message'
 ```
 
 | It says | What it means | What to do |
@@ -587,7 +607,7 @@ typing anything.
 Watch it decide, or make it decide now:
 
 ```bash
-CP="gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-lab --zone asia-south1-c --tunnel-through-iap --command"
+CP="gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-cloud --zone asia-south1-c --tunnel-through-iap --command"
 
 $CP 'tail -20 ~/autodeploy.log'                        # what each tick concluded
 $CP 'cd ~/mfarm && ./deploy/auto-deploy.sh --dry-run'  # decide, change nothing
@@ -647,7 +667,7 @@ Still correct, and what you want on the device host (the timer is control-plane 
 timer is paused:
 
 ```bash
-gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-lab --zone asia-south1-c --tunnel-through-iap \
+gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-cloud --zone asia-south1-c --tunnel-through-iap \
   --command 'cd ~/mfarm && git pull -q && ./deploy/mfarm-deploy.sh <sha>'
 ```
 
@@ -688,7 +708,7 @@ Worker-side changes are their own step, and cheap — the agent adopts running c
 this does not reboot a device:
 
 ```bash
-gcloud compute ssh rkcr070707@mfarm-lab --project mfarm-lab --zone asia-south1-c --tunnel-through-iap \
+gcloud compute ssh rkcr070707@mfarm-lab --project mfarm-cloud --zone asia-south1-c --tunnel-through-iap \
   --command 'cd ~/mfarm && git pull -q && ./deploy/worker-deploy.sh'
 ```
 
@@ -714,18 +734,18 @@ a command.
 
 ```bash
 # is the API serving, and what is it?
-curl -s https://34-100-138-213.sslip.io/health
+curl -s https://farm.mfarm.app/health
 
 # the control plane's logs
-gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-lab --zone asia-south1-c --tunnel-through-iap \
+gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-cloud --zone asia-south1-c --tunnel-through-iap \
   --command 'docker logs --tail 50 mfarm-api-1'
 
 # the worker's logs (device host must be running)
-gcloud compute ssh rkcr070707@mfarm-lab --project mfarm-lab --zone asia-south1-c --tunnel-through-iap \
+gcloud compute ssh rkcr070707@mfarm-lab --project mfarm-cloud --zone asia-south1-c --tunnel-through-iap \
   --command 'journalctl -u mfarm-worker -n 100 --no-pager'
 
 # a full WebDriver session against a real device, end to end
-gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-lab --zone asia-south1-c --tunnel-through-iap \
+gcloud compute ssh rkcr070707@mfarm-cp --project mfarm-cloud --zone asia-south1-c --tunnel-through-iap \
   --command 'cd ~/mfarm && MFARM_API_KEY=$(cat deploy/.state/api_key) REGION=lab \
              node deploy/verify-webdriver.mjs'
 ```

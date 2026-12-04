@@ -308,7 +308,7 @@ A separate container because `backup.sh` must run in `postgres:16-alpine` to kee
 to the server, and that image has no gcloud. Two containers sharing one directory beats coupling the
 Postgres upgrade path to the storage tool.
 
-The bucket is `gs://mfarm-backups-129651686670` — asia-south1, STANDARD, uniform access, public
+The bucket is `gs://mfarm-backups-41789725220` (created by `deploy/project-up.sh`; the first farm's, `gs://mfarm-backups-129651686670`, died with project `mfarm-lab`) — asia-south1, STANDARD, uniform access, public
 access blocked, 90-day lifecycle delete, 7-day soft delete. Same region as the VMs, which is what
 makes upload egress free.
 

@@ -606,7 +606,7 @@ tests:
               summary: A device host has been powered on and unused for two hours
               description: >-
                 Every host is on and not one device is allocated. A host is billed while it is POWERED ON, whether or not anything is running on it — that is the whole shape of the 2026-09-11 incident, where the farm ran for twenty hours and forty-eight minutes after a check that needed two. Stop it from the Infrastructure page, or drain it if you are keeping it for something.
-              runbook: https://farm.mfarm.dev/#/infra/hosts
+              runbook: https://farm.mfarm.app/#/infra/hosts
 
   # -------------------------------------------------------------------------------------------
   # A BUSY FARM MUST NOT PAGE, and neither must one that is switched off. Both are the states this

@@ -13,7 +13,7 @@
 # it is merely still starting.
 set -uo pipefail
 
-PROJECT="${MFARM_PROJECT:-mfarm-lab}"
+PROJECT="${MFARM_PROJECT:-mfarm-cloud}"
 ZONE="${MFARM_ZONE:-asia-south1-c}"
 SSH_USER="${MFARM_SSH_USER:-rkcr070707}"
 CP="${MFARM_CP:-mfarm-cp}"

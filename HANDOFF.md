@@ -5410,3 +5410,43 @@ when the feature is broken. See issues 37 and 38.
       2026-11-16 09:34 UTC, and the `mfarm.dev` domain is managed from it. A restore in the new
       project cannot read saved named secrets, because `farm-up.sh` makes a new signing key and the
       vault's key is derived from it (ADR-0045).
+
+128. **THE FARM IS REBUILT FROM NOTHING IN A NEW PROJECT, `mfarm-cloud`, ON `mfarm.app`.** 2026-12-04,
+    evening. #320, continued.
+    - **Entry 127 was wrong about the backups.** The old bucket LISTS its 576 objects, but every
+      download answers 403: "The billing account for the owning project is disabled in state
+      closed." Cloud Domains and Cloud DNS refuse to read at all. Nothing leaves `mfarm-lab` without
+      its billing, and the owner chose not to turn it back on. So nothing is carried over: an empty
+      database, a new domain, and the device host rebuilt. `mfarm.dev` is registered to 2027-08-19
+      but becomes unmanageable when Google deletes the project (about 2026-12-16).
+    - **New account, project `mfarm-cloud`, domain `mfarm.app`** (Cloud Domains, zone `mfarm-app`,
+      registered to 2027-12-04). The project and the billing link were made from this Mac with
+      gcloud; the domain was registered by the owner in the console.
+    - **`deploy/project-up.sh` is new**: the August build, which was done by hand and written down
+      in five places, as one idempotent script. Its test runs it against a fake gcloud that keeps
+      state, and was checked by breaking the script three ways (the device host given
+      `cloud-platform`, the SSH rule rewritten on every run, the power role bound at the project);
+      each made a test fail. It ran on `mfarm-cloud`, and a second run changed nothing. It now also
+      sets the control plane's deletion protection, the one hygiene step the first pass missed.
+    - **A free trial allows 12 CPUs in all (`CPUS_ALL_REGIONS`) and cannot ask for more**, so the
+      device host is n2-standard-8 rather than 16. E2 instances work although `E2_CPUS` reads 0.
+    - **Retired:** the first farm's sslip.io name as `setup-ingress.sh`'s default second name. It
+      encodes an address that died with `mfarm-lab`, so on the new control plane it would have asked
+      for a certificate on a name pointing at another machine.
+    - **Not done yet:** the control plane's software, the device host, and any verification. The
+      `mfarm-api` image is still private on ghcr, so auto-deploy needs a `read:packages` token again
+      unless the owner makes it public.
+    - **D86, found by the rebuild and fixed in the same PR.** The first `farm-up.sh --no-worker` on
+      `mfarm-cp` stopped at "could not read the API image's uid", with no image on the machine at
+      all. `docker compose build` has built nothing since 8a8245c removed the compose file's
+      `build:`, and `farm-up.sh` then looked for a `mfarm-api:latest` that only the first farm's old
+      control plane still had. `deploy/lib/resolve-image.sh` now pulls or builds the checked-out
+      commit's image and writes `MFARM_IMAGE` into `deploy/.env`.
+    - **D87, the next step along.** `setup-turn.sh` generated the relay secret only when the file was
+      absent, and `farm-up.sh` leaves it empty, so the documented order refused a fresh control
+      plane. An empty file is now filled in place, keeping the API's ownership.
+    - **Where it stood at merge (about 17:30 UTC):** the control plane serving `https://farm.mfarm.app`
+      with TLS and the relay; `mfarm-lab` created and through bootstrap phase 1 (the host packages now
+      come ready-built from Artifact Registry). Phase 2 stopped: the pinned build 16102939 has expired
+      and the anonymous build listing is gone, as the script's comment predicted. Continued in the next
+      entry.

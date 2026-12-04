@@ -28,7 +28,7 @@ FARM_ENV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/farm.env"
 # shellcheck disable=SC1090
 [ -f "$FARM_ENV" ] && . "$FARM_ENV"
 
-PROJECT="${MFARM_PROJECT:-mfarm-lab}"
+PROJECT="${MFARM_PROJECT:-mfarm-cloud}"
 ZONE="${MFARM_ZONE:-asia-south1-c}"
 SSH_USER="${MFARM_SSH_USER:-rkcr070707}"
 CP="${MFARM_CP:-mfarm-cp}"

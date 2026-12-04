@@ -1,7 +1,7 @@
 /**
  * Does the deployed farm hand over the device CLASS the console asks for?
  *
- *   MFARM_API_KEY=... node deploy/verify-allocation.mjs [https://farm.mfarm.dev]
+ *   MFARM_API_KEY=... node deploy/verify-allocation.mjs [https://farm.mfarm.app]
  *
  * Run it ON THE CONTROL PLANE, where `deploy/.state/api_key` already exists:
  *
@@ -21,7 +21,7 @@
  *   - the lease is the shortest the API accepts, so an abandoned session from a crashed run expires
  *     in minutes rather than hours.
  */
-const BASE = (process.argv[2] || 'https://farm.mfarm.dev').replace(/\/$/, '');
+const BASE = (process.argv[2] || 'https://farm.mfarm.app').replace(/\/$/, '');
 const KEY = process.env.MFARM_API_KEY;
 
 if (!KEY) {

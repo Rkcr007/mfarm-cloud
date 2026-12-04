@@ -90,12 +90,16 @@ test('it advertises the public address, relays on the private one, and uses the 
   } finally { r.cleanup(); }
 });
 
-test('an empty secret is refused rather than written into a relay nobody can authenticate to', () => {
+// D87. The file farm-up.sh leaves is EMPTY, and refusing it meant a fresh control plane could not get
+// a relay by the documented steps. What the old refusal protected still holds: no relay is ever
+// configured with an empty secret.
+test('an empty secret file, as farm-up.sh leaves it, is filled — never written empty into the relay', () => {
   const r = render({ MFARM_RELAY_PEERS: '10.160.0.2' }, { secret: '' });
   try {
-    assert.notEqual(r.status, 0);
-    assert.match(r.output, /empty/);
-    assert.equal(r.conf, '', 'a config was written anyway');
+    assert.equal(r.status, 0, r.output);
+    const made = readFileSync(r.secretFile, 'utf8').trim();
+    assert.match(made, /^[0-9a-f]{64}$/, 'the empty file was not filled');
+    assert.deepEqual(lines(r.conf, 'static-auth-secret'), [made]);
   } finally { r.cleanup(); }
 });
 

@@ -50,7 +50,7 @@ DATA_PLANE_BIND_HOST="${DATA_PLANE_BIND_HOST:-$BIND_HOST}"
 # public URL is the right answer even from inside the same VPC: it is the one endpoint that is
 # TLS-terminated, and a worker that can only reach the control plane privately is a worker that
 # cannot move.
-CONTROL_PLANE_URL="${CONTROL_PLANE_URL:?set CONTROL_PLANE_URL, e.g. https://34-100-138-213.sslip.io}"
+CONTROL_PLANE_URL="${CONTROL_PLANE_URL:?set CONTROL_PLANE_URL, e.g. https://farm.mfarm.app}"
 
 CF_IMAGE_DIR="${CF_IMAGE_DIR:-$HOME/cf/image}"
 # The same default farm-up.sh uses, and it must stay the same: `~/android-sdk` does not exist on the

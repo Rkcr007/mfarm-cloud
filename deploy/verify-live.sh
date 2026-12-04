@@ -20,9 +20,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FARM_ENV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/farm.env"
 # shellcheck disable=SC1090
 [ -f "$FARM_ENV" ] && . "$FARM_ENV"
-HOST_PUBLIC="${HOST_PUBLIC:-https://${MFARM_PUBLIC_HOST:-34-100-138-213.sslip.io}}"
+HOST_PUBLIC="${HOST_PUBLIC:-https://${MFARM_PUBLIC_HOST:-farm.mfarm.app}}"
 API="${API:-http://127.0.0.1:3000}"
-TURN_HOST="${TURN_HOST:-${MFARM_TURN_HOST:-34.100.159.34}}"
+TURN_HOST="${TURN_HOST:-${MFARM_TURN_HOST:-turn.mfarm.app}}"
 DEVICE_WAIT_SECONDS="${DEVICE_WAIT_SECONDS:-600}"
 # How long to keep re-reading the tunnel gauge once devices are up. Configurable so the
 # test can exercise the "never connects" branch without waiting a real minute for it.

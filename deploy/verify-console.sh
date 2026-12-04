@@ -2,7 +2,7 @@
 #
 # Is the CONSOLE actually shipped, and intact, on the deployed farm?
 #
-#   ./deploy/verify-console.sh                    # against farm.mfarm.dev
+#   ./deploy/verify-console.sh                    # against farm.mfarm.app
 #   ./deploy/verify-console.sh https://host       # against anything else
 #   BUILD=abc1234 ./deploy/verify-console.sh      # ...and assert which commit is serving
 #
@@ -22,7 +22,7 @@
 # first time somebody adds a module, and it would then pass by checking the wrong things.
 set -uo pipefail
 
-BASE="${1:-https://farm.mfarm.dev}"
+BASE="${1:-https://farm.mfarm.app}"
 BASE="${BASE%/}"
 BUILD="${BUILD:-}"
 

@@ -10,7 +10,7 @@
 // Run it on the control plane, where the key lives, with the device host up:
 //
 //   MFARM_API_KEY=$(cat ~/mfarm/deploy/.state/api_key) node deploy/ai-eval.mjs
-//   MFARM_API_KEY=… HUB=https://farm.mfarm.dev REGION=lab PROFILE=pro TASKS=api-demos-form node deploy/ai-eval.mjs
+//   MFARM_API_KEY=… HUB=https://farm.mfarm.app REGION=lab PROFILE=pro TASKS=api-demos-form node deploy/ai-eval.mjs
 //   MFARM_API_KEY=… SAVED=1 node deploy/ai-eval.mjs    # each task as a saved test, run twice (ADR-0046 phase 2)
 //
 // With SAVED=1 each task is a saved test named `ai-eval <task>` (created once, reused), run TWICE: the
