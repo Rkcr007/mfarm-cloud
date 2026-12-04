@@ -30,8 +30,22 @@ is how `mfarm-cloud` was built on 2026-12-04 after the first project died with i
 
 After it, "Turn on Stop and Start" and "Close what the cloud leaves open" below need only their
 `deploy/.env` lines and the control plane's disk snapshot: the roles, the scopes, the firewall, the
-device host's own account and deletion protection are already in place. The on-box bring-up of a
-bare control plane is being verified on the rebuild and is written up when it has been.
+device host's own account and deletion protection are already in place.
+
+**On the boxes, in this order** — verified on `mfarm-cloud` on 2026-12-04, where every step below
+stopped once and was fixed (D86 to D94):
+
+1. **Control plane** (`mfarm-cp`): clone the repo to `~/mfarm`, then `./deploy/farm-up.sh --no-worker`
+   (secrets, Postgres, the API image for the checked-out commit, a console user),
+   `./deploy/setup-ingress.sh` (Caddy and the certificate), `./deploy/setup-turn.sh` (the relay).
+2. **The token across:** copy `deploy/secrets/worker_registration_token` from the control plane to
+   the same path on the device host, mode 600, with no trailing newline.
+3. **Device host** (`mfarm-lab`): `docs/SECOND_HOST.md` §4 — the bootstrap, `install-build-tools.sh`,
+   `install-appium.sh`, `install-worker-service.sh`, `install-farm-service.sh`.
+4. **Power and snapshots:** the `deploy/.env` lines in "Turn on Stop and Start" below, then recreate
+   the API.
+5. **Check it:** `./deploy/farm-check.sh` from your laptop, then `verify-webdriver.mjs` on the
+   control plane with the minted key.
 
 ## The console is already up
 
@@ -40,7 +54,7 @@ bare control plane is being verified on the rebuild and is written up when it ha
 survives restarts, so this URL does not change.
 
 With the device host off you get a working console with an empty fleet. That is the point of the
-split: the thing you look at is not the thing that costs ₹65/hour.
+split: the thing you look at is not the thing that costs ₹33/hour (₹65 on the first farm's n2-standard-16).
 
 ## Bring the devices up (~6 minutes, one command)
 
@@ -69,9 +83,14 @@ gcloud compute ssh rkcr070707@mfarm-lab --project mfarm-cloud --zone asia-south1
   --command 'journalctl -u mfarm-worker -f'
 ```
 
-You are waiting for `"available":4` — see the next section for what those four are.
+You are waiting for `"available":2` on `mfarm-cloud` (`"available":4` on the first farm) — see the
+next section for what they are.
 
 ## The four devices, and which two you must not touch
+
+**`mfarm-cloud` runs two of them, `cf-1` and `cf-2`,** because a trial's n2-standard-8 carries two
+(`CF_INSTANCES=2 CF_PROFILES=cf-2=mfarm-x1`): `cf-1` is the plain device and `cf-2` is an MFARM X1.
+The table is the first farm's, and what a 16-vCPU host goes back to.
 
 | | model | panel | dp width | profile |
 |---|---|---|---|---|
@@ -87,7 +106,7 @@ expressed in.
 `cf-1` and `cf-2` are deliberately left exactly as they were: they work, the render baseline was
 measured on them, and they are the fallback if a profiled device misbehaves.
 
-Which device gets which profile is `CF_PROFILES` in `/etc/mfarm/worker.env`, keyed by local id:
+Which device gets which profile is `CF_PROFILES` in `~/mfarm/deploy/.state/worker.env` on the device host (written by `install-worker-service.sh`, read by the unit), keyed by local id:
 
 ```
 CF_INSTANCES=4
@@ -178,7 +197,7 @@ gcloud compute instances stop mfarm-lab --project mfarm-cloud --zone asia-south1
 ```
 
 Nothing is lost: the image, the Android system image, Appium and the agent all live on the disk.
-Only the ~₹65/hour stops.
+Only the ~₹33/hour stops (~₹65 on a 16-vCPU host).
 
 **The console stays up.** If you want it down too — saving roughly ₹2,000/month and giving up the
 always-on URL — stop the control plane as well:

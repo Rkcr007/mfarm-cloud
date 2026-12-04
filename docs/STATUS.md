@@ -55,6 +55,9 @@ DNS and the code on that day:
 **Updated 2026-12-04, evening**, for the rebuild (#320): §2's machine table and current state, and
 §4 row 16. Read from `gcloud` on the new project `mfarm-cloud`, and from public DNS.
 
+**Updated 2026-12-04, night**, when the device host joined (#320): §2's current state, §4 row 16 and
+the Defects row. Read from the farm itself — `farm-check.sh` and the `verify-*` scripts below.
+
 Two other documents complete the picture and nothing else is required reading:
 
 | | |
@@ -100,8 +103,8 @@ while the expensive half is off.
 
 Stopped VMs still bill for disks. Only deleting the disks stops that, and that throws away the farm.
 
-**Current state, read 2026-12-04 evening: the farm is being rebuilt in a new project, and is not
-serving yet.** The first project, `mfarm-lab`, has been off since 2026-11-16, when its free trial's
+**Current state, read 2026-12-04 night: the farm is rebuilt in a new project and serving, with two
+devices.** The first project, `mfarm-lab`, has been off since 2026-11-16, when its free trial's
 billing account closed. Nothing could be taken out of it: its backup bucket lists its 576 objects
 but refuses every download, and its DNS and domain refuse to read at all while billing is off. The
 owner chose to start clean rather than turn that billing back on (#320). Google deletes it about
@@ -113,10 +116,18 @@ Encrypt certificate (read from this Mac), the database, API and both backup jobs
 built for `909eee4` (built on the box: the ghcr package is private and the box has no login yet),
 and the relay on `turn.mfarm.app` answers STUN from the internet on UDP and TCP. Two defects stopped
 the documented bring-up of a fresh control plane, and both were fixed on the way (D86, D87).
-**`mfarm-lab` exists (n2-standard-8) and is being bootstrapped**; the pinned Cuttlefish build has
-expired from Google's build server, so its image is not fetched yet. The database starts empty: no
-users, keys or history come across. Not set up yet: auto-deploy (needs the ghcr decision), the
-Slack webhook (alerts reach nobody), the console's power and snapshot lines, and a disk snapshot.
+**The device host `mfarm-lab` (n2-standard-8) joined the farm the same night** with two devices:
+`cf-1`, plain, and `cf-2`, an MFARM X1, both on a fresh Android 17 image (build 17087704). Its
+documented bring-up stopped seven times, once per defect, and each was fixed on the way (D88 to D94):
+the agent could not reach a device on today's cvd, the image could not be fetched, the build tools
+neither installed nor ran, the worker installer and Appium had no path on a fresh host.
+`./deploy/farm-check.sh` says the farm is live. Run against it and passing: `verify-webdriver`
+(M3, 9.2 s), `verify-dataplane` (through the public name), `verify-allocation` (4), `verify-execution`
+(26, S1 to S6), `verify-queue`, `verify-hub-contract` (30) and `verify-device-detail` (7). Power and
+snapshots are configured in the console. **Not checked yet: the live view in a browser** (it needs a
+person signed in) and video, which is off. The database started empty: no users, keys or history came
+across. Not set up yet: auto-deploy (needs the ghcr decision), the Slack webhook (alerts reach
+nobody), and a disk snapshot. **The device host bills ~₹33/hour while it runs; stop it when idle.**
 
 **The trial ends 90 days after the account was opened, whatever credit is left.** That is what
 stopped the first farm. Upgrade the billing account before then (the unused credit carries over).
@@ -197,7 +208,7 @@ Several of them are closed, and their numbers are referenced elsewhere, so they 
 | 13 | The tunnel gauge counts an enrolled laptop (D84). While one is connected, `farm-check.sh` cannot tell whether the device host's tunnel is up, reports the resting farm as not live, and `MfarmLiveViewHasNoAgent` cannot fire | A gauge of fleet tunnels only, read by `verify-live.sh` and the alert |
 | 14 | The device host still has Fastify 5.12.0. The agent runs out of that machine's checkout, so the update to 5.12.7 (2026-10-30) does not reach it by itself | The lab up: `cd ~/mfarm && git pull -q && ./deploy/worker-deploy.sh`, the same visit as row 12 |
 | 15 | ~~Renew the control plane's registry login~~ **Done 2026-10-31.** Left: a signal for `released=denied` that does not wait for a merge, so the next expiry is not silent (D85) | Building |
-| 16 | **Rebuild the farm in `mfarm-cloud` (started 2026-12-04).** Done: the project, its cloud side (`deploy/project-up.sh`), the domain `mfarm.app`, and the control plane serving with TLS and the relay (D86 and D87 fixed on the way). Left: the device host's image (the pinned build expired), its worker and boot unit, verifying devices end to end, auto-deploy, alerts, and the trial's 90-day end | In progress (#320) |
+| 16 | **Rebuild the farm in `mfarm-cloud` (started 2026-12-04).** Done: the project, its cloud side (`deploy/project-up.sh`), the domain `mfarm.app`, the control plane serving with TLS and the relay (D86, D87), and the device host with two devices, verified end to end by the scripts in §2 (D88 to D94). Left: the live view checked in a browser, auto-deploy, alerts, a disk snapshot, and the trial's 90-day end | In progress (#320) |
 | 17 | MFarm Arc, Phase 0 (#316): the plan is mapped onto the code in [`ARC_REPO_MAP.md`](ARC_REPO_MAP.md); next, its decisions as ADRs from 0054, then the bake-offs. The repository stays public for now (#321) | P0-2 needs nothing; the bake-offs need row 16 |
 
 ### 1. Decide whether a four-device farm goes in front of a second team
@@ -351,7 +362,7 @@ Bounded and deliberate after ADR-0027. Worth revisiting only if hot-plug becomes
 | Migrations | 70, numbered to 070. The control plane serves `7b42d21` (`check-deployed.sh`, 2026-10-31); the device host was stopped, so its checkout was not read |
 | Decisions | 52 ADRs, numbered to 0053 (there is no 0013) |
 | Merged PRs | 279, as of #279 (2026-10-31). None closed unmerged |
-| Defects | 87 recorded, **83 fixed, 4 open** (D80, D81, D84, D85) — counted from the register's status column on 2026-12-04; D86 and D87 (a fresh control plane could get neither its image nor its relay by the documented steps) were found and fixed on the rebuild. Three of the fixed (D74 to D76) are not recorded as watched on the farm |
+| Defects | 94 recorded, **90 fixed, 4 open** (D80, D81, D84, D85) — counted from the register's status column on 2026-12-04; D86 to D94 were found and fixed on the rebuild: a fresh control plane could get neither its image nor its relay (D86, D87), and a fresh device host stopped at every step of its documented bring-up (D88 to D94). Three of the fixed (D74 to D76) are not recorded as watched on the farm |
 | Fleet | 4 Cuttlefish + 2 physical handsets: the OnePlus 8T (working), the `SM-S918B` (quarantined) |
 | Cold boot | ~30s per device |
 | Live view | 49–53 fps, ~39ms round trip, direct path; a phone 60 fps, ~74 ms input to first frame direct, ~175 ms relayed |
