@@ -1120,10 +1120,15 @@ function confirmDialog({
      * `removesLabel` EXISTS FOR THE INFRASTRUCTURE OPERATIONS, and it is not a cosmetic knob.
      *
      * This inset has always been headed "This will remove", which is exactly right for releasing a
-     * device. An infrastructure confirmation has to state an IMPACT, and most of that impact is not
-     * a removal: a drain leaves running sessions alone and keeps the machine powered and billing.
-     * Putting "the machine stays on at ₹65/hour" under a heading that says "this will remove" would
-     * be the dialog contradicting itself at the moment somebody is deciding.
+     * SESSION's device: the list is what the reset takes away. An infrastructure confirmation has
+     * to state an IMPACT, and most of that impact is not a removal: a drain leaves running sessions
+     * alone and keeps the machine powered and billing. Putting "the machine stays on at ₹65/hour"
+     * under a heading that says "this will remove" would be the dialog contradicting itself at the
+     * moment somebody is deciding.
+     *
+     * THE SAME FOR ANY LIST OF STEPS. Releasing a quarantine and resuming recovery list what will
+     * happen next, and both read "This will remove: the host is asked to reset the device" until
+     * #334. A list that is not removals passes `removesLabel`; the default is for removals only.
      */
     removes?.length ? h('div', { class: 'inset mt-lg' },
       h('p', { class: 'micro', text: removesLabel }),
@@ -1879,12 +1884,13 @@ async function loadDevice(id) {
   try {
     const out = await api(`/v1/devices/${encodeURIComponent(id)}`);
     if (state.deviceDetail?.id !== id) return;
-    state.deviceDetail = { id, device: out.device || null, loaded: true };
+    // `fetchedAt` so the poll can re-read a page left open (#331), as it does a cockpit's session.
+    state.deviceDetail = { id, device: out.device || null, loaded: true, fetchedAt: Date.now() };
   } catch {
     // Loaded with nothing, and the screen falls back to the poll's row. A failed detail read costs
     // the four fields only this endpoint carries; it must not blank a page that can already say
     // what the device is and why it is out of the pool.
-    if (state.deviceDetail?.id === id) state.deviceDetail = { id, device: null, loaded: true };
+    if (state.deviceDetail?.id === id) state.deviceDetail = { id, device: null, loaded: true, fetchedAt: Date.now() };
   }
 }
 
@@ -3990,6 +3996,9 @@ function hostOffBanner() {
 function askReleaseQuarantine(d) {
   confirmDialog({
     title: 'Release this quarantine?',
+    // Steps, not removals (#334). Under the default heading this list read "This will remove: the
+    // host is asked to reset the device".
+    removesLabel: 'What happens',
     lead: 'This authorises a recovery attempt. It does not make the device available.',
     removes: [
       'the host is asked to reset the device',
@@ -4009,8 +4018,8 @@ async function releaseQuarantine(id) {
     // The API's own sentence, not one written here. Two places wording the same guarantee is how a
     // console ends up promising something the control plane does not do.
     toast(out.released ? 'Recovery authorised' : 'Nothing changed', out.detail, out.released ? '' : 'warn');
-    await refreshDevices();
-    await loadQuarantineLog(id);
+    // The device as well as the list: the page draws from the detail first (#333).
+    await Promise.all([refreshDevices(), loadDevice(id), loadQuarantineLog(id)]);
     render();
   } catch (e) {
     toast('Could not release the quarantine', e.message, 'bad');
@@ -4050,10 +4059,10 @@ async function quarantineDevice(id, reason) {
     { method: 'POST', body: { reason } });
   const done = out.quarantined ? 'Device quarantined' : 'Nothing changed';
   toast(done, out.detail, out.quarantined ? '' : 'warn');
-  await refreshAfterDone(done, async () => {
-    await refreshDevices();
-    await loadQuarantineLog(id);
-  });
+  // The device itself as well as the list (#333). The page draws from the detail first, so
+  // refreshing only the list left it saying AVAILABLE and offering Start session after the
+  // quarantine had gone through.
+  await refreshAfterDone(done, () => Promise.all([refreshDevices(), loadDevice(id), loadQuarantineLog(id)]));
   render();
 }
 
@@ -4432,6 +4441,8 @@ function resetEscalationCard(d) {
 function askResumeRecovery(d) {
   confirmDialog({
     title: `Resume recovery for ${deviceName(d)}?`,
+    // Steps, not removals, like releasing a quarantine (#334).
+    removesLabel: 'What happens',
     lead: 'This puts the device back in the queue for a reset. It does not make it available.',
     removes: [
       'the reset budget is returned to full',
@@ -6896,17 +6907,45 @@ function sendTypedText(input) {
   input.value = '';
 }
 
+/**
+ * A data-plane route as the socket address a program outside the farm dials (#337).
+ *
+ * `browserEndpoint` is a same-origin path (`/dp/<hostId>`) that this console's TLS ingress proxies
+ * to the worker, or a full URL where `DATA_PLANE_PUBLIC_BASE` names one. Resolved against the page,
+ * with the scheme a WebSocket takes.
+ */
+export function dataPlaneAddress(path, origin = location.origin) {
+  if (!path) return null;
+  const u = new URL(path, origin);
+  if (u.protocol === 'https:') u.protocol = 'wss:';
+  else if (u.protocol === 'http:') u.protocol = 'ws:';
+  return u.toString();
+}
+
+/**
+ * WHERE A SUITE CONNECTS. The data plane row used to show `dataPlane.endpoint`, the host's own
+ * address on the farm's network (`ws://10.160.0.2:8080` on mfarm-cloud): nobody outside the VPC can
+ * open it, a page served over HTTPS cannot open plain `ws://`, and it told every tenant the farm's
+ * internal addressing (#337). It shows the public route now. A fleet operator, who debugs hosts,
+ * also sees the internal one, labelled as such.
+ */
 function connectCard(sess) {
   const dp = sess.dataPlane;
+  const publicAddress = dataPlaneAddress(dp?.browserEndpoint);
   return card('Connect to this device', {},
     h('div', { class: 'stack tight' },
       h('p', { class: 'micro', text: 'WebDriver' }),
       copyrow(webdriverUrl()),
       h('p', { class: 'micro mt-xs', text: 'Session id' }),
       copyrow(sess.id),
-      dp ? [
+      dp && publicAddress ? [
         h('p', { class: 'micro mt-xs', text: 'Data plane' }),
-        copyrow(dp.endpoint),
+        copyrow(publicAddress),
+        state.me?.operator && dp.endpoint ? [
+          h('p', { class: 'micro mt-xs', text: 'Data plane, on the farm\u2019s network' }),
+          copyrow(dp.endpoint),
+          h('p', { class: 'caption', text: 'Shown to fleet operators only. It is the host\u2019s own address, which only a machine inside the farm can dial.' }),
+        ] : null,
         h('p', { class: 'caption', text: `Token issued for ${dp.expiresInSeconds}s. Re-open this page to mint a fresh one.` }),
       ] : h('p', { class: 'caption mt-xs', text: 'No data-plane coordinates: the session holds no device, or its host has not reported an endpoint.' }),
       h('p', { class: 'caption' },
@@ -14904,6 +14943,10 @@ export function pollSignature() {
     actions: state.actions,
     held: stable(state.held),
     detail: stable(state.detail),
+    // The device page's own read, without its clock, and its quarantine history (#331, #333).
+    device: state.deviceDetail?.device ?? null,
+    quarantineLog: state.quarantineLog
+      ? `${state.quarantineLog.id}:${(state.quarantineLog.events || []).length}` : '',
     // Which evidence exists, by id: a release capture landing has to repaint the page (#341).
     artifacts: `${state.artifacts.sessionId}:${state.artifacts.items.map((a) => a.id).join(',')}`,
     error: state.error,
@@ -14940,80 +14983,98 @@ export function pollSignature() {
 
 function startPoll() {
   if (state.poll) clearInterval(state.poll);
-  state.poll = setInterval(async () => {
-    if (document.hidden || !state.me) return;
-    try {
-      const before = pollSignature();
-      // `refreshHosts` rides the poll so the cost segment keeps counting up while somebody watches
-      // it, which is the entire point of a number that is supposed to make them act.
-      await Promise.all([refreshDevices(), refreshSessions(), refreshActions(), refreshHosts()]);
-      if (state.route.name === 'apps') await refreshApps();
-      /**
-       * The operations payload, ONLY while somebody is looking at it.
-       *
-       * `GET /v1/infra/overview` runs a database probe, five grouped queries and a fortnight of
-       * interval arithmetic. That is the right price for a page an operator is watching during an
-       * incident and the wrong one to pay twelve times a minute on a console parked on Fleet.
-       *
-       * `refreshHosts` above still rides every poll, because the nav badge is drawn from `state.infra`
-       * only once it exists — and the dot must not be the reason this runs.
-       */
-      if (state.route.name === 'infra') await refreshInfra();
-      /**
-       * AI runs, ONLY while one is moving and somebody is looking at it. A finished run never
-       * changes again, so a parked tab costs nothing; a running one gets a new step every few
-       * seconds, which is the thing a person opened the page to watch.
-       */
-      if (state.route.name === 'ai' && state.ai.runs.some((r) => AI_ACTIVE.has(r.status))) await loadAiRuns();
-      // Every tick while an AI screen is open: a provider limited until 19:23 re-enables Start at
-      // 19:23 without anybody reloading, and a host that just stopped disables it within seconds.
-      if (state.route.name === 'ai' || state.route.name === 'airun') await loadAiReadiness();
-      if (state.route.name === 'airun' && state.ai.detail?.aiRun?.id === state.route.id
-          && AI_ACTIVE.has(state.ai.detail.aiRun.status)) {
-        await loadAiRun(state.route.id);
-      }
-      // Proposal 20: a run this tab started or watched, finishing while the person is elsewhere.
-      await checkWatchedRuns();
-      await refreshHeld();
-      if (state.route.name === 'cockpit' && state.detail?.id === state.route.id
-          && Date.now() - (state.detail.fetchedAt || 0) > 10_000) {
-        await loadSessionDetail(state.route.id);
-      }
-      // A session released moments ago is still receiving its log and final screenshot (#341).
-      if (state.route.name === 'cockpit' && state.detail?.id === state.route.id
-          && evidenceSettling(state.detail)) {
-        await loadArtifacts(state.route.id, { again: true });
-      }
-      if (state.error) clearToast('api-down');
-      state.error = null;
-      state.lastGoodAt = Date.now();
-      // Only rebuild the screen when the poll actually brought something new. The header counters
-      // and every elapsed-time field are repainted by the one-second tick regardless, so a skipped
-      // render leaves nothing stale — it just leaves the DOM alone.
-      if (pollSignature() !== before) render();
-    } catch (err) {
-      /**
-       * A FAILED POLL MUST NOT BLANK A WORKING PAGE. Never a skeleton, never an empty state — the
-       * console keeps its last-known data and says how old it is.
-       *
-       * The age is the half that makes this useful. "Connection lost" tells somebody something is
-       * wrong and leaves them unable to judge whether what is on screen is worth acting on; "from
-       * 40 seconds ago" lets them decide for themselves. The toast is KEYED, so it is rewritten in
-       * place every five seconds as that number grows rather than stacking, and it is removed the
-       * moment a poll succeeds.
-       */
-      state.error = err.message;
-      const stale = state.lastGoodAt ? ago(new Date(state.lastGoodAt).toISOString()) : null;
-      toast(
-        'Lost the connection to the farm',
-        stale
-          ? `Showing what we last knew, from ${stale}. Retrying.`
-          : 'Showing what we last knew. Retrying.',
-        'bad',
-        { key: 'api-down' },
-      );
+  state.poll = setInterval(pollOnce, 5000);
+}
+
+/**
+ * ONE TURN OF THE POLL, exported so a test can run it. It was an anonymous function inside
+ * `setInterval`, so nothing the poll did or failed to do could be tested without waiting on a
+ * timer, and none of it was: the device page went without re-reading its device for as long as
+ * this existed (#331).
+ */
+export async function pollOnce() {
+  if (document.hidden || !state.me) return;
+  try {
+    const before = pollSignature();
+    // `refreshHosts` rides the poll so the cost segment keeps counting up while somebody watches
+    // it, which is the entire point of a number that is supposed to make them act.
+    await Promise.all([refreshDevices(), refreshSessions(), refreshActions(), refreshHosts()]);
+    if (state.route.name === 'apps') await refreshApps();
+    /**
+     * The operations payload, ONLY while somebody is looking at it.
+     *
+     * `GET /v1/infra/overview` runs a database probe, five grouped queries and a fortnight of
+     * interval arithmetic. That is the right price for a page an operator is watching during an
+     * incident and the wrong one to pay twelve times a minute on a console parked on Fleet.
+     *
+     * `refreshHosts` above still rides every poll, because the nav badge is drawn from `state.infra`
+     * only once it exists — and the dot must not be the reason this runs.
+     */
+    if (state.route.name === 'infra') await refreshInfra();
+    /**
+     * AI runs, ONLY while one is moving and somebody is looking at it. A finished run never
+     * changes again, so a parked tab costs nothing; a running one gets a new step every few
+     * seconds, which is the thing a person opened the page to watch.
+     */
+    if (state.route.name === 'ai' && state.ai.runs.some((r) => AI_ACTIVE.has(r.status))) await loadAiRuns();
+    // Every tick while an AI screen is open: a provider limited until 19:23 re-enables Start at
+    // 19:23 without anybody reloading, and a host that just stopped disables it within seconds.
+    if (state.route.name === 'ai' || state.route.name === 'airun') await loadAiReadiness();
+    if (state.route.name === 'airun' && state.ai.detail?.aiRun?.id === state.route.id
+        && AI_ACTIVE.has(state.ai.detail.aiRun.status)) {
+      await loadAiRun(state.route.id);
     }
-  }, 5000);
+    // Proposal 20: a run this tab started or watched, finishing while the person is elsewhere.
+    await checkWatchedRuns();
+    await refreshHeld();
+    if (state.route.name === 'cockpit' && state.detail?.id === state.route.id
+        && Date.now() - (state.detail.fetchedAt || 0) > 10_000) {
+      await loadSessionDetail(state.route.id);
+    }
+    /**
+     * A DEVICE PAGE RE-READS ITS DEVICE (#331). The detail is the only source of "Host last
+     * seen", the last reset and the reset attempts, and it is what the page draws the device's
+     * state from. Nothing re-read it while the page stayed open, so a host beating every ten
+     * seconds aged on screen into a dead one. Same ten seconds as the cockpit's session.
+     */
+    if (state.route.name === 'device' && state.deviceDetail?.id === state.route.id
+        && Date.now() - (state.deviceDetail.fetchedAt || 0) > 10_000) {
+      await Promise.all([loadDevice(state.route.id), loadQuarantineLog(state.route.id)]);
+    }
+    // A session released moments ago is still receiving its log and final screenshot (#341).
+    if (state.route.name === 'cockpit' && state.detail?.id === state.route.id
+        && evidenceSettling(state.detail)) {
+      await loadArtifacts(state.route.id, { again: true });
+    }
+    if (state.error) clearToast('api-down');
+    state.error = null;
+    state.lastGoodAt = Date.now();
+    // Only rebuild the screen when the poll actually brought something new. The header counters
+    // and every elapsed-time field are repainted by the one-second tick regardless, so a skipped
+    // render leaves nothing stale — it just leaves the DOM alone.
+    if (pollSignature() !== before) render();
+  } catch (err) {
+    /**
+     * A FAILED POLL MUST NOT BLANK A WORKING PAGE. Never a skeleton, never an empty state — the
+     * console keeps its last-known data and says how old it is.
+     *
+     * The age is the half that makes this useful. "Connection lost" tells somebody something is
+     * wrong and leaves them unable to judge whether what is on screen is worth acting on; "from
+     * 40 seconds ago" lets them decide for themselves. The toast is KEYED, so it is rewritten in
+     * place every five seconds as that number grows rather than stacking, and it is removed the
+     * moment a poll succeeds.
+     */
+    state.error = err.message;
+    const stale = state.lastGoodAt ? ago(new Date(state.lastGoodAt).toISOString()) : null;
+    toast(
+      'Lost the connection to the farm',
+      stale
+        ? `Showing what we last knew, from ${stale}. Retrying.`
+        : 'Showing what we last knew. Retrying.',
+      'bad',
+      { key: 'api-down' },
+    );
+  }
 }
 
 /**
