@@ -8696,3 +8696,32 @@ describe('#345: Apps, captures, Runs and Health', () => {
     assert.equal((globalThis as any).location.hash, '#/sessions/sess-9');
   });
 });
+
+/**
+ * #345, found while verifying batch 2 on the farm: the Apps subtitle still said releasing "restores
+ * the clean snapshot", and so did four other strings, on a host that resets by powerwash. Every
+ * screen that describes a release is drawn here with a build and a held device.
+ */
+describe('#345: no screen describes a release as restoring a snapshot', () => {
+  const screens: Array<[string, () => unknown]> = [
+    ['apps', () => mod.SCREENS.apps()],
+    ['launch', () => mod.SCREENS.launch()],
+    ['devices', () => mod.SCREENS.devices()],
+    ['fleet', () => mod.SCREENS.fleet()],
+  ];
+  for (const [name, draw] of screens) {
+    test(`${name}`, () => {
+      seed({ name });
+      mod.state.deviceKind = 'all';
+      // `snapshot-reset` is the capability's own name (ADR-0012) and is shown as one; prose is not.
+      const text = textOf(draw()).replace(/snapshot-reset/g, '');
+      const hit = text.match(/.{0,60}snapshot.{0,60}/i)?.[0];
+      assert.doesNotMatch(text, /snapshot/i, `${name} names a snapshot a powerwash host does not have: ${hit}`);
+    });
+  }
+
+  test('the Apps subtitle still says what a release removes', () => {
+    seed({ name: 'apps' });
+    assert.match(textOf(mod.SCREENS.apps()), /Releasing the device resets it to a clean state and removes whatever you installed/);
+  });
+});
