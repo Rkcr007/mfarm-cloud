@@ -244,6 +244,31 @@ describe('the bring-up choreography moves', () => {
  * with no definition. A var with a FALLBACK is exempt — `var(--maybe, #755EB8)` degrades to a real
  * colour by construction, which is the pattern the rest of this stylesheet already uses.
  */
+describe('a filled button keeps its text colour on hover (#364)', () => {
+  /**
+   * `.btn:hover` sets `color: var(--t-primary)`, which is near-white in the dark theme and near-black
+   * in the light one. A variant that paints its own fill and its own text inherits that on hover
+   * unless its hover rule says otherwise, and in the light theme the primary button's white text
+   * turned near-black on dark purple: 1.94:1. Dark hid it, because there the two colours agree.
+   */
+  test('every filled variant that sets its text sets it again on hover', () => {
+    const rule = (sel: string) => {
+      const at = css.indexOf(`\n${sel}`);
+      if (at < 0) return null;
+      return css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
+    };
+    const filled = [...css.matchAll(/\n\.btn\.([a-z-]+) \{([^}]*)\}/g)]
+      .filter(([, , body]) => /\bcolor:/.test(body) && /\bbackground:\s*var\(/.test(body))
+      .map(([, name]) => name);
+    assert.ok(filled.includes('primary') && filled.includes('danger-solid'), `found only: ${filled}`);
+    for (const name of filled) {
+      const hover = rule(`.btn.${name}:hover:not([disabled])`);
+      assert.ok(hover, `.btn.${name} has no hover rule`);
+      assert.match(hover!, /(^|[^-])color:/, `.btn.${name}:hover takes .btn:hover's text colour`);
+    }
+  });
+});
+
 describe('every token the console reads is defined', () => {
   test('no `var(--x)` without either a definition or a fallback', () => {
     const defined = new Set<string>();

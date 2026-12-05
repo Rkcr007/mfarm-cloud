@@ -8943,3 +8943,123 @@ describe('#345: the collapsed sidebar still names every button', () => {
     assert.equal((globalThis as any).document.getElementById('navtoggle').getAttribute('aria-label'), 'Collapse the sidebar');
   });
 });
+
+describe('#364: what the eye is told, assistive tech is told too', () => {
+  const doc = () => (globalThis as any).document;
+  const dialog = () => doc().getElementById('dialog');
+  const navItem = (route: string) => {
+    const b = doc().createElement('button');
+    b.className = 'navitem';
+    b.dataset.route = route;
+    return b;
+  };
+
+  test('the nav item for this page says it is the current page, and no other does', () => {
+    const items = ['fleet', 'apps', 'runs'].map(navItem);
+    mod.markNavCurrent(items, 'apps');
+    assert.deepEqual(items.map((b: any) => b.getAttribute('aria-current')), [null, 'page', null]);
+    assert.ok(items[1].classList.contains('is-active'));
+    // A detail page lights its parent, in words as well.
+    mod.markNavCurrent(items, 'run');
+    assert.deepEqual(items.map((b: any) => b.getAttribute('aria-current')), [null, null, 'page']);
+    assert.ok(!items[1].classList.contains('is-active'), 'the old page stayed lit');
+  });
+
+  test('Fleet’s lenses and Infrastructure’s sections are tabs, and say which is selected', () => {
+    seed({ name: 'fleet', lens: 'catalogue' });
+    const fleet = mod.SCREENS.fleet();
+    const tab = (tree: unknown, label: string) => findAllByText(tree, label, 'button')[0] as any;
+    assert.equal(tab(fleet, 'Catalogue').getAttribute('role'), 'tab');
+    assert.equal(tab(fleet, 'Catalogue').getAttribute('aria-selected'), 'true');
+    // Capacity, not Live: Live carries a count, so its text is "Live 1".
+    assert.equal(tab(fleet, 'Capacity').getAttribute('aria-selected'), 'false');
+
+    seed({ name: 'infra', lens: 'events' });
+    mod.state.infra = { ...mod.state.infra, data: infraPayload(), error: null, fetchedAt: Date.now() };
+    const infra = mod.SCREENS.infra();
+    assert.equal(tab(infra, 'Events').getAttribute('aria-selected'), 'true');
+    assert.equal(tab(infra, 'Overview').getAttribute('aria-selected'), 'false');
+  });
+
+  test('Settings says which theme, density and motion are in force', () => {
+    seed({ name: 'settings' });
+    const tree = mod.SCREENS.settings();
+    const pressed = (label: string) => (findAllByText(tree, label, 'button')[0] as any)?.getAttribute('aria-pressed');
+    const themes = ['System', 'Dark', 'Light'].map(pressed);
+    assert.equal(themes.filter((v) => v === 'true').length, 1, `exactly one theme is in force: ${themes}`);
+    assert.ok(themes.every((v) => v === 'true' || v === 'false'), `every theme says whether it is: ${themes}`);
+    assert.equal(pressed('Comfortable'), 'true');
+    assert.equal(pressed('Compact'), 'false');
+    assert.equal(pressed('Calm'), 'true');
+  });
+
+  test('evidence retention says which choice is in force', () => {
+    const chips = (r: Record<string, unknown>) => {
+      seed({ name: 'settings' });
+      mod.state.retention = { loaded: true, saving: false, maxDays: 14, ...r };
+      const tree = mod.SCREENS.settings();
+      return (label: string) => (findAllByText(tree, label, 'button')[0] as any)?.getAttribute('aria-pressed');
+    };
+    const days = chips({ retentionDays: 3, autoDelete: true });
+    assert.equal(days('3 days'), 'true');
+    assert.equal(days('7 days'), 'false');
+    assert.equal(days('the farm’s limit'), 'false');
+    const limit = chips({ retentionDays: 3, autoDelete: false });
+    assert.equal(limit('3 days'), 'false', 'a remembered number is not the choice in force');
+    assert.equal(limit('the farm’s limit'), 'true');
+  });
+
+  test('a confirmation is an alert dialog; a form is a dialog; both are modal', () => {
+    seed({ name: 'fleet' });
+    mod.state.devices = [{
+      ...mod.state.devices[0], state: 'QUARANTINED',
+      quarantine: { at: new Date().toISOString(), reason: 'adb keeps dropping', source: 'operator' },
+    }];
+    mod.state.sessions = [];
+    try {
+      findByText(mod.SCREENS.fleet(), 'Recover').click();
+      assert.equal(dialog().hidden, false);
+      assert.equal(dialog().getAttribute('role'), 'alertdialog');
+    } finally {
+      mod.closeOverlays();
+    }
+    try {
+      seed({ name: 'settings' });
+      findByText(mod.SCREENS.settings(), 'New API key').click();
+      assert.equal(dialog().hidden, false);
+      assert.equal(dialog().getAttribute('role'), 'dialog', 'a form announced itself as an alert');
+    } finally {
+      mod.closeOverlays();
+    }
+  });
+
+  /**
+   * A BRING-UP LINK TO NOTHING said "Bringing up a device" over the bring-up checklist and a Cancel
+   * button. Found on the farm with `#/launch/not-a-session`.
+   */
+  test('the dialog and the palette are modal, and the keyboard can skip to the page', async () => {
+    const html = await readFile(join(PUBLIC, 'index.html'), 'utf8');
+    const tag = (id: string) => html.match(new RegExp(`<[a-z]+[^>]*id="${id}"[^>]*>`))?.[0] || '';
+    assert.match(tag('dialog'), /aria-modal="true"/);
+    assert.match(tag('palette'), /aria-modal="true"/);
+    // The skip link is the first thing in the console, and not a hash link: `#main` is a route here.
+    const shell = html.slice(html.indexOf('id="console"'));
+    const skip = shell.indexOf('id="skiplink"');
+    assert.ok(skip >= 0, 'there is no skip link');
+    assert.ok(skip < shell.indexOf('class="topbar"'), 'the skip link is not the first stop');
+    assert.doesNotMatch(tag('skiplink'), /href=/);
+    assert.match(tag('main'), /tabindex="-1"/, 'the page cannot take focus from the skip link');
+  });
+
+  test('a bring-up address with no session ends in a page that says so, and offers a real launch', () => {
+    seed({ name: 'launching', id: 'gone-123456' });
+    mod.state.detail = { id: 'gone-123456', missing: true, message: 'not found' };
+    const tree = mod.SCREENS.launching();
+    const text = textOf(tree);
+    assert.match(text, /Session gone-123 is not visible to this org\./);
+    assert.match(text, /Nothing is being brought up at this address/);
+    assert.ok(findByText(tree, 'Launch a device'), 'no way on to a real launch');
+    assert.equal(findAllByText(tree, 'Cancel', 'button').length, 0, 'Cancel on a launch that does not exist');
+    assert.doesNotMatch(text, /Acquiring a device|Every line above is a real state change/);
+  });
+});

@@ -5724,3 +5724,31 @@ when the feature is broken. See issues 37 and 38.
       the Devices available tile reading "Their host is starting". In ten samples, from the press
       (08:12:16 UTC) to healthy with 2 devices READY (08:13:53), nothing read down or degraded. The
       lab was stopped from the console afterwards.
+146. **EXPLORATORY PASS 2: ADDRESSES, KEYBOARD, THEMES AND ASSISTIVE TECH (#364).** 2026-12-05.
+    #328 visited every page once, with a mouse, in a wide window. This pass covered the rest:
+    cold loads of every route, addresses that do not resolve, Back and Forward, the keyboard, the
+    light theme with a measured contrast pass, and what assistive tech is told. Most of it was
+    already right (see #364's coverage list). Fixed:
+    - `#/launch/<an id that does not exist>` drew the bring-up checklist and a Cancel button for a
+      session that was not there. It now ends in a "not visible to this org" page with Launch a
+      device, as the cockpit, device, run and AI run pages do.
+    - **Light theme: a hovered filled button turned its white text near-black (1.94:1).**
+      `.btn:hover` sets `--t-primary`, near-black in light; the primary and danger-solid hovers
+      now keep their text colour. `theme.test.ts` checks every filled variant does.
+    - The one `#dialog` was always `alertdialog`; `openedDialog(role)` now sets `alertdialog` for
+      `confirmDialog` and `dialog` for forms and previews. The dialog and the palette are
+      `aria-modal`.
+    - The selected state is said, not only drawn: `markNavCurrent` sets `aria-current="page"`;
+      Fleet's lenses and Infrastructure's sections are a tablist with `aria-selected` (as AI
+      testing's already were); the theme, density, motion and retention choices carry
+      `aria-pressed`.
+    - A skip link, the console's first stop, focuses `#main`. It is a button, because `#main` as an
+      href would be a route in this hash-routed console.
+    - The health board is 3 × 2 (then 2 × 3 and 1 × 6): `auto-fit` gave five columns and a grey
+      block of four empty cells.
+    - **The DOM shim's `classList.toggle` was a no-op,** so every `toggle(c, force)` the console
+      makes was invisible to its tests. It now behaves as the browser's; all 566 console tests
+      still pass with it.
+    - **Not changed, the owner's decision:** caption and micro text sit at 2.2–3.8:1 in both themes,
+      under WCAG AA's 4.5:1. The table is on #364. Phone width was not exercised: the window could
+      not be resized from the harness.

@@ -1032,9 +1032,15 @@ function rememberOpener() {
   if (!overlayOpener) overlayOpener = document.activeElement;
 }
 
-function openedDialog() {
+/**
+ * `role` is per opening (#364). The one `#dialog` element was always `alertdialog`, which tells a
+ * screen reader to interrupt with its contents; right for "Stop this host?", wrong for a form or a
+ * screenshot. `confirmDialog` asks for `alertdialog`; every other filling is a `dialog`.
+ */
+function openedDialog(role = 'dialog') {
   rememberOpener();
   dialogOpen = true;
+  $('dialog').setAttribute('role', role);
   // Every opener comes through here, so every filling of `#dialog` gets its own number (#332).
   dialogSeq += 1;
   $('dialog').dataset.seq = String(dialogSeq);
@@ -1154,7 +1160,7 @@ function confirmDialog({
   );
   d.hidden = false;
   $('scrim').hidden = false;
-  openedDialog();
+  openedDialog('alertdialog');
   d.querySelector('.btn.ghost')?.focus();
 }
 
@@ -1653,11 +1659,13 @@ function retentionCard(admin) {
     h('div', { class: 'row tight wrap' },
       ...choices.map((d) => h('button', {
         class: `levelchip${r.autoDelete && r.retentionDays === d ? ' on' : ''}`,
+        'aria-pressed': String(Boolean(r.autoDelete && r.retentionDays === d)),
         type: 'button', disabled: !admin || r.saving,
         onclick: () => saveRetention({ retentionDays: d, autoDelete: true }),
       }, `${d} day${d === 1 ? '' : 's'}`)),
       h('button', {
         class: `levelchip${r.autoDelete ? '' : ' on'}`,
+        'aria-pressed': String(!r.autoDelete),
         type: 'button', disabled: !admin || r.saving,
         onclick: () => saveRetention({ autoDelete: false }),
       }, 'the farm’s limit'),
@@ -2413,13 +2421,8 @@ function renderChrome() {
     : held ? deviceLabel(held) : 'nothing';
   $('fs-holding').hidden = !held;
 
-  // Nav highlight. The two detail routes keep their parent lit rather than lighting nothing.
-  // Detail routes light their parent rather than lighting nothing. `device` and `cockpit` both
-  // belong to Fleet now, because the three pages they came from are lenses on it.
-  const parent = { device: 'fleet', cockpit: 'fleet', run: 'runs', launching: 'launch', airun: 'ai' }[state.route.name] || state.route.name;
-  for (const item of document.querySelectorAll('.navitem')) {
-    item.classList.toggle('is-active', item.dataset.route === parent);
-  }
+  // Nav highlight, drawn and said; see `markNavCurrent`.
+  markNavCurrent(document.querySelectorAll('.navitem'), state.route.name);
 
   // The sidebar session card, and its collapsed 38px stand-in.
   const sideCard = $('sessioncard');
@@ -2458,6 +2461,8 @@ function openHeld() {
 $('sc-open').addEventListener('click', openHeld);
 $('sessionstub').addEventListener('click', openHeld);
 $('farmstat').addEventListener('click', () => go('#/health'));
+/** Skip link (#364): straight to the page, past the top bar and the ten nav buttons. */
+$('skiplink').addEventListener('click', () => $('main').focus());
 /**
  * THE HOST SEGMENT GOES WHERE ITS FACT CAN BE ACTED ON. The whole pill opened Farm health, so the one
  * segment that names a machine — "Hosts off" — sent an operator to a page with no Start button on it
@@ -2534,6 +2539,22 @@ window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change'
  * unnamed icon to a screen reader and a mystery to a mouse. Each gets its label as `aria-label`
  * always, and as a tooltip only while collapsed, where it is the only way to read it.
  */
+/**
+ * Light the nav item for this route, and SAY it (#364): `aria-current="page"` on that one and on no
+ * other. The highlight alone told a screen reader nothing about where it was. Detail routes light
+ * their parent rather than nothing; `device` and `cockpit` belong to Fleet now, because the three
+ * pages they came from are lenses on it. Takes its items so a test can hand it the buttons.
+ */
+export function markNavCurrent(items, routeName) {
+  const parent = { device: 'fleet', cockpit: 'fleet', run: 'runs', launching: 'launch', airun: 'ai' }[routeName] || routeName;
+  for (const item of items) {
+    const on = item.dataset.route === parent;
+    item.classList.toggle('is-active', on);
+    if (on) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  }
+}
+
 export function labelNavItems(collapsed, items = document.querySelectorAll('.navitem')) {
   // The item's own children, by class: the label and shortcut are direct children in index.html.
   const part = (item, cls) => Array.from(item.children).find((c) => c.classList?.contains(cls))?.textContent?.trim();
@@ -3794,7 +3815,9 @@ function screenFleet() {
 
     hostOffBanner(),
 
-    h('div', { class: 'row tight mb-gap lensrow' }, LENSES.map(([key, label]) => h('button', {
+    // Tabs to assistive tech as well as to the eye (#364), as AI testing's sections already were.
+    h('div', { class: 'row tight mb-gap lensrow', role: 'tablist', 'aria-label': 'Fleet' }, LENSES.map(([key, label]) => h('button', {
+      type: 'button', role: 'tab', 'aria-selected': String(lens === key),
       class: `lens${lens === key ? ' on' : ''}`,
       onclick: () => go(`#/fleet/${key}`),
     },
@@ -5464,6 +5487,22 @@ function screenLaunching(id) {
    * screen that looked half-loaded rather than one that said what had happened.
    */
   const detail = state.detail?.id === id ? state.detail : null;
+  /**
+   * A BRING-UP LINK TO NOTHING ENDS HERE (#364). It used to change only the subtitle and still draw
+   * the stage, the five-step checklist and a Cancel button for a session that is not there, so a
+   * stale or mistyped link looked like a launch in progress. The cockpit, a device, a run and an AI
+   * run each end in a page that says so; this is the same, plus the way to start a real one.
+   */
+  if (detail?.missing) {
+    return [
+      pageHead([{ label: 'Farm' }, { label: 'Launch', to: '#/launch' }], 'Bringing up a device', null),
+      card(null, {},
+        empty(`Session ${short(id)} is not visible to this org.`,
+          'It may have ended and been cleaned up, belong to another org, or the link is mistyped. '
+          + 'Nothing is being brought up at this address.'),
+        h('div', { class: 'row tight mt-md' }, btn('Launch a device', 'primary', () => go('#/launch')))),
+    ];
+  }
   const sess = detail && !detail.missing ? detail : null;
   const steps = bringupSteps(sess);
   const counted = steps.filter((s) => s.state !== 'skipped');
@@ -5478,12 +5517,8 @@ function screenLaunching(id) {
       device ? `Bringing up ${deviceName(device)}` : 'Bringing up a device',
       sess
         ? `Session ${short(id)} \u00b7 ${(SESSION_STATE[sess.state] || {}).label || sess.state}`
-        : detail?.missing
-          // The bring-up screen is the one people are SENT a link to, so this is the sentence a
-          // stale link lands on. It says which session and that it is gone, rather than looking
-          // like a page still loading.
-          ? `Session ${short(id)} is not visible to this org`
-          : 'Asking the control plane for a device',
+        // A missing session returned above; this is the moment before the first read lands.
+        : 'Asking the control plane for a device',
       h('div', { class: 'row tight' },
         btn('Cancel', 'ghost', () => cancelBringup(id)),
       ),
@@ -11845,7 +11880,8 @@ function screenInfra() {
   return [
     pageHead([{ label: 'Operations' }], 'Infrastructure', infraHeadline(data)),
 
-    h('div', { class: 'row tight mb-gap lensrow' }, INFRA_SECTIONS.map(([key, label]) => h('button', {
+    h('div', { class: 'row tight mb-gap lensrow', role: 'tablist', 'aria-label': 'Infrastructure' }, INFRA_SECTIONS.map(([key, label]) => h('button', {
+      type: 'button', role: 'tab', 'aria-selected': String(section === key),
       class: `lens${section === key ? ' on' : ''}`,
       onclick: () => go(`#/infra/${key}`),
     },
@@ -14526,6 +14562,8 @@ function appearanceCard() {
   const pick = (label, value, current, onpick, why) => h('button', {
     class: `btn tiny${value === current ? ' primary' : ' ghost'}`,
     type: 'button',
+    // The choice in force, said in words to assistive tech, not only in colour (#364).
+    'aria-pressed': String(value === current),
     title: why || label,
     onclick: () => onpick(value),
   }, label);

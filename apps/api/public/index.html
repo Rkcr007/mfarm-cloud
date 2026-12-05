@@ -232,6 +232,10 @@
 <!-- Console ------------------------------------------------------------------------------------->
 <div id="console" class="shell" hidden>
 
+  <!-- First stop for the keyboard (#364): past the status, search and ten nav buttons to the page.
+       A button, not href="#main": this console routes on the hash, and #main would be a route. -->
+  <button class="skiplink" id="skiplink" type="button">Skip to the page</button>
+
   <header class="topbar">
     <span class="brand"><span class="brand-mark">M</span><span class="brand-word">MFARM</span></span>
     <span class="divider"></span>
@@ -361,19 +365,20 @@
     <button class="navtoggle" id="navtoggle" aria-label="Collapse the sidebar"><span class="glyph" data-icon="collapse"></span><span class="txt">Collapse</span></button>
   </nav>
 
-  <main class="main" id="main"></main>
+  <main class="main" id="main" tabindex="-1"></main>
 </div>
 
 <!-- Overlays ------------------------------------------------------------------------------------>
 <div class="scrim" id="scrim" hidden></div>
 
-<div class="palette" id="palette" hidden role="dialog" aria-label="Command palette">
+<div class="palette" id="palette" hidden role="dialog" aria-modal="true" aria-label="Command palette">
   <input id="palette-input" type="text" placeholder="Search devices, sessions, builds, or run a command" autocomplete="off" spellcheck="false">
   <ul id="palette-list"></ul>
   <footer>&uarr;&darr; navigate &middot; &crarr; run &middot; esc close</footer>
 </div>
 
-<div class="dialog" id="dialog" hidden role="alertdialog" aria-labelledby="dialog-title"></div>
+<!-- The role is set per opening (#364): `alertdialog` for a confirmation, `dialog` for a form or a preview. -->
+<div class="dialog" id="dialog" hidden role="dialog" aria-modal="true" aria-labelledby="dialog-title"></div>
 
 <!-- An AI run's recording and log, beside the run (2026-09-27). Outside #main on purpose: a render
      replaces #main wholesale, and a <video> taken out of the document stops playing. -->
