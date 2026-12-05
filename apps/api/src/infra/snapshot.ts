@@ -183,7 +183,13 @@ export interface Alert {
  * `maintenance` (#345): out of service because an operator drained it. Draining the only host used
  * to read "Infrastructure down", in red, for maintenance somebody chose to do.
  */
-export type ComponentStatus = 'healthy' | 'degraded' | 'down' | 'unknown' | 'off' | 'maintenance';
+/**
+ * `starting` (#345): a host somebody just started, before its agent reports in. Pressing Start on the
+ * only host used to turn the page red, "Hosts and Device farm are down", for the few minutes the
+ * machine takes to boot. Ends when the agent beats, or at the give-up horizon, after which an
+ * unanswered start is an ordinary silence and reads `down`.
+ */
+export type ComponentStatus = 'healthy' | 'degraded' | 'down' | 'unknown' | 'off' | 'maintenance' | 'starting';
 
 export interface HealthComponent {
   id: string;
@@ -543,8 +549,9 @@ export async function hostSnapshots(
         // one place where the difference between 12 and 53 seconds is the whole message.
       });
     }
-    // A stopped machine's figures are old because it is off — expected, not a warning.
-    if (fleet && power !== 'stopped' && power !== 'stopping' && (machineStatus === 'unavailable' || machineStatus === 'unknown')) {
+    // A stopped machine's figures are old because it is off — expected, not a warning. A starting one's
+    // are old for the same reason: they are from before it was switched off (#345).
+    if (fleet && power !== 'stopped' && power !== 'stopping' && power !== 'starting' && (machineStatus === 'unavailable' || machineStatus === 'unknown')) {
       alerts.push({
         severity: 'warning', code: 'machine-stats-stale',
         message: machineStatus === 'unknown'
@@ -1037,12 +1044,22 @@ export async function healthComponents(
    * never as a silence: it went quiet because somebody stopped it.
    */
   const going = hosts.filter((h) => h.power === 'stopping');
-  // Silent and NOT switched off: the only silence worth a red light.
-  const silent = hosts.filter((h) => h.reachability === 'unavailable' && h.power !== 'stopped' && h.power !== 'stopping');
+  /**
+   * ON ITS WAY ON (#345). Started on purpose and booting: silent because its agent has not started
+   * yet, not because anything failed. The per-host alert already said so ("Not the silence alert");
+   * the components below did not, and turned the page red for every deliberate start.
+   */
+  const coming = hosts.filter((h) => h.power === 'starting');
+  const quiet = (h: HostSnapshot) => h.power === 'stopped' || h.power === 'stopping' || h.power === 'starting';
+  // Silent and NOT switched off, stopping or starting: the only silence worth a red light.
+  const silent = hosts.filter((h) => h.reachability === 'unavailable' && !quiet(h));
   const drained = hosts.filter((h) => h.maintenance.drained);
   const allOff = hosts.length > 0 && off.length + going.length === hosts.length;
-  // Powered on and not on its way off: the machines whose devices should be serving.
-  const serving = hosts.filter((h) => h.power !== 'stopped' && h.power !== 'stopping');
+  // Powered on and not on its way off or on: the machines whose devices should be serving.
+  const serving = hosts.filter((h) => !quiet(h));
+  // Nothing is serving yet, and something is on its way: the farm is starting.
+  const allComing = coming.length > 0 && serving.length === 0;
+  const startingNames = someOf(coming.map((h) => h.hostname));
   out.push({
     id: 'hosts', label: 'Hosts',
     status: hosts.length === 0 ? 'unknown'
@@ -1050,11 +1067,13 @@ export async function healthComponents(
         : silent.length && silent.length === serving.length ? 'down'
           : silent.length > 0 ? 'degraded'
             // Drained is a choice, not a fault: amber "degraded" said otherwise (#345).
-            : drained.length > 0 ? 'maintenance' : 'healthy',
+            : drained.length > 0 ? 'maintenance'
+              : allComing ? 'starting' : 'healthy',
     detail: hosts.length === 0
       ? 'No host has ever registered with this control plane.'
       : [
           `${running.length} of ${hosts.length} powered on`,
+          coming.length ? `${startingNames} starting` : null,
           going.length ? `${someOf(going.map((h) => h.hostname))} being powered off` : null,
           off.length ? `${someOf(off.map((h) => h.hostname))} switched off, costing nothing` : null,
           silent.length ? `${someOf(silent.map((h) => h.hostname))} not answering` : null,
@@ -1067,11 +1086,13 @@ export async function healthComponents(
   const tunnelless = running.filter((h) => !h.tunnelConnected);
   out.push({
     id: 'agents', label: 'Worker agents',
-    status: allOff ? 'off' : running.length === 0 ? 'unknown'
+    status: allOff ? 'off' : running.length === 0 ? (allComing ? 'starting' : 'unknown')
       : beating.length === 0 ? 'down'
         : tunnelless.length > 0 || beating.length < running.length ? 'degraded' : 'healthy',
     detail: running.length === 0
-      ? 'Nothing is powered on, so no agent is expected to be reporting.'
+      ? (allComing
+        ? `${startingNames} ${coming.length === 1 ? 'is' : 'are'} starting. An agent reports in a few minutes after its machine boots.`
+        : 'Nothing is powered on, so no agent is expected to be reporting.')
       : tunnelless.length
         // Named separately from the beat because they fail independently, and this combination is
         // the one that reads healthiest while being broken — see `mfarm_tunnel_hosts_connected`.
@@ -1099,6 +1120,8 @@ export async function healthComponents(
       // Every device is out because every host is off: that is the farm put away, not broken.
       : usable === 0 && allOff ? 'off'
         : usable === 0 && allDrained ? 'maintenance'
+        // Every device is out because the only hosts with any are still booting (#345).
+        : usable === 0 && allComing ? 'starting'
         : usable === 0 ? 'down'
         : fleet.devices.quarantined > 0 || fleet.sessions.queued > 0 ? 'degraded' : 'healthy',
     detail: fleet.devices.total === 0
@@ -1108,6 +1131,9 @@ export async function healthComponents(
       : usable === 0 && allDrained
         ? `${fleet.devices.total} devices, all on ${serving.length === 1 ? 'a host' : 'hosts'} drained for `
           + `maintenance (${someOf(serving.map((h) => h.hostname))}). They return when ${serving.length === 1 ? 'it is' : 'they are'} resumed.`
+      : usable === 0 && allComing
+        ? `${fleet.devices.total} devices, waiting for ${startingNames} to finish starting. They return `
+          + `when ${coming.length === 1 ? 'its agent reports' : 'their agents report'} in, a few minutes after boot.`
       : [
           `${fleet.devices.ready} ready, ${fleet.devices.allocated} in use of ${fleet.devices.total}`,
           fleet.devices.quarantined ? `${fleet.devices.quarantined} quarantined` : null,
@@ -1121,11 +1147,13 @@ export async function healthComponents(
   /* -------- the network between here and the hosts */
   out.push({
     id: 'network', label: 'Network',
-    status: allOff ? 'off' : running.length === 0 ? 'unknown'
+    status: allOff ? 'off' : running.length === 0 ? (allComing ? 'starting' : 'unknown')
       : tunnelless.length === running.length ? 'down'
         : tunnelless.length > 0 ? 'degraded' : 'healthy',
     detail: running.length === 0
-      ? 'No host is powered on, so there is nothing to be connected to.'
+      ? (allComing
+        ? `${startingNames} ${coming.length === 1 ? 'is' : 'are'} starting. A tunnel connects when its agent does.`
+        : 'No host is powered on, so there is nothing to be connected to.')
       : `${running.length - tunnelless.length} of ${running.length} agent tunnels connected.`,
   });
 
@@ -1173,6 +1201,9 @@ export function overallHealth(components: HealthComponent[]): ComponentStatus {
   if (components.some((c) => c.status === 'degraded')) return 'degraded';
   // Drained on purpose, and nothing actually wrong (#345).
   if (components.some((c) => c.status === 'maintenance')) return 'maintenance';
+  // On its way up, and nothing actually wrong (#345). A component says `starting` only while no host
+  // is serving yet, so this cannot paint a working farm as booting; down and degraded still outrank it.
+  if (components.some((c) => c.status === 'starting')) return 'starting';
   // Put away: the hosts are off on purpose and everything that IS on is fine.
   if (components.some((c) => c.status === 'off')
     && components.every((c) => c.status === 'off' || c.status === 'healthy')) return 'off';

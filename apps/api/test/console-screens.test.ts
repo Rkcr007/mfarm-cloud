@@ -8754,11 +8754,15 @@ describe('#345: Infrastructure says what the machines are doing', () => {
     const tree = page('overview', {
       hosts: [{ ...base(), state: 'QUARANTINED', maintenance: { drained: true, since: null, reason: 'kernel update', source: 'operator' } }],
       health: { overall: 'maintenance', components: [comp('hosts', 'maintenance'), comp('devices', 'maintenance'), comp('database', 'healthy')] },
+      // Nothing ready, as on the farm: a drain withdraws every device on the host.
+      fleet: { ...infraPayload().fleet, devices: { ...infraPayload().fleet.devices, ready: 0, allocated: 0, quarantined: 4 } },
     });
     const text = textOf(tree);
     assert.match(text, /Infrastructure under maintenance/);
     assert.match(text, /mfarm-lab is drained for maintenance, so nothing new is allocated there/);
     assert.doesNotMatch(text, /Infrastructure down|Everything reporting/);
+    // The Devices available tile, which sat red beside all of that on the farm.
+    assert.match(text, /Their host is drained/);
   });
 
   test('a drained host’s badge says drained, the word on its button', () => {
@@ -8775,6 +8779,55 @@ describe('#345: Infrastructure says what the machines are doing', () => {
     });
     assert.match(textOf(tree), /The host is not powered on, so no heartbeat is expected · last one 10m ago/);
     assert.equal(findAllByText(tree, 'down', 'span').length, 0, 'a switched-off machine drew a red row');
+  });
+
+  /** #345, found by pressing Start on the real farm. The mirror of the stopped row above. */
+  test('a starting host’s worker agent and tunnel say it is starting, not DOWN or "not powered on"', () => {
+    const tree = page('services', {
+      hosts: [{ ...base(), power: 'starting', reachability: 'unavailable', tunnelConnected: false, heartbeatAgeSeconds: 2_580 }],
+    });
+    const text = textOf(tree);
+    assert.match(text, /The host is starting\. Its agent reports in a few minutes after boot · last one 43m ago/);
+    assert.match(text, /The host is starting\. The tunnel connects when its agent does/);
+    assert.doesNotMatch(text, /not powered on|expected every 10s/);
+    assert.equal(findAllByText(tree, 'down', 'span').length, 0, 'a machine somebody just started drew a red row');
+    assert.equal(findAllByText(tree, 'starting', 'span').length, 2);
+  });
+
+  test('a stopping host’s tunnel says it is being powered off, as its agent row does', () => {
+    const text = textOf(page('services', {
+      hosts: [{ ...base(), power: 'stopping', reachability: 'unavailable', tunnelConnected: false, heartbeatAgeSeconds: 30 }],
+    }));
+    assert.match(text, /The host is being powered off, so no tunnel is expected/);
+    assert.doesNotMatch(text, /not powered on/);
+  });
+
+  test('a starting farm says so, in the accent tone, and the headline names the host', () => {
+    const tree = page('overview', {
+      hosts: [{ ...base(), power: 'starting', reachability: 'unavailable', tunnelConnected: false, uptimeSeconds: null }],
+      health: { overall: 'starting', components: [comp('hosts', 'starting'), comp('devices', 'starting'), comp('database', 'healthy')] },
+    });
+    const text = textOf(tree);
+    assert.match(text, /Infrastructure starting/);
+    assert.match(text, /mfarm-lab is starting\./);
+    assert.doesNotMatch(text, /are down|Infrastructure down/);
+  });
+
+  /**
+   * #345: the tile was red whenever nothing was ready, beside "switched off", "under maintenance" and
+   * a host that was starting. Seen on the farm with the lab drained.
+   */
+  test('Devices available is red only when nothing is free and nobody chose that', () => {
+    const health = (status: string) => ({ overall: status, components: [comp('devices', status)] });
+    const none = { ready: 0, allocated: 0, total: 2 };
+    assert.deepEqual(mod.devicesAvailableTone({ ready: 1, allocated: 1, total: 2 }, health('healthy')), ['ok', '1 in use']);
+    assert.deepEqual(mod.devicesAvailableTone(none, health('off')), ['', 'Their hosts are switched off']);
+    assert.deepEqual(mod.devicesAvailableTone(none, health('maintenance')), ['accent', 'Their host is drained']);
+    assert.deepEqual(mod.devicesAvailableTone(none, health('starting')), ['accent', 'Their host is starting']);
+    assert.deepEqual(mod.devicesAvailableTone({ ready: 0, allocated: 2, total: 2 }, health('healthy')), ['warn', 'All 2 in use'],
+      'a full farm makes the next caller wait, not fail');
+    assert.deepEqual(mod.devicesAvailableTone(none, health('down')), ['bad', '0 in use']);
+    assert.deepEqual(mod.devicesAvailableTone(none, undefined), ['bad', '0 in use'], 'no health answer is still bad news');
   });
 
   test('events name a device the way the Fleet does', () => {

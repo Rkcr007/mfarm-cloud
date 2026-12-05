@@ -442,7 +442,10 @@ describe('the happy paths', () => {
     ['provider already says running', 'RUNNING', 'succeeded'],
   ] as const) {
     test(`A STARTED HOST READS \`starting\` UNTIL ITS FIRST BEAT — ${label}`, async () => {
-      await q(`UPDATE hosts SET state = 'DOWN', last_heartbeat_at = now() - interval '9 hours' WHERE id = $1`, [labA]);
+      // Figures from before it was switched off, as a real stopped host has (#345).
+      await q(`UPDATE hosts SET state = 'DOWN', last_heartbeat_at = now() - interval '9 hours',
+                 stats_at = now() - interval '9 hours', disk_free_bytes = 50e9, disk_total_bytes = 100e9
+               WHERE id = $1`, [labA]);
       fakeCloud({ status: 'TERMINATED', statusAfter });
       const res = await post(`/v1/infra/hosts/${labA}/start`);
       assert.equal(res.json().result, result);
@@ -453,11 +456,15 @@ describe('the happy paths', () => {
       assert.equal(h.power, 'starting', 'the card would offer Start again while the machine boots');
       assert.deepEqual(h.alerts.map((a: { code: string }) => a.code).filter((c: string) => c.startsWith('host-')),
         ['host-starting'], 'a CRITICAL silence alert beside a spinner reads as a failed start');
+      // #345: its figures are old because it was off, the same as a stopped host's.
+      assert.ok(!h.alerts.some((a: { code: string }) => a.code === 'machine-stats-stale'),
+        'a stale-figures warning beside "Starting" reads as a second fault');
 
       // The beat is what ends it.
       await q(`UPDATE hosts SET last_heartbeat_at = now() WHERE id = $1`, [labA]);
       assert.notEqual((await read()).power, 'starting');
-      await q(`UPDATE hosts SET state = 'UP' WHERE id = $1`, [labA]);
+      await q(`UPDATE hosts SET state = 'UP', stats_at = NULL, disk_free_bytes = NULL, disk_total_bytes = NULL
+               WHERE id = $1`, [labA]);
     });
   }
 

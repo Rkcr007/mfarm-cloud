@@ -10583,7 +10583,7 @@ const FRESHNESS = {
   unknown:     { tone: '',     label: 'unknown',     note: 'it has never reported this' },
 };
 
-const HEALTH_TONE = { healthy: 'ok', degraded: 'warn', down: 'bad', unknown: '', off: '', maintenance: 'accent' };
+const HEALTH_TONE = { healthy: 'ok', degraded: 'warn', down: 'bad', unknown: '', off: '', maintenance: 'accent', starting: 'accent' };
 /**
  * `off` in words. A farm put away between sessions is the normal state — it used to read "Infrastructure
  * down" in red (2026-09-26). Neutral, not green: nothing is serving, and nothing is wrong either.
@@ -10777,6 +10777,25 @@ function infraAlerts(data) {
       ))));
 }
 
+/**
+ * The Devices available tile's tone and caption, as `[tone, note]`.
+ *
+ * RED ONLY WHEN NOTHING IS FREE AND NOBODY CHOSE THAT (#345). The tile was red whenever no device was
+ * ready, so it sat red beside "Infrastructure switched off", "under maintenance" and a host that was
+ * starting: a choice reported as a fault, the same complaint the page's headline had. Those three
+ * borrow the Device farm light's tone and say why; a farm that is merely full is amber, because the
+ * next caller waits rather than fails.
+ */
+export function devicesAvailableTone(devices, health) {
+  const ready = devices?.ready ?? 0;
+  const inUse = devices?.allocated ?? 0;
+  if (ready) return ['ok', `${inUse} in use`];
+  const status = (health?.components || []).find((c) => c.id === 'devices')?.status;
+  const why = { off: 'Their hosts are switched off', maintenance: 'Their host is drained', starting: 'Their host is starting' };
+  if (why[status]) return [HEALTH_TONE[status], why[status]];
+  return inUse ? ['warn', `All ${inUse} in use`] : ['bad', '0 in use'];
+}
+
 function infraOverview(data) {
   const running = (data.hosts || []).filter((h) => h.power === 'running');
   const f = data.fleet || {};
@@ -10798,7 +10817,7 @@ function infraOverview(data) {
         running.length ? 'warn' : 'ok',
         running.length ? 'Billed while on, allocated or not' : 'Nothing is costing money'),
       stat('Devices available', `${f.devices?.ready ?? 0}/${f.devices?.total ?? 0}`,
-        f.devices?.ready ? 'ok' : 'bad', `${f.devices?.allocated ?? 0} in use`),
+        ...devicesAvailableTone(f.devices, data.health)),
       stat('Sessions active', String(f.sessions?.active ?? 0), f.sessions?.active ? 'accent' : '',
         f.sessions?.queued ? `${f.sessions.queued} waiting` : 'Nobody waiting'),
       stat('Infrastructure load', f.loadPct === null || f.loadPct === undefined ? '—' : `${f.loadPct}%`,
@@ -11392,21 +11411,29 @@ function infraServices(data) {
     // A host that is off, or on its way off, has no agent to hear from: not DOWN, the same as its
     // tunnel row below says (#345). Red here sat beside "no tunnel is expected" for one machine.
     const asleep = !beating && (host.power === 'stopped' || host.power === 'stopping');
+    // Booting after a Start: its agent has not started yet, which is expected, not DOWN (#345).
+    const waking = !beating && host.power === 'starting';
+    const since = host.heartbeatAgeSeconds === null ? '' : ` · last one ${compactDuration(host.heartbeatAgeSeconds)} ago`;
     rows.push(row('Worker agent', host.hostname,
-      asleep ? 'unknown'
+      waking ? 'starting' : asleep ? 'unknown'
         : beating ? 'healthy' : host.reachability === 'stale' ? 'degraded' : host.reachability === 'unknown' ? 'unknown' : 'down',
-      asleep
-        ? `The host is ${host.power === 'stopping' ? 'being powered off' : 'not powered on'}, so no heartbeat is expected`
-          + (host.heartbeatAgeSeconds === null ? '' : ` · last one ${compactDuration(host.heartbeatAgeSeconds)} ago`)
+      waking
+        ? `The host is starting. Its agent reports in a few minutes after boot${since}`
+        : asleep
+        ? `The host is ${host.power === 'stopping' ? 'being powered off' : 'not powered on'}, so no heartbeat is expected${since}`
         : host.heartbeatAgeSeconds === null ? 'Has never sent a heartbeat'
           : `Last heartbeat ${compactDuration(host.heartbeatAgeSeconds)} ago · expected every 10s`));
     rows.push(row('Agent tunnel', host.hostname,
-      host.tunnelConnected ? 'healthy' : host.power === 'running' ? 'down' : 'unknown',
+      host.tunnelConnected ? 'healthy' : host.power === 'running' ? 'down' : host.power === 'starting' ? 'starting' : 'unknown',
       host.tunnelConnected
         ? 'Connected — live view and automation can reach this host'
         : host.power === 'running'
           ? 'Not connected — live view and automation cannot reach this host, even though it is beating'
-          : 'The host is not powered on, so no tunnel is expected'));
+          : host.power === 'starting'
+            ? 'The host is starting. The tunnel connects when its agent does'
+            : host.power === 'stopping'
+              ? 'The host is being powered off, so no tunnel is expected'
+              : 'The host is not powered on, so no tunnel is expected'));
   }
 
   return [

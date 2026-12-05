@@ -499,4 +499,42 @@ describe('switched off is not down (2026-09-26)', () => {
     assert.equal(by.devices!.status, 'down');
     assert.equal(by.hosts!.status, 'degraded');
   });
+
+  /**
+   * #345, found by pressing Start on the real farm: for the few minutes the only host booted, the page
+   * said "Hosts and Device farm are down", in red, over a start somebody had just asked for.
+   */
+  test('starting the only host is starting, not down, on every light it touches', async () => {
+    const lab = host({ hostname: 'mfarm-lab', power: 'starting', reachability: 'unavailable', tunnelConnected: false });
+    const by = Object.fromEntries((await healthComponents([lab], fleet(0, 2), 3)).map((c) => [c.id, c]));
+    for (const id of ['hosts', 'agents', 'network', 'devices']) assert.equal(by[id]!.status, 'starting', `${id}: ${by[id]!.detail}`);
+    assert.match(by.hosts!.detail, /mfarm-lab starting/);
+    assert.doesNotMatch(by.hosts!.detail, /not answering/);
+    assert.match(by.agents!.detail, /mfarm-lab is starting\. An agent reports in a few minutes/);
+    assert.doesNotMatch(by.network!.detail, /No host is powered on/);
+    assert.match(by.devices!.detail, /2 devices, waiting for mfarm-lab to finish starting\. They return when its agent reports in/);
+    const c = (status: string) => ({ id: status, label: status, status, detail: '' }) as never;
+    assert.equal(overallHealth([c('starting'), c('healthy')]), 'starting');
+    assert.equal(overallHealth([c('starting'), c('off')]), 'starting', 'one host booting and one off is a farm on its way up');
+    assert.equal(overallHealth([c('starting'), c('degraded')]), 'degraded', 'starting never hides a fault');
+    assert.equal(overallHealth([c('starting'), c('down')]), 'down');
+  });
+
+  test('a host starting beside a running one leaves the farm healthy, and names it', async () => {
+    const booting = host({ hostname: 'lab-a', power: 'starting', reachability: 'unavailable', tunnelConnected: false });
+    const up = host({ hostname: 'lab-b' });
+    const by = Object.fromEntries((await healthComponents([booting, up], fleet(2, 4), 3)).map((c) => [c.id, c]));
+    assert.equal(by.hosts!.status, 'healthy', `hosts: ${by.hosts!.detail}`);
+    assert.match(by.hosts!.detail, /lab-a starting/);
+    assert.doesNotMatch(by.hosts!.detail, /not answering/);
+  });
+
+  test('a host starting beside one that crashed is still down: nothing is serving', async () => {
+    const booting = host({ hostname: 'lab-a', power: 'starting', reachability: 'unavailable', tunnelConnected: false });
+    const crashed = host({ hostname: 'lab-b', power: 'unknown', reachability: 'unavailable', tunnelConnected: false });
+    const by = Object.fromEntries((await healthComponents([booting, crashed], fleet(0, 4), 3)).map((c) => [c.id, c]));
+    assert.equal(by.hosts!.status, 'down', `hosts: ${by.hosts!.detail}`);
+    assert.match(by.hosts!.detail, /lab-b not answering/);
+    assert.equal(by.devices!.status, 'down');
+  });
 });

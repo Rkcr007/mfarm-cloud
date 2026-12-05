@@ -5689,3 +5689,27 @@ when the feature is broken. See issues 37 and 38.
       fresh data that matches the old still repaints it away.
     - Sidebar: `labelNavItems` gives every nav button an `aria-label`, and a tooltip only while
       collapsed. The toggle's label says Expand or Collapse to match.
+144. **A HOST BEING STARTED IS STARTING, NOT DOWN (#345).** 2026-12-05.
+    Found while verifying #361 on the farm. Pressing Start on the only host turned the page red,
+    "Hosts and Device farm are down", for the few minutes the machine took to boot. It is the mirror
+    of the STOPPING item: the per-host alert already said the silence was expected, and the
+    components did not.
+    - **A new component status, `starting`,** ranked with `maintenance`: below `down` and
+      `degraded`. A starting host is neither silent nor serving. Hosts, Worker agents, Network and
+      Device farm say `starting` only while **no host is serving yet**, so a working farm with a
+      second host booting stays healthy, and a booting host beside a crashed one is still `down`.
+      `startPending`'s give-up horizon still ends it: a start that never lands becomes an ordinary
+      silence.
+    - The `machine-stats-stale` warning no longer fires on a starting host. Its figures date from
+      before it was switched off, as a stopped host's do. The power test that should have caught
+      this filtered alert codes to `host-*`.
+    - Services: a starting host's Worker agent and Agent tunnel rows say it is starting, not red
+      DOWN and "not powered on". A stopping host's tunnel row now says "being powered off".
+    - Overview: the Devices available tile was red whenever nothing was ready. It now takes the
+      Device farm light's tone when that is `off`, `maintenance` or `starting` and says why, and is
+      amber when the farm is merely full (`devicesAvailableTone`).
+    - **Verified on the farm, the #361 half:** drained → "Infrastructure under maintenance", the
+      badge DRAINED, events "MFARM X1 quarantined (host)"; Stop → "mfarm-lab is being powered off"
+      from 07:47:48 to 07:49:38. GCE finished the stop at 07:48:35, so the page says "being powered
+      off" for up to a minute after the VM is off, until the last beat ages out. It errs towards
+      "still costing", so it was left. The lab was stopped afterwards.
