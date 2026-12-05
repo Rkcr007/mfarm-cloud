@@ -10778,6 +10778,21 @@ function infraAlerts(data) {
 }
 
 /**
+ * The Hosts powered on tile's tone and caption, as `[tone, note]`.
+ *
+ * NOT "NOTHING IS COSTING MONEY" OVER A MACHINE STARTING OR STOPPING (#345). The count is of hosts
+ * whose agent answers, and a host booting or powering down has none, so the tile said nothing was
+ * costing money beside a Start dialog that had just said "billing starts again". Seen on the farm.
+ */
+export function poweredOnTone(hosts) {
+  const list = hosts || [];
+  if (list.some((h) => h.power === 'running')) return ['warn', 'Billed while on, allocated or not'];
+  if (list.some((h) => h.power === 'starting')) return ['warn', 'Starting: billed from the moment it boots'];
+  if (list.some((h) => h.power === 'stopping')) return ['warn', 'Being powered off: billed until it is off'];
+  return ['ok', 'Nothing is costing money'];
+}
+
+/**
  * The Devices available tile's tone and caption, as `[tone, note]`.
  *
  * RED ONLY WHEN NOTHING IS FREE AND NOBODY CHOSE THAT (#345). The tile was red whenever no device was
@@ -10814,8 +10829,7 @@ function infraOverview(data) {
     infraHealthBoard(data),
     h('div', { class: 'statgrid mb-gap mt-md' },
       stat('Hosts powered on', `${running.length}/${(data.hosts || []).length}`,
-        running.length ? 'warn' : 'ok',
-        running.length ? 'Billed while on, allocated or not' : 'Nothing is costing money'),
+        ...poweredOnTone(data.hosts)),
       stat('Devices available', `${f.devices?.ready ?? 0}/${f.devices?.total ?? 0}`,
         ...devicesAvailableTone(f.devices, data.health)),
       stat('Sessions active', String(f.sessions?.active ?? 0), f.sessions?.active ? 'accent' : '',

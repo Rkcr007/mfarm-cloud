@@ -5713,3 +5713,14 @@ when the feature is broken. See issues 37 and 38.
       from 07:47:48 to 07:49:38. GCE finished the stop at 07:48:35, so the page says "being powered
       off" for up to a minute after the VM is off, until the last beat ages out. It errs towards
       "still costing", so it was left. The lab was stopped afterwards.
+145. **"NOTHING IS COSTING MONEY" WAS SAID OVER A MACHINE BOOTING (#345).** 2026-12-05.
+    Found while verifying #362 on the farm. The Overview's Hosts powered on tile counts hosts whose
+    agent answers, so a host starting or stopping counted as off and the tile said "Nothing is
+    costing money", beside a Start dialog that had just said billing starts again.
+    `poweredOnTone(hosts)` now says "Starting: billed from the moment it boots" and "Being powered
+    off: billed until it is off".
+    - **#362 verified on the farm:** a real Start of `mfarm-lab` read "Infrastructure starting",
+      with every touched light STARTING, both Services rows STARTING, no stale-figures warning, and
+      the Devices available tile reading "Their host is starting". In ten samples, from the press
+      (08:12:16 UTC) to healthy with 2 devices READY (08:13:53), nothing read down or degraded. The
+      lab was stopped from the console afterwards.
