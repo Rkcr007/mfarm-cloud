@@ -8802,6 +8802,15 @@ describe('#345: Infrastructure says what the machines are doing', () => {
     assert.doesNotMatch(text, /not powered on/);
   });
 
+  test('Hosts powered on never says "nothing is costing money" over a machine starting or stopping', () => {
+    const h = (power: string) => ({ hostname: 'mfarm-lab', power });
+    assert.deepEqual(mod.poweredOnTone([h('running'), h('stopped')]), ['warn', 'Billed while on, allocated or not']);
+    assert.deepEqual(mod.poweredOnTone([h('starting')]), ['warn', 'Starting: billed from the moment it boots']);
+    assert.deepEqual(mod.poweredOnTone([h('stopping')]), ['warn', 'Being powered off: billed until it is off']);
+    assert.deepEqual(mod.poweredOnTone([h('stopped')]), ['ok', 'Nothing is costing money']);
+    assert.deepEqual(mod.poweredOnTone(undefined), ['ok', 'Nothing is costing money']);
+  });
+
   test('a starting farm says so, in the accent tone, and the headline names the host', () => {
     const tree = page('overview', {
       hosts: [{ ...base(), power: 'starting', reachability: 'unavailable', tunnelConnected: false, uptimeSeconds: null }],
@@ -8811,6 +8820,9 @@ describe('#345: Infrastructure says what the machines are doing', () => {
     assert.match(text, /Infrastructure starting/);
     assert.match(text, /mfarm-lab is starting\./);
     assert.doesNotMatch(text, /are down|Infrastructure down/);
+    // The tile beside it, which said this while the farm's Start dialog said billing had begun.
+    assert.match(text, /Starting: billed from the moment it boots/);
+    assert.doesNotMatch(text, /Nothing is costing money/);
   });
 
   /**
