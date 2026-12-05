@@ -8725,3 +8725,156 @@ describe('#345: no screen describes a release as restoring a snapshot', () => {
     assert.match(textOf(mod.SCREENS.apps()), /Releasing the device resets it to a clean state and removes whatever you installed/);
   });
 });
+
+/**
+ * #345, the Infrastructure batch and the collapsed sidebar. Found on the farm in the exploratory test
+ * (#328): a page that announced "Nothing is powered on" over a VM still stopping, turned red for a
+ * drain somebody chose, called a device by its model string, hid the reason typed into a dialog,
+ * and stayed "stopped refreshing" after the tab came back.
+ */
+describe('#345: Infrastructure says what the machines are doing', () => {
+  const base = () => infraPayload().hosts[0];
+  const comp = (id: string, status: string, detail = '') => ({ id, label: id, status, detail });
+  const page = (lens: string, data: Record<string, unknown>) => {
+    seed({ name: 'infra', lens });
+    mod.state.infra = { ...mod.state.infra, data: { ...infraPayload(), ...data }, error: null, fetchedAt: Date.now() };
+    return mod.SCREENS.infra();
+  };
+
+  test('a host still stopping is not "nothing is powered on"', () => {
+    const text = textOf(page('overview', {
+      hosts: [{ ...base(), power: 'stopping', reachability: 'unavailable', tunnelConnected: false, uptimeSeconds: null }],
+      health: { overall: 'off', components: [comp('hosts', 'off'), comp('devices', 'off')] },
+    }));
+    assert.doesNotMatch(text, /Nothing is powered on/);
+    assert.match(text, /mfarm-lab is being powered off/);
+  });
+
+  test('a drained farm is under maintenance, not down', () => {
+    const tree = page('overview', {
+      hosts: [{ ...base(), state: 'QUARANTINED', maintenance: { drained: true, since: null, reason: 'kernel update', source: 'operator' } }],
+      health: { overall: 'maintenance', components: [comp('hosts', 'maintenance'), comp('devices', 'maintenance'), comp('database', 'healthy')] },
+    });
+    const text = textOf(tree);
+    assert.match(text, /Infrastructure under maintenance/);
+    assert.match(text, /mfarm-lab is drained for maintenance, so nothing new is allocated there/);
+    assert.doesNotMatch(text, /Infrastructure down|Everything reporting/);
+  });
+
+  test('a drained host’s badge says drained, the word on its button', () => {
+    const tree = page('hosts', {
+      hosts: [{ ...base(), state: 'QUARANTINED', maintenance: { drained: true, since: null, reason: null, source: 'operator' } }],
+    });
+    assert.equal(findAllByText(tree, 'drained', 'span').length, 1);
+    assert.equal(findAllByText(tree, 'quarantined', 'span').length, 0);
+  });
+
+  test('a stopped host’s worker agent is not DOWN beside a tunnel that "is not expected"', () => {
+    const tree = page('services', {
+      hosts: [{ ...base(), power: 'stopped', reachability: 'unavailable', tunnelConnected: false, heartbeatAgeSeconds: 600 }],
+    });
+    assert.match(textOf(tree), /The host is not powered on, so no heartbeat is expected · last one 10m ago/);
+    assert.equal(findAllByText(tree, 'down', 'span').length, 0, 'a switched-off machine drew a red row');
+  });
+
+  test('events name a device the way the Fleet does', () => {
+    const at = new Date().toISOString();
+    const ev = (device: Record<string, unknown>) => ({
+      at, source: 'device', severity: 'warning', title: 'cuttlefish quarantined (host)', detail: null, actor: null,
+      target: { kind: 'host', id: 'host-1', label: 'mfarm-lab' }, device: { what: 'quarantined (host)', ...device },
+    });
+    assert.equal(mod.eventTitle(ev({ tier: 'cuttlefish', profile: null, model: 'cuttlefish' })), 'Unprofiled device quarantined (host)');
+    assert.equal(mod.eventTitle(ev({ tier: 'cuttlefish', profile: 'mfarm-x1', model: 'cuttlefish' })), 'MFARM X1 quarantined (host)');
+    assert.equal(mod.eventTitle({ title: 'mfarm-lab powered on' }), 'mfarm-lab powered on', 'other events keep their title');
+    const text = textOf(page('events', { events: [ev({ tier: 'cuttlefish', profile: null, model: 'cuttlefish' })] }));
+    assert.match(text, /Unprofiled device quarantined \(host\)/);
+    assert.doesNotMatch(text, /cuttlefish quarantined/);
+  });
+
+  test('the operations table shows the reason typed into the dialog', () => {
+    seed({ name: 'infra', lens: 'events' });
+    mod.state.infraOps = {
+      loaded: true, loading: false,
+      filter: { actor: '', action: '', target: '', outcome: '', from: '' },
+      facets: { actors: [], actions: [], targets: [] },
+      rows: [{ id: 'o1', requestedAt: new Date().toISOString(), finishedAt: null,
+               actor: { userId: null, email: 'someone@mfarm.local', orgId: null },
+               action: 'drain-host', target: { kind: 'host', id: 'h', label: 'mfarm-lab' },
+               params: { reason: 'kernel update tonight' }, result: 'succeeded', detail: null, requestId: null }],
+    };
+    const text = textOf(mod.SCREENS.infra());
+    assert.match(text, /Reason/);
+    assert.match(text, /kernel update tonight/);
+  });
+
+  test('the poll repaints when the "stopped refreshing" banner should go', () => {
+    seed({ name: 'infra', lens: 'overview' });
+    const data = infraPayload();
+    mod.state.infra = { ...mod.state.infra, data: { ...data, generatedAt: new Date(Date.now() - 120_000).toISOString() } };
+    assert.match(textOf(mod.SCREENS.infra()), /This page has stopped refreshing/);
+    const stale = mod.pollSignature();
+    mod.state.infra = { ...mod.state.infra, data: { ...data, generatedAt: new Date().toISOString() } };
+    assert.notEqual(mod.pollSignature(), stale, 'fresh data equal to the old drew no repaint, so the banner stayed');
+    assert.doesNotMatch(textOf(mod.SCREENS.infra()), /stopped refreshing/);
+  });
+
+  describe('a tab brought back catches up the page it is on', () => {
+    const asked: string[] = [];
+    const visible = async (route: { name: string; id?: string; lens?: string }) => {
+      const real = (globalThis as any).fetch;
+      asked.length = 0;
+      (globalThis as any).fetch = async (url: string) => {
+        asked.push(String(url));
+        const body = /\/v1\/infra\/overview/.test(url) ? { ...infraPayload(), generatedAt: new Date().toISOString() }
+          : { devices: [], available: 0, sessions: [], apps: [], actions: [], runs: [], hosts: [], events: [], device: mod.state.devices[0] };
+        return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+      };
+      try {
+        seed(route as never);
+        mod.state.hosts = { list: [], rate: null, loaded: true, failed: false };
+        await mod.onVisible();
+      } finally {
+        (globalThis as any).fetch = real;
+      }
+    };
+
+    test('Infrastructure re-reads its own payload', async () => {
+      await visible({ name: 'infra', lens: 'overview' });
+      assert.ok(asked.some((u) => u.includes('/v1/infra/overview')), `asked only for ${asked.join(', ')}`);
+    });
+
+    test('a device page re-reads its device', async () => {
+      await visible({ name: 'device', id: 'dev-1' });
+      assert.ok(asked.some((u) => u.includes('/v1/devices/dev-1')), `asked only for ${asked.join(', ')}`);
+    });
+  });
+});
+
+describe('#345: the collapsed sidebar still names every button', () => {
+  const item = () => {
+    const doc = (globalThis as any).document;
+    const b = doc.createElement('button');
+    b.className = 'navitem';
+    b.dataset.route = 'fleet';
+    const txt = doc.createElement('span'); txt.className = 'txt'; txt.textContent = 'Fleet';
+    const sc = doc.createElement('span'); sc.className = 'sc'; sc.textContent = 'G F';
+    b.append(txt, sc);
+    return b;
+  };
+
+  test('collapsed: a name for a screen reader and a tooltip for a mouse', () => {
+    const b = item();
+    mod.labelNavItems(true, [b]);
+    assert.equal(b.getAttribute('aria-label'), 'Fleet');
+    assert.equal(b.title, 'Fleet (G F)');
+    assert.equal((globalThis as any).document.getElementById('navtoggle').getAttribute('aria-label'), 'Expand the sidebar');
+  });
+
+  test('expanded: the name stays, the tooltip goes', () => {
+    const b = item();
+    mod.labelNavItems(false, [b]);
+    assert.equal(b.getAttribute('aria-label'), 'Fleet');
+    assert.equal(b.title, '');
+    assert.equal((globalThis as any).document.getElementById('navtoggle').getAttribute('aria-label'), 'Collapse the sidebar');
+  });
+});

@@ -321,6 +321,21 @@ describe('the feed is not a record of somebody\'s laptop sleeping', () => {
     assert.ok(seen.includes(`asleep-${REGION}: screen cracked`), 'a person\'s action on an enrolled device was dropped');
     assert.ok(seen.includes(`lab-${REGION}: its host was stopped from the console`), 'the farm\'s own device event was dropped');
   });
+
+  /**
+   * #345: the feed called the plain Cuttlefish "cuttlefish", its model string, where every other
+   * screen says "Unprofiled device". The class names live in the console, so the event carries the
+   * device and the console names it.
+   */
+  test('a device event carries what the console needs to name the device', async () => {
+    await q(`INSERT INTO device_quarantine_log (device_id, event, source, reason)
+             VALUES ($1,'quarantined','operator','named by #345')`, [labDevice]);
+    const events = await recentEvents({ limit: 200, sinceHours: 1 });
+    const e = events.find((x) => x.source === 'device' && x.detail === 'named by #345')!;
+    assert.deepEqual(e.device, { tier: 'physical', profile: null, model: 'Phone Test', what: 'quarantined (operator)' });
+    assert.equal(e.title, 'Phone Test quarantined (operator)', 'the server title is unchanged for any other reader');
+    assert.ok(events.filter((x) => x.source !== 'device').every((x) => !('device' in x)), 'only device events carry one');
+  });
 });
 
 describe('what the org that enrolled it is shown', () => {

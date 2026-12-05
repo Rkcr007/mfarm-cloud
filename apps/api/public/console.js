@@ -2528,7 +2528,28 @@ window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change'
  * the span while the click path wrote `«`, so a console restored into the collapsed state showed
  * the toggle for expanding it drawn as the toggle for collapsing it.
  */
+/**
+ * THE COLLAPSED SIDEBAR STILL NAMES EVERY BUTTON (#345). Collapsing hides each `.txt` with
+ * `display: none`, which takes it out of the accessibility tree too, so every nav button became an
+ * unnamed icon to a screen reader and a mystery to a mouse. Each gets its label as `aria-label`
+ * always, and as a tooltip only while collapsed, where it is the only way to read it.
+ */
+export function labelNavItems(collapsed, items = document.querySelectorAll('.navitem')) {
+  // The item's own children, by class: the label and shortcut are direct children in index.html.
+  const part = (item, cls) => Array.from(item.children).find((c) => c.classList?.contains(cls))?.textContent?.trim();
+  for (const item of items) {
+    const label = part(item, 'txt') || item.dataset.route || '';
+    const keys = part(item, 'sc');
+    item.setAttribute('aria-label', label);
+    item.title = collapsed ? (keys ? `${label} (${keys})` : label) : '';
+  }
+  const toggle = $('navtoggle');
+  toggle.setAttribute('aria-label', collapsed ? 'Expand the sidebar' : 'Collapse the sidebar');
+  if (collapsed) toggle.title = 'Expand the sidebar'; else toggle.title = '';
+}
+
 function setNavToggleIcon(collapsed) {
+  labelNavItems(collapsed);
   const slot = $('navtoggle').querySelector('[data-icon]');
   if (!slot) return;
   slot.dataset.icon = collapsed ? 'expand' : 'collapse';
@@ -10562,12 +10583,12 @@ const FRESHNESS = {
   unknown:     { tone: '',     label: 'unknown',     note: 'it has never reported this' },
 };
 
-const HEALTH_TONE = { healthy: 'ok', degraded: 'warn', down: 'bad', unknown: '', off: '' };
+const HEALTH_TONE = { healthy: 'ok', degraded: 'warn', down: 'bad', unknown: '', off: '', maintenance: 'accent' };
 /**
  * `off` in words. A farm put away between sessions is the normal state — it used to read "Infrastructure
  * down" in red (2026-09-26). Neutral, not green: nothing is serving, and nothing is wrong either.
  */
-const HEALTH_WORD = { off: 'switched off' };
+const HEALTH_WORD = { off: 'switched off', maintenance: 'under maintenance' };
 
 /** Money, with the farm's own currency and no decimals. Null renders as a dash, never as zero. */
 function cost(value, rate) {
@@ -10625,8 +10646,27 @@ function infraHeadline(data) {
     return `${list} ${bad.length === 1 ? 'is' : 'are'} ${data.health.overall}. `
       + `${running.length} of ${data.hosts.length} hosts powered on${spend}.`;
   }
+  /**
+   * DRAINED IS SAID AS DRAINED (#345), not as "Everything reporting" over a farm that will allocate
+   * nothing. Names the hosts, because the fix is a Resume on one of them.
+   */
+  if ((data.health?.components || []).some((c) => c.status === 'maintenance')) {
+    const drained = (data.hosts || []).filter((h) => h.maintenance?.drained).map((h) => h.hostname);
+    const names = drained.length > 1 ? `${drained.slice(0, -1).join(', ')} and ${drained.at(-1)}` : drained[0] || 'A host';
+    return `${names} ${drained.length > 1 ? 'are' : 'is'} drained for maintenance, so nothing new is allocated there. `
+      + `${running.length} of ${data.hosts.length} hosts powered on${spend}.`;
+  }
   if (!running.length) {
     const n = data.hosts.length;
+    /**
+     * NOT WHILE ONE IS STILL ON ITS WAY (#345). A host stopping or starting is not off, and "nothing
+     * is costing compute" over a machine the provider is still powering down was untrue.
+     */
+    const moving = (data.hosts || []).filter((h) => TRANSITION[h.power]);
+    if (moving.length) {
+      const says = moving.map((h) => `${h.hostname} is ${h.power === 'starting' ? 'starting' : 'being powered off'}`);
+      return `${says.join('; ')}. ${moving.length < n ? 'Nothing else is powered on.' : ''}`.trim();
+    }
     return `Nothing is powered on, so nothing is costing compute. ${n} host${n === 1 ? '' : 's'} known to the farm.`;
   }
   return `${running.length} of ${data.hosts.length} hosts powered on${spend}. Everything reporting.`;
@@ -10639,6 +10679,11 @@ function infraHeadline(data) {
  * we had; a payload that is simply old means the poll is behind. Collapsing them would leave an
  * operator unable to tell "the control plane is not answering" from "my tab was asleep".
  */
+/** The test `infraStaleness` draws its banner on, shared with `pollSignature` so they cannot disagree. */
+function infraIsStale(data) {
+  return Boolean(data) && (Date.now() - new Date(data.generatedAt).getTime()) / 1000 >= 30;
+}
+
 function infraStaleness() {
   const { error, fetchedAt, data } = state.infra;
   if (error) {
@@ -10651,7 +10696,7 @@ function infraStaleness() {
   }
   if (!data) return null;
   const age = (Date.now() - new Date(data.generatedAt).getTime()) / 1000;
-  if (age < 30) return null;
+  if (!infraIsStale(data)) return null;
   return card(null, { class: 'gate waiting' },
     h('p', { class: 'card-title', text: 'This page has stopped refreshing' }),
     h('p', { class: 'help', text: `The last answer was ${compactDuration(Math.round(age))} ago. `
@@ -10854,7 +10899,11 @@ function infraHostCard(host, rate) {
       // The control plane's own state machine, beside the derived one. They disagree usefully: a
       // drained host is RUNNING and QUARANTINED at the same time, and hiding either half would hide
       // the expensive one.
-      host.state !== 'UP' ? pill(host.state.toLowerCase(), host.state === 'QUARANTINED' ? 'warn' : '', { dot: false }) : null,
+      // "drained", the word on the button and in the dialog, for a quarantine an operator chose (#345).
+      host.state !== 'UP'
+        ? pill(host.maintenance?.drained ? 'drained' : host.state.toLowerCase(),
+          host.maintenance?.drained ? 'accent' : host.state === 'QUARANTINED' ? 'warn' : '', { dot: false })
+        : null,
       h('span', { class: 'spacer' }),
       h('span', { class: 'caption', text: host.region }),
       infraHostControls(host, state.infra.data?.capabilities),
@@ -11340,10 +11389,17 @@ function infraServices(data) {
 
   for (const host of data.hosts || []) {
     const beating = host.reachability === 'live';
+    // A host that is off, or on its way off, has no agent to hear from: not DOWN, the same as its
+    // tunnel row below says (#345). Red here sat beside "no tunnel is expected" for one machine.
+    const asleep = !beating && (host.power === 'stopped' || host.power === 'stopping');
     rows.push(row('Worker agent', host.hostname,
-      beating ? 'healthy' : host.reachability === 'stale' ? 'degraded' : host.reachability === 'unknown' ? 'unknown' : 'down',
-      host.heartbeatAgeSeconds === null ? 'Has never sent a heartbeat'
-        : `Last heartbeat ${compactDuration(host.heartbeatAgeSeconds)} ago · expected every 10s`));
+      asleep ? 'unknown'
+        : beating ? 'healthy' : host.reachability === 'stale' ? 'degraded' : host.reachability === 'unknown' ? 'unknown' : 'down',
+      asleep
+        ? `The host is ${host.power === 'stopping' ? 'being powered off' : 'not powered on'}, so no heartbeat is expected`
+          + (host.heartbeatAgeSeconds === null ? '' : ` · last one ${compactDuration(host.heartbeatAgeSeconds)} ago`)
+        : host.heartbeatAgeSeconds === null ? 'Has never sent a heartbeat'
+          : `Last heartbeat ${compactDuration(host.heartbeatAgeSeconds)} ago · expected every 10s`));
     rows.push(row('Agent tunnel', host.hostname,
       host.tunnelConnected ? 'healthy' : host.power === 'running' ? 'down' : 'unknown',
       host.tunnelConnected
@@ -11577,6 +11633,15 @@ function infraUsage(data) {
 
 const EVENT_TONE = { info: '', warning: 'warn', critical: 'bad' };
 
+/**
+ * A device event names the device as every other screen does (#345). The server's title uses the
+ * model string, `cuttlefish`, for what the Fleet calls "Unprofiled device"; the class names live
+ * here, so the title is rebuilt from the device the event carries.
+ */
+export function eventTitle(e) {
+  return e.device ? `${deviceName(e.device)} ${e.device.what}`.trim() : e.title;
+}
+
 function infraEventList(events, title) {
   if (!events.length) {
     return card(title, {}, empty('Nothing has happened.', 'No operation, device change or power event in this window.'));
@@ -11585,7 +11650,7 @@ function infraEventList(events, title) {
     h('div', null, events.map((e) => h('div', { class: 'buildrow' },
       h('span', { class: 'row tight idc' },
         h('span', { class: `dot ${EVENT_TONE[e.severity] || ''}`.trim() }),
-        h('span', { class: 'secondary', text: e.title })),
+        h('span', { class: 'secondary', text: eventTitle(e) })),
       h('span', { class: 'caption', text: e.detail || '' }),
       h('span', { class: 'spacer' }),
       e.actor ? h('span', { class: 'caption', text: e.actor }) : null,
@@ -11665,7 +11730,8 @@ function infraOperationsLog(data) {
       ? h('div', { class: 'tablewrap mt-md' }, h('table', { class: 'table' },
           h('thead', null, h('tr', null,
             h('th', { text: 'Time' }), h('th', { text: 'Admin' }), h('th', { text: 'Action' }),
-            h('th', { text: 'Target' }), h('th', { text: 'Result' }), h('th', { text: 'Detail' }))),
+            h('th', { text: 'Target' }), h('th', { text: 'Result' }), h('th', { text: 'Reason' }),
+            h('th', { text: 'Detail' }))),
           h('tbody', null, rows.map((r) => {
             const res = OP_RESULT[r.result] || { label: r.result, tone: '' };
             return h('tr', null,
@@ -11674,6 +11740,9 @@ function infraOperationsLog(data) {
               h('td', { class: 'mono', text: r.action }),
               h('td', { text: r.target.label }),
               h('td', null, pill(res.label, res.tone, { dot: false })),
+              // What the operator typed into the dialog (#345). Stored in `params.reason` since 053
+              // and shown nowhere, so "why is this host drained" had no answer on the page.
+              h('td', { class: 'caption', text: typeof r.params?.reason === 'string' ? r.params.reason : '' }),
               h('td', { class: 'caption', text: r.detail || '' }),
             );
           }))))
@@ -15274,6 +15343,10 @@ export function pollSignature() {
     infra: state.infra.data ? [
       state.infra.data.health?.overall,
       state.infra.error || '',
+      // Whether the "stopped refreshing" banner is up (#345). Fresh data that matches the old put
+      // nothing else in here that changed, so the banner stayed for up to a minute after the poll
+      // had resumed. On or off, never the age: the age moves every poll.
+      infraIsStale(state.infra.data) ? 'stale' : 'fresh',
       ...(state.infra.data.hosts || []).map((h) => `${h.id}:${h.power}:${h.reachability}:`
         + `${h.machine?.status}:${h.uptimeSeconds === null ? '-' : Math.floor(h.uptimeSeconds / 60)}:`
         + `${(h.alerts || []).map((a) => a.code).join('|')}`),
@@ -15389,11 +15462,28 @@ export async function pollOnce() {
  * was hidden, so the first thing a returning person sees is a stale lease and a stale fleet. This
  * catches up immediately instead of showing yesterday's numbers for up to five seconds.
  */
-document.addEventListener('visibilitychange', () => {
+/**
+ * …AND THE PAGE YOU ARE ON CATCHES UP TOO (#345). `refreshAll` reads the shared lists only, so the
+ * Infrastructure page kept "This page has stopped refreshing" up, and a device page kept its "Host
+ * last seen" from when the tab was hidden, until a later poll happened to re-read them. Exported, as
+ * `pollOnce` is, so a test can run it: a listener on `document` is out of a test's reach.
+ */
+export async function onVisible() {
   if (document.hidden || !state.me) return;
   for (const n of document.querySelectorAll('[data-tick]')) paintTicker(n);
-  refreshAll().then(render).catch(() => { /* the poll will try again in five seconds */ });
-});
+  const r = state.route;
+  try {
+    await Promise.all([
+      refreshAll(),
+      r.name === 'infra' ? refreshInfra() : null,
+      r.name === 'device' && r.id ? Promise.all([loadDevice(r.id), loadQuarantineLog(r.id)]) : null,
+      r.name === 'cockpit' && r.id && state.detail?.id === r.id ? loadSessionDetail(r.id) : null,
+    ]);
+    render();
+  } catch { /* the poll will try again in five seconds */ }
+}
+
+document.addEventListener('visibilitychange', () => { void onVisible(); });
 
 /* ---------------------------------------------------------------------------- sign in */
 

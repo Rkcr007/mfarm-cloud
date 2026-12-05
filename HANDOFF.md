@@ -5663,3 +5663,29 @@ when the feature is broken. See issues 37 and 38.
       - With one device held and one resetting, the Fleet said "Nothing is free right now: 1 in use,
         1 resetting".
       - A pasted `#/runs?status=…` link set the filter, both on a cold load and on `hashchange`.
+143. **INFRASTRUCTURE SAYS WHAT THE MACHINES ARE DOING, AND THE SIDEBAR NAMES ITS BUTTONS (#345).**
+    2026-12-05. #328, #345.
+    - **STOPPING at the provider is `stopping`.** `providerPower()` (routes/infra.ts) reads
+      STOPPING and SUSPENDING from the same cached inventory, and `hostSnapshots` takes them as a
+      third set. The agent goes quiet before the VM is off, and `DOWN` then read the host as stopped,
+      so the headline said "Nothing is powered on" over a machine still powering down.
+      - A stopping host is never a silence. It counts with the switched-off ones for "put away", so
+        the Device farm no longer goes red for the ~90 s of every stop.
+      - The headline names it: "mfarm-lab is being powered off".
+    - **A new health status, `maintenance`,** ranked below `degraded`, so it never hides a fault.
+      Hosts uses it when the only issue is a drain. Device farm uses it when every powered host is
+      drained. Draining the only host used to read "Infrastructure down" in red; the page now says
+      "Infrastructure under maintenance", the headline names the drained host, and its badge says
+      `drained` (the word on its button), not `quarantined`.
+    - Services: a stopped or stopping host's Worker agent row says no heartbeat is expected, as its
+      tunnel row does, instead of a red DOWN.
+    - Events: a device event carries `device: { tier, profile, model, what }`, and the console names
+      the device with `deviceName` ("Unprofiled device quarantined (host)", not "cuttlefish
+      quarantined (host)"). `title` is unchanged for any other reader.
+    - Operations: a Reason column shows `params.reason`, what the operator typed into the dialog.
+    - **A tab brought back catches up the page it is on.** `onVisible()` (exported, as `pollOnce`
+      is) re-reads the infra payload, the device page or the cockpit's session alongside
+      `refreshAll`. `pollSignature` now includes whether the "stopped refreshing" banner is up, so
+      fresh data that matches the old still repaints it away.
+    - Sidebar: `labelNavItems` gives every nav button an `aria-label`, and a tooltip only while
+      collapsed. The toggle's label says Expand or Collapse to match.

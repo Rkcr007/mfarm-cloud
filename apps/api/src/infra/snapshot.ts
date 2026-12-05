@@ -179,7 +179,11 @@ export interface Alert {
  * is ~95% of the cost), and it used to be reported as `down`: a red "Infrastructure down" and a
  * CRITICAL "No heartbeat for 75 minutes" for a machine somebody had just switched off to save money.
  */
-export type ComponentStatus = 'healthy' | 'degraded' | 'down' | 'unknown' | 'off';
+/**
+ * `maintenance` (#345): out of service because an operator drained it. Draining the only host used
+ * to read "Infrastructure down", in red, for maintenance somebody chose to do.
+ */
+export type ComponentStatus = 'healthy' | 'degraded' | 'down' | 'unknown' | 'off' | 'maintenance';
 
 export interface HealthComponent {
   id: string;
@@ -251,6 +255,7 @@ const MEM_WARN_PCT = 88;
 export async function hostSnapshots(
   reachable: (hostId: string) => boolean,
   providerStopped: ReadonlySet<string> = new Set(),
+  providerStopping: ReadonlySet<string> = new Set(),
 ): Promise<HostSnapshot[]> {
   const rows = await withSystem(async (c) => {
     const { rows } = await c.query<HostRow>(
@@ -408,6 +413,13 @@ export async function hostSnapshots(
       ? (reach === 'live' || reach === 'stale' ? 'running' : 'away')
       : startPending ? 'starting'
         : stopPending && (reach === 'live' || reach === 'stale') ? 'stopping'
+          /**
+           * THE PROVIDER IS STILL SHUTTING IT DOWN (#345). The agent goes quiet before the machine
+           * is off, and `DOWN` below then read it as stopped while the provider still said
+           * STOPPING, so the page announced "Nothing is powered on" over a machine still powering
+           * off. Read from the same cached inventory as `providerStopped`.
+           */
+          : providerStopping.has(h.id) ? 'stopping'
           : h.state === 'DOWN' ? 'stopped'
         : reach === 'live' || reach === 'stale' ? 'running'
           // Beats win over the provider: a machine that is talking is running, whatever a cached
@@ -532,7 +544,7 @@ export async function hostSnapshots(
       });
     }
     // A stopped machine's figures are old because it is off — expected, not a warning.
-    if (fleet && power !== 'stopped' && (machineStatus === 'unavailable' || machineStatus === 'unknown')) {
+    if (fleet && power !== 'stopped' && power !== 'stopping' && (machineStatus === 'unavailable' || machineStatus === 'unknown')) {
       alerts.push({
         severity: 'warning', code: 'machine-stats-stale',
         message: machineStatus === 'unknown'
@@ -1019,20 +1031,31 @@ export async function healthComponents(
   /* -------- hosts */
   const running = hosts.filter((h) => h.power === 'running');
   const off = hosts.filter((h) => h.power === 'stopped');
+  /**
+   * ON ITS WAY OFF (#345). A host that is stopping has already given its devices up and is about to
+   * stop beating, on purpose. Counted with the switched-off ones for "is the farm put away", and
+   * never as a silence: it went quiet because somebody stopped it.
+   */
+  const going = hosts.filter((h) => h.power === 'stopping');
   // Silent and NOT switched off: the only silence worth a red light.
-  const silent = hosts.filter((h) => h.reachability === 'unavailable' && h.power !== 'stopped');
+  const silent = hosts.filter((h) => h.reachability === 'unavailable' && h.power !== 'stopped' && h.power !== 'stopping');
   const drained = hosts.filter((h) => h.maintenance.drained);
-  const allOff = hosts.length > 0 && off.length === hosts.length;
+  const allOff = hosts.length > 0 && off.length + going.length === hosts.length;
+  // Powered on and not on its way off: the machines whose devices should be serving.
+  const serving = hosts.filter((h) => h.power !== 'stopped' && h.power !== 'stopping');
   out.push({
     id: 'hosts', label: 'Hosts',
     status: hosts.length === 0 ? 'unknown'
       : allOff ? 'off'
-        : silent.length && silent.length === hosts.length - off.length ? 'down'
-          : silent.length > 0 || drained.length > 0 ? 'degraded' : 'healthy',
+        : silent.length && silent.length === serving.length ? 'down'
+          : silent.length > 0 ? 'degraded'
+            // Drained is a choice, not a fault: amber "degraded" said otherwise (#345).
+            : drained.length > 0 ? 'maintenance' : 'healthy',
     detail: hosts.length === 0
       ? 'No host has ever registered with this control plane.'
       : [
           `${running.length} of ${hosts.length} powered on`,
+          going.length ? `${someOf(going.map((h) => h.hostname))} being powered off` : null,
           off.length ? `${someOf(off.map((h) => h.hostname))} switched off, costing nothing` : null,
           silent.length ? `${someOf(silent.map((h) => h.hostname))} not answering` : null,
           drained.length ? `${someOf(drained.map((h) => h.hostname))} drained for maintenance` : null,
@@ -1068,17 +1091,23 @@ export async function healthComponents(
 
   /* -------- the device farm */
   const usable = fleet.devices.ready + fleet.devices.allocated;
+  // Every host that is on has been drained by an operator: nothing to allocate, on purpose (#345).
+  const allDrained = serving.length > 0 && serving.every((h) => h.maintenance.drained);
   out.push({
     id: 'devices', label: 'Device farm',
     status: fleet.devices.total === 0 ? 'unknown'
       // Every device is out because every host is off: that is the farm put away, not broken.
       : usable === 0 && allOff ? 'off'
+        : usable === 0 && allDrained ? 'maintenance'
         : usable === 0 ? 'down'
         : fleet.devices.quarantined > 0 || fleet.sessions.queued > 0 ? 'degraded' : 'healthy',
     detail: fleet.devices.total === 0
       ? 'No devices are registered.'
       : usable === 0 && allOff
         ? `${fleet.devices.total} devices, all on switched-off hosts. They return when a host is started.`
+      : usable === 0 && allDrained
+        ? `${fleet.devices.total} devices, all on ${serving.length === 1 ? 'a host' : 'hosts'} drained for `
+          + `maintenance (${someOf(serving.map((h) => h.hostname))}). They return when ${serving.length === 1 ? 'it is' : 'they are'} resumed.`
       : [
           `${fleet.devices.ready} ready, ${fleet.devices.allocated} in use of ${fleet.devices.total}`,
           fleet.devices.quarantined ? `${fleet.devices.quarantined} quarantined` : null,
@@ -1142,6 +1171,8 @@ export async function healthComponents(
 export function overallHealth(components: HealthComponent[]): ComponentStatus {
   if (components.some((c) => c.status === 'down')) return 'down';
   if (components.some((c) => c.status === 'degraded')) return 'degraded';
+  // Drained on purpose, and nothing actually wrong (#345).
+  if (components.some((c) => c.status === 'maintenance')) return 'maintenance';
   // Put away: the hosts are off on purpose and everything that IS on is fine.
   if (components.some((c) => c.status === 'off')
     && components.every((c) => c.status === 'off' || c.status === 'healthy')) return 'off';
