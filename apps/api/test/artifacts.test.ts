@@ -447,6 +447,37 @@ describe('retention', () => {
     assert.equal(out.artifactsExpired, 2, 'two rows expired');
     assert.equal(out.blobsDeleted, 1, 'one file removed');
   });
+
+  /**
+   * #342, migration 072. An org that turns the sweep off used to have its evidence written with NO
+   * expiry, so one admin's switch lifted the operator's ceiling for that org for good: the disk the
+   * ceiling exists to protect is shared. It now gets the farm's limit for each kind: the longer one
+   * for a log, the recording's own shorter one for a video. Never none.
+   */
+  test('with the sweep off, evidence is kept for the farm’s limit, not for ever', async () => {
+    await clearFleet();
+    await withSystem((c) => c.query('UPDATE orgs SET evidence_auto_delete = false WHERE id = $1', [orgA]));
+    try {
+      const sessionId = await liveSession(keyA, deviceA);
+      assert.equal((await upload(workerA, sessionId, deviceA, 'logcat', `kept-${randomUUID()}`)).statusCode, 201);
+      assert.equal((await upload(workerA, sessionId, deviceA, 'video', Buffer.from('WEBM'), 'cf-1.webm')).statusCode, 201);
+      const rows = (await app.inject({
+        method: 'GET', url: `/v1/sessions/${sessionId}/artifacts`, headers: auth(keyA),
+      })).json().artifacts as Array<{ kind: string; expiresAt: string | null }>;
+      const log = rows.find((a) => a.kind === 'logcat')!;
+      const vid = rows.find((a) => a.kind === 'video')!;
+
+      assert.ok(log.expiresAt, 'a log was kept with no expiry, beyond the operator’s ceiling');
+      assert.ok(vid.expiresAt, 'a recording was kept with no expiry');
+      // The defaults are 14 days and 3; the bound is the ceiling plus a minute of test time.
+      const days = (iso: string) => (Date.parse(iso) - Date.now()) / 86_400_000;
+      assert.ok(days(log.expiresAt) > 13.9 && days(log.expiresAt) <= 14.001,
+        `a log expires in ${days(log.expiresAt).toFixed(3)} days, not at the farm’s limit`);
+      assert.ok(days(vid.expiresAt) < days(log.expiresAt), 'a recording keeps its own shorter limit');
+    } finally {
+      await withSystem((c) => c.query('UPDATE orgs SET evidence_auto_delete = true WHERE id = $1', [orgA]));
+    }
+  });
 });
 
 // ------------------------------------------------------------------ evidence at failure time

@@ -8289,3 +8289,47 @@ describe('the AI testing screen', () => {
     assert.doesNotMatch(textOf(toasts), /AI run/, 'the verdict is already on the screen');
   });
 });
+
+/**
+ * #342, migration 072: the retention card stops promising "until deleted".
+ *
+ * The chip read "keep until deleted", its toast said "Evidence is kept until you delete it", and the
+ * card said "This farm keeps evidence for at most 14 days". Since 072 the server keeps such evidence
+ * for the farm's limit, so the card says that, in the chip, the aside and the toast.
+ */
+describe('#342: evidence retention names the farm’s limit', () => {
+  const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+  const card = () => {
+    seed({ name: 'settings' });
+    mod.state.retention = { loaded: true, saving: false, retentionDays: 3, autoDelete: true, maxDays: 14 };
+    return mod.SCREENS.settings();
+  };
+
+  test('no part of the card promises evidence is kept until it is deleted', () => {
+    seed({ name: 'settings' });
+    mod.state.retention = { loaded: true, saving: false, retentionDays: 3, autoDelete: false, maxDays: 14 };
+    const text = textOf(mod.SCREENS.settings());
+    assert.doesNotMatch(text, /until deleted|until you delete/);
+    assert.match(text, /the farm’s limit, 14 days/, 'the aside does not say how long');
+  });
+
+  test('choosing the farm’s limit says how long, in the toast', async () => {
+    const real = (globalThis as any).fetch;
+    (globalThis as any).fetch = async (_url: string, init: any = {}) => ({
+      ok: true, status: 200,
+      text: async () => JSON.stringify(init.method === 'PATCH'
+        ? { retentionDays: 3, autoDelete: false, maxDays: 14 }
+        : { devices: [], sessions: [], members: [], keys: [] }),
+    });
+    const toasts = (globalThis as any).document.getElementById('toasts');
+    toasts.replaceChildren();
+    try {
+      findByText(card(), 'the farm’s limit').click();
+      await settle();
+      assert.match(textOf(toasts), /kept for the farm’s limit, 14 days/);
+      assert.doesNotMatch(textOf(toasts), /until you delete/);
+    } finally {
+      (globalThis as any).fetch = real;
+    }
+  });
+});

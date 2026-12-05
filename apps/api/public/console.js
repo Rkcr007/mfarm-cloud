@@ -1591,7 +1591,7 @@ async function saveRetention(patch) {
     state.retention = { ...state.retention, ...r, loaded: true, saving: false };
     toast('Saved', r.autoDelete
       ? `Evidence is deleted after ${r.retentionDays} day${r.retentionDays === 1 ? '' : 's'}.`
-      : 'Evidence is kept until you delete it.', 'ok');
+      : `Evidence is kept for ${farmLimitWords(r)}, and anything can be deleted sooner.`, 'ok');
   } catch (e) {
     state.retention = { ...state.retention, saving: false };
     toast('Could not save', e.message, 'bad');
@@ -1613,6 +1613,20 @@ async function saveRetention(patch) {
  * stamped when evidence is captured, so a change moves what comes next and not what is already
  * stored. A setting that silently fails to do what its name implies is worse than no setting.
  */
+/**
+ * "THE FARM'S LIMIT", AND NEVER "UNTIL DELETED" (#342, migration 072).
+ *
+ * The chip was "keep until deleted", its toast said "Evidence is kept until you delete it", and the
+ * card under it said "This farm keeps evidence for at most 14 days". The server did the first, which
+ * let one org's switch lift the operator's ceiling for good. Since 072 turning the sweep off keeps
+ * evidence for the farm's limit, so that is what the chip, the aside and the toast now say. It is
+ * still its own choice rather than a copy of the longest number: it follows the operator's ceiling
+ * if that changes, and a recording keeps its own shorter limit.
+ */
+export function farmLimitWords(r) {
+  return r?.maxDays > 0 ? `the farm’s limit, ${r.maxDays} day${r.maxDays === 1 ? '' : 's'}` : 'the farm’s limit';
+}
+
 function retentionCard(admin) {
   if (!state.retention.loaded) { void loadRetention(); }
   const r = state.retention;
@@ -1625,7 +1639,7 @@ function retentionCard(admin) {
 
   const choices = [1, 3, 7, 14, 30].filter((d) => !r.maxDays || d <= r.maxDays);
   return card('Evidence retention', {
-    aside: h('span', { class: 'caption', text: r.autoDelete ? `${r.retentionDays} days` : 'kept until deleted' }),
+    aside: h('span', { class: 'caption', text: r.autoDelete ? `${r.retentionDays} days` : farmLimitWords(r) }),
   },
     h('p', { class: 'caption mb-sm', text:
       'Logs, screenshots and recordings are deleted automatically after this long. Sessions, runs '
@@ -1640,7 +1654,7 @@ function retentionCard(admin) {
         class: `levelchip${r.autoDelete ? '' : ' on'}`,
         type: 'button', disabled: !admin || r.saving,
         onclick: () => saveRetention({ autoDelete: false }),
-      }, 'keep until deleted'),
+      }, 'the farm’s limit'),
     ),
     h('p', { class: 'caption mt-sm', text:
       'The expiry is stamped when evidence is captured, so this applies to what comes next — it '
