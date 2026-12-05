@@ -192,7 +192,12 @@ class ShimElement extends ShimNode {
     add: (...c: string[]) => { this.className = [...new Set([...this.className.split(' '), ...c])].join(' ').trim(); },
     remove: (...c: string[]) => { this.className = this.className.split(' ').filter((x) => !c.includes(x)).join(' '); },
     contains: (c: string) => this.className.split(' ').includes(c),
-    toggle: () => {},
+    // As the browser's (#364): a no-op here made every `toggle(c, force)` in the console invisible.
+    toggle: (c: string, force?: boolean) => {
+      const on = force ?? !this.classList.contains(c);
+      if (on) this.classList.add(c); else this.classList.remove(c);
+      return on;
+    },
   };
 
   constructor(tagName: string) { super(); this.tagName = tagName.toUpperCase(); }
