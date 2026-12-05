@@ -29,11 +29,19 @@ export interface InfraEvent {
   /** Who, when a person was involved. Null for everything the farm did to itself. */
   actor: string | null;
   target: { kind: string; id: string; label: string } | null;
+  /**
+   * For a `device` event, what the console needs to NAME the device (#345). `title` says
+   * `cuttlefish quarantined (host)`, from the model string, and every other screen calls that device
+   * "Unprofiled device" or by its class. The class names live in the console (profiles.js), so the
+   * console builds the title from this. `what` is the rest of it: `quarantined (host)`.
+   */
+  device?: { tier: string; profile: string | null; model: string | null; what: string };
 }
 
 interface Row {
   at: Date; source: string; severity: string; title: string; detail: string | null;
   actor: string | null; target_kind: string | null; target_id: string | null; target_label: string | null;
+  device_tier: string | null; device_profile: string | null; device_model: string | null; device_what: string | null;
 }
 
 /**
@@ -65,7 +73,9 @@ export async function recentEvents(opts: { limit?: number; sinceHours?: number }
                 WHEN 'unknown'   THEN 'The outcome was never confirmed.'
                 ELSE NULL END) AS detail,
               o.actor_email AS actor,
-              o.target_kind, o.target_id, o.target_label
+              o.target_kind, o.target_id, o.target_label,
+              NULL::text AS device_tier, NULL::text AS device_profile, NULL::text AS device_model,
+              NULL::text AS device_what
          FROM infra_operations o, win WHERE o.requested_at >= win.since
 
        UNION ALL
@@ -80,7 +90,9 @@ export async function recentEvents(opts: { limit?: number; sinceHours?: number }
                 || CASE WHEN q.source IS NOT NULL THEN ' (' || q.source || ')' ELSE '' END,
               COALESCE(q.reason, q.from_reason),
               q.actor_email,
-              'host', h.id::text, h.hostname
+              'host', h.id::text, h.hostname,
+              d.tier, d.profile, d.model,
+              q.event || CASE WHEN q.source IS NOT NULL THEN ' (' || q.source || ')' ELSE '' END
          FROM device_quarantine_log q
          JOIN devices d ON d.id = q.device_id
          LEFT JOIN hosts h ON h.id = d.host_id, win
@@ -98,7 +110,7 @@ export async function recentEvents(opts: { limit?: number; sinceHours?: number }
        --    whoever caused it -- a console button, a laptop script, or the VM rebooting itself.
        SELECT i.started_at, 'power', 'info',
               h.hostname || ' powered on', NULL, NULL,
-              'host', h.id::text, h.hostname
+              'host', h.id::text, h.hostname, NULL, NULL, NULL, NULL
          FROM host_power_intervals i JOIN hosts h ON h.id = i.host_id, win
         WHERE i.started_at >= win.since
           -- The farm's own machines only. An enrolled laptop "powering on" costs the farm nothing
@@ -122,7 +134,7 @@ export async function recentEvents(opts: { limit?: number; sinceHours?: number }
                      || 'under-counted rather than a stopped machine over-counted.'
                 ELSE NULL END,
               NULL,
-              'host', h.id::text, h.hostname
+              'host', h.id::text, h.hostname, NULL, NULL, NULL, NULL
          FROM host_power_intervals i JOIN hosts h ON h.id = i.host_id, win
         WHERE i.ended_at IS NOT NULL AND i.ended_at >= win.since
           AND h.org_id IS NULL
@@ -144,5 +156,8 @@ export async function recentEvents(opts: { limit?: number; sinceHours?: number }
     target: r.target_id
       ? { kind: r.target_kind!, id: r.target_id, label: r.target_label ?? r.target_id }
       : null,
+    ...(r.source === 'device' && r.device_tier
+      ? { device: { tier: r.device_tier, profile: r.device_profile, model: r.device_model, what: r.device_what ?? '' } }
+      : {}),
   }));
 }

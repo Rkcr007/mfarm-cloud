@@ -150,21 +150,28 @@ export async function infraRoutes(app: FastifyInstance): Promise<void> {
    * never allowed to hold the page: a provider that is slow or refuses is "don't know", which is what
    * this page said before.
    */
-  async function providerStopped(): Promise<Set<string>> {
-    if (!powerConfigured()) return new Set();
+  /**
+   * …and hosts it reports STOPPING (#345), from the same read: a machine the agent has gone quiet on
+   * but the provider is still powering off. Without it that host read as already off.
+   */
+  async function providerPower(): Promise<{ stopped: Set<string>; stopping: Set<string> }> {
+    const none = { stopped: new Set<string>(), stopping: new Set<string>() };
+    if (!powerConfigured()) return none;
     const hosts = await withSystem(async (c) => (await c.query<{ id: string; hostname: string }>(
       'SELECT id, hostname FROM hosts WHERE retired_at IS NULL')).rows);
     const inventory = await Promise.race([
       cloudInventory(new Set(hosts.map((h) => h.hostname))).catch(() => null),
       new Promise<null>((resolve) => { setTimeout(() => resolve(null), 3_000).unref?.(); }),
     ]);
-    if (!inventory) return new Set();
-    const stopped = new Set(inventory.instances
-      .filter((i) => i.status === 'TERMINATED' || i.status === 'SUSPENDED').map((i) => i.name));
-    return new Set(hosts.filter((h) => {
-      const target = instanceFor(h.hostname);
-      return target !== null && stopped.has(target.instance);
-    }).map((h) => h.id));
+    if (!inventory) return none;
+    const named = (statuses: string[]) => {
+      const instances = new Set(inventory.instances.filter((i) => statuses.includes(i.status)).map((i) => i.name));
+      return new Set(hosts.filter((h) => {
+        const target = instanceFor(h.hostname);
+        return target !== null && instances.has(target.instance);
+      }).map((h) => h.id));
+    };
+    return { stopped: named(['TERMINATED', 'SUSPENDED']), stopping: named(['STOPPING', 'SUSPENDING']) };
   }
 
   async function overviewPayload() {
@@ -172,7 +179,8 @@ export async function infraRoutes(app: FastifyInstance): Promise<void> {
     // other queries on the same pool would measure the contention this page creates rather than the
     // database's own health.
     const dbLatencyMs = await probeDatabase();
-    const [every, fleet] = await Promise.all([hostSnapshots(reachable, await providerStopped()), fleetSnapshot()]);
+    const provider = await providerPower();
+    const [every, fleet] = await Promise.all([hostSnapshots(reachable, provider.stopped, provider.stopping), fleetSnapshot()]);
     /**
      * TWO LISTS, SPLIT ON THE SERVER (D73, ADR-0050).
      *
