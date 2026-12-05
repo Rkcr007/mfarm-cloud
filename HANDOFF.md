@@ -5612,3 +5612,22 @@ when the feature is broken. See issues 37 and 38.
     - The Settings chip is now "the farm's limit". The aside and toast say how many days.
     - Not backfilled: rows already written with no expiry keep it, because the ceiling lives in the
       API's environment, not in the database.
+140. **THE CONSOLE STOPS SAYING THINGS THAT ARE NOT TRUE (#345, BATCH 1).** 2026-12-05. #328, #345.
+    - A device that is resetting or being prepared is no longer "in use". The Fleet sentence names
+      what each busy device is doing, and the catalogue says "back shortly" unless someone holds one.
+    - Nothing names a snapshot any more: the release dialog, its toasts, the ended summary and the
+      device-state notes all say "reset to a clean state", because a powerwash host
+      (`CF_RESET_MODE=powerwash`) advertises the same capability. The dialog removes "any app
+      installed during the session", not "the app".
+    - The log pane counts lines that a level button hides, instead of "Nothing matches"
+      (`logEmptyMessage`).
+    - The MFARM X1's blurb no longer compares it with the X1 Pro.
+    - The Actions card points at the panel above it. An ended session is told it has ended.
+    - The Live lens says "Nobody is holding a device right now"; the history page keeps "No
+      sessions yet".
+    - The summary's reset tile reads full / data / apps (`resetTile`) instead of "snapsh…".
+    - An action's outcome replaces its queued toast, which is now a plain toast, not a warning.
+      Device notices share one key and are taken down when the connection reattaches. The
+      duplicated "Could not add" toast was already fixed by #332.
+    - `test/dom-shim.ts` now matches an exact `[data-…="…"]` selector. Without that, a keyed toast's
+      `querySelector(…)?.remove()` removed nothing, so the toast tests could not fail.

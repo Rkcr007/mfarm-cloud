@@ -236,15 +236,20 @@ export function widthDp(device) {
  * "the catalogue shows specs without prose" — is what an unlisted class already gets.
  */
 export const CLASS_BLURB = {
+  /**
+   * EACH SENTENCE STANDS ALONE (#345). The X1's used to begin "The same panel at a higher density",
+   * comparing it with the X1 Pro, on a farm whose catalogue had no X1 Pro to compare with. A farm
+   * may offer either class without the other, so neither blurb names the other.
+   */
   'mfarm-x1-pro': {
     badge: 'FLAGSHIP',
-    blurb: 'The roomier of the two layouts. Start here unless you are specifically testing how a '
-      + 'screen behaves when it gets narrower.',
+    blurb: 'A wide layout: more fits across the screen. Start here unless you are specifically '
+      + 'testing how a screen behaves when it gets narrower.',
   },
   'mfarm-x1': {
     badge: 'STANDARD',
-    blurb: 'The same panel at a higher density, so a narrower layout in the units a layout is '
-      + 'written in. This is the width most Android phones actually report.',
+    blurb: 'The width most Android phones actually report, in the units a layout is written in. '
+      + 'Use it to see a screen the way most people will.',
   },
 };
 

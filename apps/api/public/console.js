@@ -427,8 +427,10 @@ const DEVICE_STATE = {
   READY:          { label: 'Available', tone: 'ok',     note: 'Allocatable now' },
   RESERVED:       { label: 'Reserved',  tone: 'accent', note: 'Allocated, session not live yet' },
   SESSION_ACTIVE: { label: 'In use',    tone: 'accent', note: 'A session is holding it' },
-  BOOTING:        { label: 'Booting',   tone: 'warn',   note: 'Coming up from snapshot' },
-  CLEANING:       { label: 'Restoring', tone: 'warn',   note: 'Snapshot restore in progress' },
+  // Neither names a snapshot (#345): a host resets by snapshot or by powerwash (CF_RESET_MODE), and
+  // the device reports the same states for both.
+  BOOTING:        { label: 'Booting',   tone: 'warn',   note: 'Starting up' },
+  CLEANING:       { label: 'Resetting', tone: 'warn',   note: 'Being reset to a clean state' },
   // Not "Recovering", which reads as something happening TO the device by itself. An operator
   // authorised this and is waiting on the answer; "Preparing" is what the device is doing for them.
   PREPARING:      { label: 'Preparing', tone: 'warn',   note: 'Recovering from quarantine — it is not available until it passes a health check' },
@@ -456,6 +458,8 @@ const awayNote = (d) => (d?.state === 'OFFLINE' && d.away?.reason ? `Its agent s
  * the same API — correctly called `Quarantined`.
  */
 const BUSY_STATES = new Set(['RESERVED', 'SESSION_ACTIVE', 'CLEANING', 'BOOTING', 'PREPARING']);
+/** The busy states in which somebody actually HAS the device. The rest are resets on their way back. */
+const HELD_STATES = new Set(['RESERVED', 'SESSION_ACTIVE']);
 
 const SESSION_STATE = {
   QUEUED:     { label: 'Queued',     tone: 'warn' },
@@ -2720,8 +2724,12 @@ export function releaseStory(d) {
   const keepsText = keeps.charAt(0).toUpperCase() + keeps.slice(1);
   if (!d || caps.includes('snapshot-reset')) {
     return {
-      lead: 'The device will be restored to its clean snapshot.',
-      removes: ['the app and its data', 'session state, and anything typed or cached',
+      // "A clean state", not "its clean snapshot" (#345): a host can reset by snapshot or by
+      // powerwash (CF_RESET_MODE), the device advertises the same capability for both, and what is
+      // removed is the same. And "any app installed", because a suite's own appium:app install
+      // never appears in the action log, so the console cannot know there was none.
+      lead: 'The device will be reset to a clean state.',
+      removes: ['any app installed during the session, and its data', 'session state, and anything typed or cached',
         'the WebDriver session, if a suite is attached'],
       keeps: d ? keepsText : 'The logcat, a final screenshot and the recording are captured as the device is released.',
     };
@@ -2768,7 +2776,7 @@ function askRelease(sess) {
 async function releaseSession(sessionId) {
   try {
     await api(`/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
-    toast('Release requested', 'The device is restoring its clean snapshot.', 'ok');
+    toast('Release requested', 'The device is being reset to a clean state.', 'ok');
   } catch (err) {
     toast('Could not release', err.message, 'bad');
   }
@@ -2816,7 +2824,14 @@ async function runAction(app, kind) {
 
   state.action = { ...action, app, kind };
   render();
-  toast(`${KIND_LABEL[kind]} queued`, `Waiting for the device worker · ${app.packageName}`, 'warn');
+  /**
+   * ONE TOAST PER ACTION, AND THE OUTCOME REPLACES IT (#345). "Install queued" was a warning, and a
+   * warning stays until it is dismissed, so it sat beside "Install completed" — three queued toasts
+   * for three finished actions. Queued is progress, not a problem: it is a plain toast, and every
+   * toast about this action shares a key, so the outcome takes its place.
+   */
+  const key = `action:${action.id}`;
+  toast(`${KIND_LABEL[kind]} queued`, `Waiting for the device worker · ${app.packageName}`, '', { key });
 
   const deadline = Date.now() + 300_000;
   while (action.state === 'PENDING' && Date.now() < deadline) {
@@ -2831,11 +2846,11 @@ async function runAction(app, kind) {
   }
 
   if (action.state === 'DONE') {
-    toast(`${KIND_LABEL[kind]} completed`, `${app.packageName} ${app.versionName || ''} · ${deviceLabel(held)}`.replace(/\s+/g, ' '), 'ok');
+    toast(`${KIND_LABEL[kind]} completed`, `${app.packageName} ${app.versionName || ''} · ${deviceLabel(held)}`.replace(/\s+/g, ' '), 'ok', { key });
   } else if (action.state === 'FAILED') {
-    toast(`${KIND_LABEL[kind]} failed`, action.error || 'The worker reported no reason.', 'bad');
+    toast(`${KIND_LABEL[kind]} failed`, action.error || 'The worker reported no reason.', 'bad', { key });
   } else {
-    toast(`${KIND_LABEL[kind]} still queued`, 'The worker has not picked it up. It is not lost — it runs on the next heartbeat.', 'warn');
+    toast(`${KIND_LABEL[kind]} still queued`, 'The worker has not picked it up. It is not lost — it runs on the next heartbeat.', 'warn', { key });
   }
   await refreshActions();
   render();
@@ -3155,16 +3170,34 @@ function capacityState() {
   }
   const blockedWords = Object.entries(counts).map(([label, n]) => `${n} ${label}`).join(', ');
 
+  /**
+   * BUSY IS TWO THINGS, AND ONLY ONE OF THEM IS "IN USE" (#345).
+   *
+   * `BUSY_STATES` also holds a device that is being reset or prepared — nobody has it, and it comes
+   * back by itself in a minute. Calling that "in use" sent somebody to look for a holder who did not
+   * exist. Counted by the same labels the table uses ("in use", "resetting", "preparing").
+   */
+  const held = state.devices.filter((d) => HELD_STATES.has(d.state)).length;
+  const busyCounts = {};
+  for (const d of state.devices) {
+    if (!BUSY_STATES.has(d.state)) continue;
+    const label = (DEVICE_STATE[d.state]?.label || d.state).toLowerCase();
+    busyCounts[label] = (busyCounts[label] || 0) + 1;
+  }
+  const busyWords = Object.entries(busyCounts).map(([label, n]) => `${n} ${label}`).join(', ');
+
   /** Always true, whatever the fleet is doing. Safe as the body of any "nothing is happening" card. */
   const sentence = total === 0
     ? 'No devices are registered. Start a worker and one appears within a heartbeat.'
     : ready > 0
       ? `${ready} of ${total} device${total === 1 ? '' : 's'} ready to allocate.`
       : busy > 0 && blocked > 0
-        ? `Nothing can be allocated: ${busy} in use, ${blockedWords}.`
-        : busy > 0
+        ? `Nothing can be allocated: ${busyWords}, ${blockedWords}.`
+        : busy > 0 && held === busy
           ? 'Every device is in use. Each one returns to the pool on its own.'
-          : `Nothing can be allocated — ${blockedWords}.`;
+          : busy > 0
+            ? `Nothing is free right now: ${busyWords}. Each one returns to the pool on its own.`
+            : `Nothing can be allocated — ${blockedWords}.`;
 
   /**
    * The same answer for the zero case only, and NULL the rest of the time — so a caller that has a
@@ -3549,6 +3582,9 @@ function fleetCatalogue() {
     // COMING BACK vs NEVER COMING BACK. A device somebody else is using frees up on its own; a
     // quarantined or offline one does not, and the allocator only ever promotes onto READY.
     const coming = members.some((x) => BUSY_STATES.has(x.state));
+    // "All in use" only when somebody holds one (#345): a class whose only device is being reset
+    // or prepared has nobody to wait for, and said so wrongly inside the glass.
+    const comingWord = members.some((x) => HELD_STATES.has(x.state)) ? 'all in use' : 'back shortly';
     const { badge, blurb } = classBlurb(d);
     /**
      * THE INTERSECTION, not the union. A class can only promise what EVERY device in it can do,
@@ -3592,7 +3628,7 @@ function fleetCatalogue() {
          * already makes, so the panel and the button can no longer disagree.
          */
         h('div', { class: 'cat-hero' },
-          staticFrame(d, 230, 'off', free ? null : coming ? 'all in use' : 'out of the pool'),
+          staticFrame(d, 230, 'off', free ? null : coming ? comingWord : 'out of the pool'),
         ),
       ),
 
@@ -3743,7 +3779,7 @@ function screenFleet() {
     lens === 'catalogue' ? fleetCatalogue()
       // D22 — the same predicate the badge above is counted from, so the tab and the table cannot
       // describe different sets again.
-      : lens === 'live' ? screenSessionsBody(liveSessions())
+      : lens === 'live' ? screenSessionsBody(liveSessions(), { live: true })
         : lens === 'waiting' ? screenQueueBody()
           // FULL WIDTH, and no rail. The rail carried a queue card that said "All devices are
           // available / Nobody is waiting" — which the headline four lines above already said, in
@@ -4736,8 +4772,12 @@ export function ensureLive(sess) {
     token: sess.dataPlane.token,
     iceServers: sess.ice?.iceServers,
     onState: (s, detail) => {
+      const was = state.liveState;
       state.liveState = s;
       state.liveDetail = detail || null;
+      // A notice about a connection that has since come back is no longer true (#345): "Session
+      // token rejected" stayed up beside a device that had reconnected and was streaming.
+      if (ATTACHED.has(s) && !ATTACHED.has(was)) clearToast(DEVICE_NOTICE);
 
       /**
        * THE LOG FOLLOWS BY DEFAULT. Opening a device and finding an empty pane with a "Follow"
@@ -4773,7 +4813,8 @@ export function ensureLive(sess) {
       if (state.shots.length > 12) state.shots.pop();
       scheduleRender();
     },
-    onNotice: (message) => toast('Device', message, 'warn'),
+    // One device notice at a time, keyed so it can be taken down when the connection recovers.
+    onNotice: (message) => toast('Device', message, 'warn', { key: DEVICE_NOTICE }),
     onInspectPick: (x, y) => inspectPick(x, y),
   });
   live.sessionId = sess.id;
@@ -4793,6 +4834,9 @@ export function ensureLive(sess) {
   }, 1000);
   return live;
 }
+
+/** The key every data-plane notice shares, so a newer one replaces an older one (#345). */
+const DEVICE_NOTICE = 'device-notice';
 
 function closeLive() {
   state.live?.close();
@@ -5489,7 +5533,7 @@ async function cancelBringup(id) {
   state.bringup = null;
   try {
     await api(`/v1/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    toast('Released', 'The device is restoring its clean snapshot.', 'ok');
+    toast('Released', 'The device is being reset to a clean state.', 'ok');
   } catch (err) {
     toast('Could not release', err.message, 'bad');
   }
@@ -6265,9 +6309,9 @@ function endedSentence(sess) {
     || (justEnded && ['RESERVED', 'SESSION_ACTIVE'].includes(device.state)));
   const out = device && ['QUARANTINED', 'OFFLINE'].includes(device.state);
   const fate = out ? 'The device is out of the pool right now.'
-    : resetting ? (real ? 'The device is being made ready for the next person.' : 'The device is being reset from its clean snapshot.')
+    : resetting ? (real ? 'The device is being made ready for the next person.' : 'The device is being reset to a clean state.')
       : real ? 'The device is back in the pool.'
-        : 'The device was reset from its clean snapshot and is back in the pool.';
+        : 'The device was reset to a clean state and is back in the pool.';
 
   return `${cause}${clockAt}${ran}. ${fate}`;
 }
@@ -6389,6 +6433,27 @@ export function clockOnly(t) {
   return String(t ?? '').replace(/^\d{2}-\d{2}\s+/, '');
 }
 
+/**
+ * WHY THE LOG PANE IS EMPTY, when the device has logged something. Exported for the same reason as
+ * `visibleLog`: the pane paints into its own node, out of a screen test's reach.
+ *
+ * Lines that match everything except the level chips are counted first (#345). "Nothing in the log
+ * matches this filter" over lines that DO match, hidden by a level somebody turned off, sends them
+ * to retype a search that was right.
+ */
+export function logEmptyMessage() {
+  const hidden = visibleLog({ ignoreLevels: true }).length;
+  if (hidden) {
+    const one = hidden === 1;
+    return `${hidden} line${one ? ' matches' : 's match'}, but the level buttons above hide ${one ? 'it' : 'them'}. `
+      + `Turn a level back on to see ${one ? 'it' : 'them'}.`;
+  }
+  if (state.log.scope === 'app') {
+    return `No line in this log names ${scopedPackage() || 'the installed build'}. Many devices tag their lines with a class name rather than a package, so "Everything" is usually the one to read.`;
+  }
+  return 'Nothing in the log matches this filter.';
+}
+
 function paintLog() {
   const body = $('logbody');
   if (!body) return;
@@ -6404,10 +6469,7 @@ function paintLog() {
    */
   const scopedOut = rows.length === 0 && state.log.lines.length > 0;
   body.replaceChildren(...(scopedOut
-    ? [h('p', { class: 'help logempty' },
-        state.log.scope === 'app'
-          ? `No line in this log names ${scopedPackage() || 'the installed build'}. Many devices tag their lines with a class name rather than a package, so "Everything" is usually the one to read.`
-          : 'Nothing in the log matches this filter.')]
+    ? [h('p', { class: 'help logempty' }, logEmptyMessage())]
     : rows.map((l) => h('div', { class: `logline l${l.level || 'X'}` },
         h('span', { class: 'log-t', text: clockOnly(l.time), title: l.time }),
         h('span', { class: 'log-l', text: l.level }),
@@ -6772,6 +6834,25 @@ function ordinal(n) {
  * class and promises nothing about which unit, so "Start another MFARM X1 Pro" is exactly the
  * promise the allocator can keep.
  */
+/**
+ * THE RESET TILE SAYS IT IN A WORD THAT FITS (#345). It used to print the capability minus
+ * "-reset", and "snapshot" in a 17px monospace tile 96px wide came out as "snapsh…". The value is a
+ * word of six letters at most; the label underneath says what it means, and the full capability is
+ * on hover for whoever wants ADR-0012's name for it.
+ */
+export function resetTile(reset) {
+  const known = {
+    'snapshot-reset': { value: 'full', label: 'reset · whole device' },
+    'session-reset': { value: 'data', label: 'reset · app data cleared' },
+    'install-reset': { value: 'apps', label: 'reset · installs removed' },
+  };
+  if (reset === 'none declared') return { value: 'none', label: 'no reset declared', title: 'This device declares no reset.' };
+  if (reset === 'not reported') return { value: '—', label: 'reset not reported', title: 'The device is no longer in the fleet list.' };
+  if (known[reset]) return { ...known[reset], title: reset };
+  // More than one declared: ADR-0012 says that cannot be true, so it is shown, not resolved.
+  return { value: 'mixed', label: 'reset · conflicting', title: reset };
+}
+
 function endedSummary(sess, live) {
   if (live || sess.state === 'QUEUED') return null;
   const device = deviceById(sess.deviceId);
@@ -6798,8 +6879,12 @@ function endedSummary(sess, live) {
       stat(duration(sess.startedAt || sess.createdAt, sess.endedAt), 'held for'),
       stat(String(acts.length), acts.length === 1 ? 'action' : 'actions'),
       stat(String(arts.length), arts.length === 1 ? 'artifact' : 'artifacts'),
-      stat(reset === 'none declared' ? 'none' : reset.replace('-reset', ''),
-        reset === 'none declared' ? 'no reset declared' : 'reset'),
+      (() => {
+        const t = resetTile(reset);
+        const el = stat(t.value, t.label);
+        el.title = t.title;
+        return el;
+      })(),
     ),
     device && device.state === 'READY'
       ? h('div', { class: 'row tight mt-lg' },
@@ -8220,7 +8305,13 @@ function actionsCard(sess, acts) {
             );
           })),
         ))
-      : empty('Nothing has been sent to this device.', 'Install a build from the panel beside this one.'),
+      // The install panel is ABOVE this card in the Actions tab, not beside it (#345), and an ended
+      // session has no panel to point at. Not "nothing was installed" either: a suite's own
+      // appium:app install goes through Appium and never reaches this list.
+      : LIVE_SESSION_STATES.has(sess?.state)
+        ? empty('Nothing has been sent to this device.', 'Install a build from the panel above.')
+        : empty('Nothing was sent to this device from here.',
+          'This session has ended. An app a WebDriver suite installed itself is not listed here.'),
     // Said out loud, because two amber rows on a red session still invite the wrong reading.
     acts.some((a) => a.state === 'FAILED')
       ? h('p', { class: 'caption mt-sm', text:
@@ -8559,7 +8650,7 @@ const liveSessions = () => state.sessions.filter((s) => LIVE_SESSION_STATES.has(
  * the Fleet's Live lens narrows it — that lens answers "what is running right now", and the page it
  * shares a body with answers something else.
  */
-function screenSessionsBody(rows = state.sessions) {
+function screenSessionsBody(rows = state.sessions, { live = false } = {}) {
   return [
     card(null, { class: 'flush' },
       rows.length
@@ -8609,7 +8700,10 @@ function screenSessionsBody(rows = state.sessions) {
         // "Start one from Devices" outlived Devices: it became a lens on this very screen in the
         // four-lens redesign, so the empty state was sending people to a page that no longer exists.
         : h('div', { class: 'stack tight' },
-          empty('No sessions yet.', 'Start one from Capacity, or point a WebDriver suite at the hub.'),
+          // The Live lens lists only LIVE sessions, so "No sessions yet" there was false on any farm
+          // that had ever run one (#345). The history page's empty state is still the right one.
+          empty(live ? 'Nobody is holding a device right now.' : 'No sessions yet.',
+            'Start one from Capacity, or point a WebDriver suite at the hub.'),
           // Both halves of that sentence as controls — it named two places and linked neither.
           h('div', { class: 'row tight' },
             btn('Go to Capacity', 'ghost', () => go('#/fleet')),

@@ -800,10 +800,18 @@ describe('a phone its agent cannot see says so', () => {
 describe('the release dialog says what THIS device resets', () => {
   const caps = (...c: string[]) => ({ capabilities: c });
 
-  test('a cuttlefish is restored to its snapshot, as before', () => {
+  /**
+   * #345: "restored to its clean snapshot" on a host that resets by powerwash. The capability is
+   * the same for both (CF_RESET_MODE), so the console cannot know which; what is removed is the same.
+   */
+  test('a cuttlefish is reset to a clean state, without naming how', () => {
     const s = mod.releaseStory(caps('snapshot-reset', 'screenshot', 'recording', 'logcat'));
-    assert.match(s.lead, /clean snapshot/);
+    assert.match(s.lead, /reset to a clean state/);
+    assert.doesNotMatch(s.lead, /snapshot/, 'a powerwash host has no snapshot to restore');
     assert.ok(s.removes.some((r: string) => /typed or cached/.test(r)));
+    // #345: "the app and its data" under a session that installed nothing.
+    assert.ok(s.removes.some((r: string) => /any app installed during the session/.test(r)));
+    assert.ok(!s.removes.includes('the app and its data'));
     assert.match(s.keeps, /final screenshot and the recording/);
   });
 
@@ -1749,11 +1757,11 @@ describe('a session released moments ago is still receiving its evidence', () =>
   test('the summary says the device is being reset while it is, and back once it is', () => {
     released(5_000, [], 'CLEANING');
     let text = textOf(mod.SCREENS.cockpit());
-    assert.match(text, /being reset from its clean snapshot/);
+    assert.match(text, /being reset to a clean state/);
     assert.doesNotMatch(text, /back in the pool/, 'claimed the reset was done while it was running');
     released(60_000, [LOG], 'READY');
     text = textOf(mod.SCREENS.cockpit());
-    assert.match(text, /was reset from its clean snapshot and is back in the pool/);
+    assert.match(text, /was reset to a clean state and is back in the pool/);
   });
 
   test('a device row still reading busy just after release is the lag, not a new tenant', () => {
@@ -3396,7 +3404,7 @@ describe('the cockpit', () => {
      */
     test('it names the reset the device actually declares', () => {
       const { device } = ended();
-      assert.match(textOf(mod.SCREENS.cockpit()), /snapshot/);
+      assert.match(textOf(mod.SCREENS.cockpit()), /reset · whole device/);
 
       device.capabilities = device.capabilities.filter((c: string) => c !== 'snapshot-reset');
       const text = textOf(mod.SCREENS.cockpit());
@@ -4693,7 +4701,7 @@ describe('the defects an hour of using it found', () => {
       mod.state.devices = [{ ...mod.state.devices[0], ...escalated() }];
       const text = textOf(mod.SCREENS.fleet());
       assert.match(text, /its reset gave up/);
-      assert.doesNotMatch(text, /Snapshot restore in progress/);
+      assert.doesNotMatch(text, /Snapshot restore in progress|Being reset to a clean state/);
     });
   });
 
@@ -8331,5 +8339,218 @@ describe('#342: evidence retention names the farm’s limit', () => {
     } finally {
       (globalThis as any).fetch = real;
     }
+  });
+});
+
+/**
+ * #345, batch 1: copy that said something untrue, and toasts that outlived what they described.
+ * Each was found in the exploratory test (#328) on the rebuilt farm.
+ */
+describe('#345: the console says only what is true', () => {
+  const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+
+  describe('a device being reset is not "in use"', () => {
+    test('the fleet sentence says what each busy device is doing', () => {
+      seed({ name: 'fleet' });
+      mod.state.sessions = [];
+      mod.state.available = 0;
+      mod.state.devices = [{ ...mod.state.devices[0], state: 'PREPARING' }];
+      const text = textOf(mod.SCREENS.fleet());
+      assert.doesNotMatch(text, /Every device is in use/, 'nobody holds a device that is being prepared');
+      assert.match(text, /Nothing is free right now: 1 preparing/);
+    });
+
+    test('a fleet whose every device IS held still says so', () => {
+      seed({ name: 'fleet' });
+      mod.state.available = 0;
+      mod.state.devices = [{ ...mod.state.devices[0], state: 'SESSION_ACTIVE' }];
+      assert.match(textOf(mod.SCREENS.fleet()), /Every device is in use/);
+    });
+
+    test('the catalogue glass says a resetting class is back shortly, not all in use', () => {
+      seed({ name: 'fleet' });
+      mod.state.lens = 'catalogue';
+      mod.state.devices = [{ ...mod.state.devices[0], profile: 'mfarm-x1-pro', state: 'CLEANING' }];
+      const text = textOf(mod.SCREENS.fleet());
+      assert.doesNotMatch(text, /all in use/);
+      assert.match(text, /back shortly/);
+    });
+
+    test('no device state names a snapshot, which a powerwash host does not have', () => {
+      seed({ name: 'fleet' });
+      mod.state.sessions = [];
+      mod.state.devices = [
+        { ...mod.state.devices[0], id: 'd-a', state: 'CLEANING' },
+        { ...mod.state.devices[0], id: 'd-b', state: 'BOOTING' },
+      ];
+      assert.doesNotMatch(textOf(mod.SCREENS.fleet()), /snapshot/i);
+    });
+  });
+
+  describe('the log pane says why it is empty', () => {
+    const LINES = [
+      { time: '00:01', level: 'D', tag: 'Net', message: 'GET /cart', raw: 'D Net GET /cart' },
+      { time: '00:02', level: 'D', tag: 'Net', message: 'GET /cart 200', raw: 'D Net GET /cart 200' },
+      { time: '00:03', level: 'I', tag: 'Ui', message: 'opened home', raw: 'I Ui opened home' },
+    ];
+    const pane = (filter: string, levels: Record<string, boolean>) => {
+      seed({ name: 'cockpit', id: 'sess-1' });
+      mod.state.log = { lines: [...LINES], filter, levels, follow: true, dropped: 0, scope: 'all' };
+      return mod.logEmptyMessage();
+    };
+
+    test('lines a level button hides are counted, not called missing', () => {
+      // Debug is off by default, and a search for a request line found two — behind it.
+      const msg = pane('cart', { E: true, W: true, I: true, D: false });
+      assert.equal(mod.visibleLog().length, 0, 'the pane is empty, which is the case this is about');
+      assert.doesNotMatch(msg, /Nothing in the log matches/);
+      assert.match(msg, /2 lines match, but the level buttons above hide them/);
+    });
+
+    test('one hidden line is singular', () => {
+      assert.match(pane('200', { E: true, W: true, I: true, D: false }), /^1 line matches, but .* hide it\./);
+    });
+
+    test('a search nothing matches still says so', () => {
+      assert.equal(pane('checkout', { E: true, W: true, I: true, D: true }), 'Nothing in the log matches this filter.');
+    });
+  });
+
+  test('the MFARM X1 is described on its own, without a class this farm may not have', () => {
+    seed({ name: 'fleet' });
+    mod.state.lens = 'catalogue';
+    mod.state.devices = [{ ...mod.state.devices[0], profile: 'mfarm-x1' }];
+    const text = textOf(mod.SCREENS.fleet());
+    assert.doesNotMatch(text, /same panel|X1 Pro|the two layouts/);
+    assert.match(text, /The width most Android phones actually report/);
+  });
+
+  test('neither class blurb compares itself with the other', async () => {
+    const { CLASS_BLURB } = await import(pathToFileURL(join(PUBLIC, 'profiles.js')).href);
+    for (const [id, { blurb }] of Object.entries(CLASS_BLURB as Record<string, { blurb: string }>)) {
+      assert.doesNotMatch(blurb, /same panel|the two|X1 Pro|than the/i, `${id} leans on the other class`);
+    }
+  });
+
+  describe('the actions card points where the panel is', () => {
+    const actions = (sessionState: string) => {
+      seed({ name: 'cockpit', id: 'sess-1' });
+      mod.state.actions = [];
+      mod.state.dock = 'actions';
+      mod.state.sessions = [{ ...mod.state.sessions[0], state: sessionState }];
+      mod.state.detail = { ...mod.state.detail, state: sessionState, endedAt: sessionState === 'ACTIVE' ? null : new Date().toISOString() };
+      return textOf(mod.SCREENS.cockpit());
+    };
+
+    test('a live session is sent to the panel above, not beside', () => {
+      const text = actions('ACTIVE');
+      assert.doesNotMatch(text, /panel beside this one/);
+      assert.match(text, /Install a build from the panel above/);
+    });
+
+    test('an ended session is not told to install anything', () => {
+      const text = actions('ENDED');
+      assert.doesNotMatch(text, /Install a build from the panel/);
+      assert.match(text, /This session has ended/);
+    });
+  });
+
+  test('the Live lens says nobody is holding a device; the history page still says none yet', () => {
+    seed({ name: 'fleet' });
+    mod.state.lens = 'live';
+    mod.state.sessions = [{ ...mod.state.sessions[0], state: 'ENDED', endedAt: new Date().toISOString() }];
+    let text = textOf(mod.SCREENS.fleet());
+    assert.doesNotMatch(text, /No sessions yet/, 'this farm has run a session');
+    assert.match(text, /Nobody is holding a device right now/);
+
+    seed({ name: 'sessions' });
+    mod.state.sessions = [];
+    text = textOf(mod.SCREENS.sessions());
+    assert.match(text, /No sessions yet/);
+  });
+
+  test('the ended summary’s reset tile fits a word, and keeps the name on hover', () => {
+    assert.deepEqual(mod.resetTile('snapshot-reset'), { value: 'full', label: 'reset · whole device', title: 'snapshot-reset' });
+    assert.equal(mod.resetTile('session-reset').value, 'data');
+    assert.equal(mod.resetTile('install-reset').value, 'apps');
+    assert.equal(mod.resetTile('none declared').value, 'none');
+    assert.equal(mod.resetTile('snapshot-reset + install-reset').value, 'mixed');
+    for (const r of ['snapshot-reset', 'session-reset', 'install-reset', 'none declared', 'not reported', 'a + b']) {
+      // 17px monospace in a 96px tile with 14px padding each side shows six characters.
+      assert.ok(mod.resetTile(r).value.length <= 6, `${r} → ${mod.resetTile(r).value} is cut off`);
+    }
+  });
+
+  describe('a toast goes when what it says stops being true', () => {
+    test('an action’s outcome replaces its queued toast', async () => {
+      const real = (globalThis as any).fetch;
+      (globalThis as any).fetch = async (url: string, init: any = {}) => ({
+        ok: true, status: 200,
+        text: async () => JSON.stringify(init.method === 'POST'
+          ? { action: { id: 'act-9', kind: 'launch', appId: 'app-1', sessionId: 'sess-1', state: 'DONE' } }
+          : /app-actions/.test(url) ? { actions: [] } : {}),
+      });
+      const toasts = (globalThis as any).document.getElementById('toasts');
+      toasts.replaceChildren();
+      try {
+        seed({ name: 'apps' });
+        const relaunch = findByText(mod.SCREENS.apps(), 'Relaunch');
+        assert.ok(relaunch, 'the installed build offers Relaunch');
+        relaunch.click();
+        await settle();
+        const text = textOf(toasts);
+        assert.match(text, /Launch completed/);
+        assert.doesNotMatch(text, /Launch queued/, 'the queued toast stayed beside its own outcome');
+        assert.equal(toasts.children.length, 1);
+      } finally {
+        (globalThis as any).fetch = real;
+      }
+    });
+
+    test('a device notice is taken down when the connection comes back', async () => {
+      const g = globalThis as Record<string, any>;
+      const original = g.WebSocket;
+      g.WebSocket = class { static OPEN = 1; close() {} send() {} addEventListener() {} };
+      const toasts = g.document.getElementById('toasts');
+      toasts.replaceChildren();
+      try {
+        seed({ name: 'cockpit', id: 'sess-1' });
+        mod.state.live = null;
+        mod.state.detail = {
+          ...mod.state.sessions[0], ice: null, fetchedAt: Date.now(),
+          dataPlane: { browserEndpoint: '/dp/host-1', token: 'tok', expiresInSeconds: 120 },
+        };
+        mod.SCREENS.cockpit();
+        const o = mod.state.live.o;
+
+        o.onState('streaming');
+        o.onNotice('Session token rejected');
+        o.onNotice('Session token rejected');
+        assert.equal(toasts.children.length, 1, 'one notice, not a column of the same one');
+
+        o.onState('failed', 'the connection closed');
+        assert.match(textOf(toasts), /Session token rejected/, 'still true while the connection is down');
+
+        o.onState('authenticated');
+        assert.doesNotMatch(textOf(toasts), /Session token rejected/, 'the connection came back and the notice stayed');
+
+        // A notice raised while connected is about a command, not the connection, and stays.
+        o.onNotice('The app declined the rotation');
+        o.onState('streaming');
+        assert.match(textOf(toasts), /declined the rotation/);
+        // Every onState schedules a render. Let them run while the fake socket is still installed.
+        await settle();
+      } finally {
+        // A render that runs after this test must not dial again with a token that is still fresh:
+        // it would start a stats interval nothing clears, and the file would never exit.
+        mod.state.detail = { ...mod.state.detail, dataPlane: null };
+        clearInterval(mod.state.liveStatsTimer);
+        mod.state.liveStatsTimer = null;
+        mod.state.live?.close?.();
+        mod.state.live = null;
+        g.WebSocket = original;
+        toasts.replaceChildren();
+      }
+    });
   });
 });
