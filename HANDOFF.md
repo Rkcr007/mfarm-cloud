@@ -5644,3 +5644,22 @@ when the feature is broken. See issues 37 and 38.
     - The `hashchange` wiring for the Runs address cannot be driven by the shim (its `window`
       listeners are discarded). It is checked after the deploy by loading a pasted link on the
       farm, and the result is recorded on #345.
+142. **THE LAST "CLEAN SNAPSHOT" STRINGS, FOUND ON THE FARM (#345).** 2026-12-05. #345.
+    - Verifying batches 1 and 2 on the lab showed the Apps subtitle still saying a release
+      "restores the clean snapshot". Four more strings said the same: the launch picker's "No build"
+      row and its caption, and the device card's summary and release note. All now say "reset to a
+      clean state".
+    - A test draws Apps, Launch, Devices and Fleet with a build and a held device, and fails on any
+      "snapshot" in prose. The `snapshot-reset` capability chip is the capability's own name and is
+      excluded.
+    - Found on the way: `#/devices` and `#/sessions` redirect to Fleet lenses (`LENS_FOR_ROUTE`),
+      so `screenDevices` and the `#/sessions` history page are drawn only by tests. Not removed here.
+    - Also verified on the lab (c2e6a99), before stopping it:
+      - The queued install toast was replaced by "Install completed" under one key.
+      - Relaunch wrote "Launched 1s ago" on the row, and Details showed the installed build's sha256.
+      - A screenshot opened the preview.
+      - The log pane counted 19 lines hidden by the level buttons.
+      - The release dialog and toast said "reset to a clean state".
+      - With one device held and one resetting, the Fleet said "Nothing is free right now: 1 in use,
+        1 resetting".
+      - A pasted `#/runs?status=…` link set the filter, both on a cold load and on `hashchange`.

@@ -2911,7 +2911,7 @@ function deviceCard(d) {
         class: `kindtag ${deviceKindOf(d)}`,
         title: isRealDevice(d)
           ? 'A physical handset on an agent host. Pinned to your organisation — it is never shared.'
-          : 'A virtual device. Reset to a clean snapshot between tenants.',
+          : 'A virtual device. Reset to a clean state between tenants.',
         text: isRealDevice(d) ? 'REAL DEVICE' : 'VIRTUAL DEVICE',
       }),
     ),
@@ -2950,7 +2950,7 @@ function deviceCard(d) {
         app
           ? h('p', { class: 'secondary', text: `${app.label || app.packageName} ${app.versionName || ''}`.trim() })
           : h('p', { class: 'help', text: 'Nothing installed in this session yet.' }),
-        h('p', { class: 'caption', text: 'Releasing restores the clean snapshot and removes the app and its data. The action log is kept.' }),
+        h('p', { class: 'caption', text: 'Releasing resets the device to a clean state and removes any app installed during the session. The action log is kept.' }),
       ),
       h('div', { class: 'row tight' },
         btn('View session', 'primary', () => go(`#/sessions/${held.id}`)),
@@ -5028,14 +5028,14 @@ function screenLaunch() {
           },
             h('span', { class: 'pick-main' },
               h('span', { class: 'pick-title', text: 'No build' }),
-              h('span', { class: 'pick-sub', text: 'Just the device, as the clean snapshot left it' }),
+              h('span', { class: 'pick-sub', text: 'Just the device, in its clean state' }),
             ),
           ),
           state.apps.map(buildPickRow),
         ),
         !state.apps.length
           ? h('p', { class: 'caption mt-sm', text: 'No builds uploaded yet. A device on its own is still useful — you can install one from the cockpit later.' })
-          : h('p', { class: 'caption mt-sm', text: 'Installed for this session only. Releasing the device restores the clean snapshot and removes it.' }),
+          : h('p', { class: 'caption mt-sm', text: 'Installed for this session only. Releasing the device resets it to a clean state and removes it.' }),
         app ? h('label', { class: 'row tight mt-md checkline' },
           h('input', {
             type: 'checkbox',
@@ -8510,7 +8510,8 @@ function appsSubtitle() {
     return `${builds}. You are holding ${deviceLabel(held)}, which does not declare app-install — the API will refuse install, launch and uninstall on it.`;
   }
   return `${builds}. You are holding ${deviceLabel(held)}, so any of these can go on the device right now. `
-    + 'Releasing the device restores the clean snapshot and removes whatever you installed.';
+    // "A clean state", not "the clean snapshot" (#345): a powerwash host has no snapshot to restore.
+    + 'Releasing the device resets it to a clean state and removes whatever you installed.';
 }
 
 /**
