@@ -9037,6 +9037,70 @@ describe('#364: what the eye is told, assistive tech is told too', () => {
    * A BRING-UP LINK TO NOTHING said "Bringing up a device" over the bring-up checklist and a Cancel
    * button. Found on the farm with `#/launch/not-a-session`.
    */
+  describe('leaving the console puts down what it was holding', () => {
+    const box = () => doc().getElementById('toasts');
+    const held = () => {
+      const closed: string[] = [];
+      mod.state.infraStream = { close: () => closed.push('infra stream') };
+      mod.state.live = { close: () => closed.push('live view') };
+      return closed;
+    };
+    const answer = (fn: (url: string) => unknown) => {
+      const real = (globalThis as any).fetch;
+      (globalThis as any).fetch = async (url: string) => fn(String(url));
+      return () => { (globalThis as any).fetch = real; };
+    };
+    const empty = () => { box().children.length = 0; };
+    // The handler awaits its logout request before it tears down.
+    const settle = () => new Promise((r) => setTimeout(r, 10));
+
+    /**
+     * Found on the farm by answering the page's requests with 401: the sign-in screen said "Your
+     * session ended", and a toast over it said "Lost the connection … Retrying", frozen, with nothing
+     * retrying. Infrastructure's event stream stayed open behind it.
+     */
+    test('a session that ends under a poll is not a lost connection, and closes the stream and the live view', async () => {
+      seed({ name: 'infra', lens: 'overview' });
+      empty();
+      let restore = answer(() => { throw new TypeError('Failed to fetch'); });
+      try {
+        await mod.pollOnce();
+        assert.match(textOf(box()), /Lost the connection to the farm/, 'a real network failure stopped saying so');
+      } finally { restore(); }
+
+      const closed = held();
+      restore = answer(() => ({ ok: false, status: 401, text: async () => '{"error":{"message":"unauthenticated"}}' }));
+      try {
+        await mod.pollOnce();
+        assert.equal(mod.state.me, null, 'the 401 did not end the session in the page');
+        assert.doesNotMatch(textOf(box()), /Lost the connection/, 'the sign-in screen said the connection was lost');
+        assert.deepEqual(closed.sort(), ['infra stream', 'live view']);
+      } finally {
+        restore();
+        empty();
+        seed({ name: 'fleet' });
+      }
+    });
+
+    test('Sign out closes the stream and the live view too', async () => {
+      seed({ name: 'infra', lens: 'overview' });
+      const closed = held();
+      const restore = answer(() => ({ ok: true, status: 200, text: async () => '{}' }));
+      try {
+        // At least one: other tests import fresh copies of the console, and each copy registers its
+        // own handler on the one shared element. This module's is among them.
+        assert.ok(doc().getElementById('signout').click() >= 1, 'Sign out has no handler');
+        await settle();
+        assert.equal(mod.state.me, null);
+        assert.deepEqual(closed.sort(), ['infra stream', 'live view']);
+      } finally {
+        restore();
+        empty();
+        seed({ name: 'fleet' });
+      }
+    });
+  });
+
   test('the dialog and the palette are modal, and the keyboard can skip to the page', async () => {
     const html = await readFile(join(PUBLIC, 'index.html'), 'utf8');
     const tag = (id: string) => html.match(new RegExp(`<[a-z]+[^>]*id="${id}"[^>]*>`))?.[0] || '';
