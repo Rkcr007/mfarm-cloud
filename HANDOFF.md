@@ -5752,3 +5752,14 @@ when the feature is broken. See issues 37 and 38.
     - **Not changed, the owner's decision:** caption and micro text sit at 2.2–3.8:1 in both themes,
       under WCAG AA's 4.5:1. The table is on #364. Phone width was not exercised: the window could
       not be resized from the harness.
+147. **LEAVING THE CONSOLE PUTS DOWN WHAT IT WAS HOLDING (#364).** 2026-12-05.
+    Found by answering the page's requests with 401 in the page (the real session was untouched).
+    The sign-in screen said "Your session ended", but:
+    - a toast over it said "Lost the connection to the farm … Retrying", frozen at "from 5s ago"
+      with nothing retrying. The poll's `catch` ran after `signedOut()` and read the 401 as a
+      network failure; it now returns when nobody is signed in;
+    - Infrastructure's event stream stayed open behind the sign-in screen, and neither way out
+      closed a cockpit's live connection to the device.
+    `leaveConsole()` is now the one teardown for both ways out (the session dying under the page,
+    and Sign out): polls, overlays, the infra stream, the live view and the connection toast.
+    Losing the network was already right: a keyed toast with the data's age, cleared on recovery.

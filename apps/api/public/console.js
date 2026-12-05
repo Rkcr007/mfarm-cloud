@@ -15510,6 +15510,9 @@ export async function pollOnce() {
     // render leaves nothing stale — it just leaves the DOM alone.
     if (pollSignature() !== before) render();
   } catch (err) {
+    // THE SESSION ENDED, THE CONNECTION DID NOT (#364). A 401 has already taken the person to the
+    // sign-in screen; "Lost the connection … Retrying" over it was false on both counts.
+    if (!state.me) return;
     /**
      * A FAILED POLL MUST NOT BLANK A WORKING PAGE. Never a skeleton, never an empty state — the
      * console keeps its last-known data and says how old it is.
@@ -15684,7 +15687,16 @@ function openSigninOverlay(which) {
   if (which === 'signin') $('email').focus();
 }
 
-function signedOut() {
+/**
+ * PUT DOWN EVERYTHING THE CONSOLE HOLDS FOR THE PERSON WHO JUST LEFT (#364).
+ *
+ * Both ways out — the session dying under the page, and Sign out — used to stop the polls and
+ * nothing else. Infrastructure's event stream stayed open behind the sign-in screen (a connection,
+ * and a payload the API recomputes every two seconds), a cockpit's live connection to the device
+ * kept streaming, and the "Lost the connection" toast stayed up over the sign-in form promising a
+ * retry that would never come.
+ */
+function leaveConsole() {
   state.me = null;
   state.csrf = null;
   state.detail = null;
@@ -15692,6 +15704,14 @@ function signedOut() {
   if (state.poll) { clearInterval(state.poll); state.poll = null; }
   if (state.tick) { clearInterval(state.tick); state.tick = null; }
   closeOverlays();
+  closeInfraStream();
+  closeLive();
+  clearToast('api-down');
+}
+
+/** The session ended underneath the page: password changed, removed from the org, another tab. */
+export function signedOut() {
+  leaveConsole();
   showSignin('Your session ended. Please sign in again.');
 }
 
@@ -15748,10 +15768,7 @@ for (const id of ['email', 'password']) {
 
 $('signout').addEventListener('click', async () => {
   try { await api('/v1/auth/logout', { method: 'POST' }); } catch { /* leaving anyway */ }
-  state.me = null;
-  state.csrf = null;
-  if (state.poll) { clearInterval(state.poll); state.poll = null; }
-  if (state.tick) { clearInterval(state.tick); state.tick = null; }
+  leaveConsole();
   showSignin();
 });
 
