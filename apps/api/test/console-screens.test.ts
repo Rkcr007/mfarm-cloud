@@ -3523,6 +3523,35 @@ describe('bring-up', () => {
   });
 
   /**
+   * #353, SEEN ON THE FARM: "Device ready" spun under two ticked steps, beside a phone already on
+   * screen. The socket attaching is what makes the session ACTIVE, and the worker reports it a
+   * heartbeat later, so for that beat the session still reads ALLOCATING.
+   */
+  describe('#353: the ready step follows the attach, and claims no restore', () => {
+    const step = (label: string) => findByText(mod.SCREENS.launching(), label, 'li');
+
+    test('a live view already up means the device is ready, before the session reads ACTIVE', () => {
+      at({ device: true, live: 'streaming' });
+      assert.ok(step('Device ready').className.split(/\s+/).includes('done'),
+        `"Device ready" is ${step('Device ready').className} under a ticked attach and live view`);
+    });
+
+    test('while it waits, it says what for, and no step mentions a restore', () => {
+      at({ device: true });
+      const ready = step('Device ready');
+      assert.ok(ready.className.split(/\s+/).includes('active'));
+      assert.match(textOf(ready), /Waiting for the device to confirm the connection/);
+      assert.doesNotMatch(textOf(mod.SCREENS.launching()), /Restoring/,
+        'the restore runs on release, never at allocation');
+    });
+
+    test('a refused socket does not count as ready', () => {
+      at({ device: true, live: 'failed' });
+      assert.ok(!step('Device ready').className.split(/\s+/).includes('done'));
+    });
+  });
+
+  /**
    * THE COST OF THE CONTINUITY RULE. The frame is deliberately never unmounted, so every attribute
    * the bring-up put on it is still there when the cockpit takes over. A leftover `data-beat="2"`
    * holds the chassis flat and the contact ellipse at zero — the device would arrive in the cockpit

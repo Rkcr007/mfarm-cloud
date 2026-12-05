@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { withTenant, withSystem } from '../../db.ts';
 import { allocate, release, queueStanding, type QueueStanding } from '../../allocator.ts';
 import { TUNNEL_CAPABILITY } from '@mfarm/protocol';
@@ -210,14 +210,21 @@ export async function sessionRoutes(app: FastifyInstance) {
   });
 
   async function createSession(
-    req: { body: CreateBody },
+    req: { body: CreateBody; principal?: FastifyRequest['principal'] },
     reply: FastifyReply,
     orgId: string,
     idemKey: string | null,
   ) {
     const alloc = await allocate({
       orgId,
-      userId: null,
+      /**
+       * WHO OPENED IT, when that is a person (#354). It was `null` for every caller, so
+       * `sessions.user_id` was never written and the list's holder join never found anyone: the
+       * Fleet said "A session is holding it" about a device the reader had just started, and could
+       * never say "in use by priya". An API key is not a person and stays null — which is the
+       * ordinary case, every CI run.
+       */
+      userId: req.principal?.kind === 'user' ? req.principal.userId : null,
       region: req.body.region,
       platform: req.body.platform,
       tier: req.body.tier ?? null,

@@ -300,6 +300,37 @@ describe('the sessions list carries the holder and the lease', () => {
   });
 
   /**
+   * #354: AND A PERSON IS GIVEN THEIRS. The test above was the only holder test, and it opened its
+   * session with a key, so `holder: null` passed for the right reason while the route passed
+   * `userId: null` for EVERY caller. On the farm the Fleet called a device the admin had just
+   * started "A session is holding it". Signed in for real, the way the console opens a session.
+   */
+  test('a session a signed-in person opens names them as its holder', async () => {
+    await clearDevices();
+    await seedDevices(1);
+    const email = `holder-${randomUUID()}@example.test`;
+    const password = 'a-long-enough-password';
+    await withSystem(async (c) => {
+      const u = (await c.query('INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id',
+        [email, await hashPassword(password)])).rows[0].id;
+      await c.query(`INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgA, u]);
+    });
+    const login = await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email, password } });
+    assert.equal(login.statusCode, 200, login.body);
+    const cookie = String(login.headers['set-cookie']).split(';')[0];
+
+    const created = await app.inject({
+      method: 'POST', url: '/v1/sessions', headers: { cookie, 'x-mfarm-csrf': login.json().csrfToken },
+      payload: { region: REGION, platform: 'android' },
+    });
+    assert.equal(created.statusCode, 201, created.body);
+
+    const list = await app.inject({ method: 'GET', url: '/v1/sessions', headers: auth(keyA) });
+    const row = list.json().sessions.find((x: { id: string }) => x.id === created.json().session.id);
+    assert.equal(row.holder, email, 'the person who opened it is not named, so the Fleet cannot say who has it');
+  });
+
+  /**
    * AND THE HOLDER STAYS INSIDE THE ORG. The join reaches `users`, which is a table another tenant
    * also has rows in — so this asserts the thing that would be a genuine disclosure if row-level
    * security ever stopped covering the sessions list.

@@ -14,8 +14,8 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -93,19 +93,72 @@ describe('a device host is the machine whose control plane is somewhere else', (
   });
 });
 
+/**
+ * THE BOOT UNIT, RUN — #352.
+ *
+ * `mfarm-farm.service` was `failed` on every boot of the rebuilt farm's device host: farm-up.sh
+ * checked for Docker before it asked whether this machine is a device host, and a device host built
+ * from zero has no Docker. The test this replaces compared two LINE NUMBERS (guard above the backup
+ * policy), which stayed true while the guard sat below the Docker check. So the script is run here,
+ * from a copy of the repo's layout, on PATH stubs that say "Linux" and have a Docker that does not
+ * answer — the state of a real device host.
+ */
+function runFarmUp({ workerEnv, kvm = true }) {
+  const root = mkdtempSync(join(tmpdir(), 'mfarm-farmup-'));
+  const deploy = join(root, 'deploy');
+  mkdirSync(join(deploy, 'lib'), { recursive: true });
+  copyFileSync(join(here, 'farm-up.sh'), join(deploy, 'farm-up.sh'));
+  copyFileSync(lib, join(deploy, 'lib', 'host-role.sh'));
+  if (workerEnv) {
+    mkdirSync(join(deploy, '.state'), { recursive: true });
+    writeFileSync(join(deploy, '.state', 'worker.env'), workerEnv);
+  }
+  const kvmPath = join(root, 'kvm');
+  if (kvm) writeFileSync(kvmPath, '');
+
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const stub = (name, body) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  stub('uname', 'echo Linux');
+  // A Docker that is on PATH and will not answer. "Not installed" cannot be staged portably: CI's
+  // runner has a real docker in /usr/bin. Either way the old script died in the preflight.
+  stub('docker', 'exit 1');
+
+  const run = spawnSync('bash', [join(deploy, 'farm-up.sh')], {
+    encoding: 'utf8',
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, MFARM_KVM_NODE: kvmPath },
+  });
+  return { status: run.status, out: run.stdout + run.stderr, deploy };
+}
+
+describe('farm-up.sh decides which machine it is on before anything a control plane needs', () => {
+  test('a device host with no Docker stops cleanly, so its boot unit is not red on every boot', () => {
+    const { status, out } = runFarmUp({ workerEnv: 'REGION=lab\nCONTROL_PLANE_URL=https://farm.example.test\n' });
+    assert.equal(status, 0, out);
+    assert.match(out, /Device host/);
+    assert.doesNotMatch(out, /FAILED/);
+  });
+
+  test('a device host gets none of the control plane’s secrets or passwords', () => {
+    const { deploy } = runFarmUp({ workerEnv: 'CONTROL_PLANE_URL=https://farm.example.test\n' });
+    assert.equal(existsSync(join(deploy, 'secrets', 'session_signing_key.pem')), false,
+      'a session signing key was minted on the machine that runs tenants’ apps');
+    assert.equal(existsSync(join(deploy, '.env')), false, 'a deploy/.env with Postgres passwords was written');
+  });
+
+  test('a control plane still refuses to start without a working Docker', () => {
+    // No worker.env: this machine's control plane is here, so Docker is its business.
+    const { status, out } = runFarmUp({ workerEnv: null });
+    assert.equal(status, 1);
+    assert.match(out, /docker/);
+  });
+});
+
 describe('farm-up.sh asks before it decides anything for a control plane', () => {
   const script = readFileSync(join(here, 'farm-up.sh'), 'utf8');
-  const lines = script.split('\n');
-  const lineOf = (re) => lines.findIndex((l) => re.test(l));
-
-  test('the device-host exit comes before the backup policy it used to die on', () => {
-    const guard = lineOf(/^if mfarm_is_device_host /);
-    const backup = lineOf(/BACKUP_BUCKET:-\}" \] \|\| die/);
-    assert.ok(guard > 0, 'the device-host guard is gone');
-    assert.ok(backup > 0, 'the backup preflight is gone');
-    assert.ok(guard < backup,
-      "a device host must stop BEFORE the control plane's backup policy, which is not its decision");
-  });
 
   test('the control-plane host still has its own early exit', () => {
     assert.match(script, /if \[ ! -e \/dev\/kvm \]/,

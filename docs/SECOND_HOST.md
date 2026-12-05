@@ -171,10 +171,14 @@ had been typed on the box and nothing in the repo carried it. Pass `CF_RESET_MOD
 a host that serves Appium and that nobody watches: it recycles in ~10 s instead of ~40–80 s. The
 installer refuses any other value, because the agent reads anything but `powerwash` as `snapshot`.
 
-**`install-farm-service.sh` is the step people skip**, and the symptom arrives a week later: the
-host reboots, the devices do not come back, and the console shows a host that beats with no devices
-on it. Installing it **from the repo** rather than editing it on the box is D20: the unit existed
-only on the VM and had drifted to declaring `CF_INSTANCES=2` on a host running four.
+**What brings the devices back after a reboot is the worker unit**, `mfarm-worker.service`, which
+`install-worker-service.sh` enables. The boot unit that `install-farm-service.sh` installs runs
+`farm-up.sh`, and on a device host that script sees one and exits without doing anything (#352). So
+on a device host the boot unit is optional. This page used to call it "the step people skip" and
+say the devices would not come back without it. On 2026-12-05 the rebuilt lab's boot unit failed on
+every boot (D112) and both devices came back anyway. If you install it, install it **from the repo**
+rather than editing it on the box. That is D20: the unit existed only on the VM and had drifted to
+declaring `CF_INSTANCES=2` on a host running four.
 
 ## 5. Tell your laptop there are two
 

@@ -5245,14 +5245,24 @@ function bringupSteps(sess) {
     sess?.deviceId ? 'done' : (queued ? 'active' : 'active'),
     queued ? queueNote() : (sess?.deviceId ? (device ? deviceName(device) : short(sess.deviceId)) : null)));
 
+  /**
+   * READY WHEN THE SESSION IS ACTIVE, OR WHEN THE SOCKET THAT MAKES IT ACTIVE HAS ATTACHED (#353).
+   *
+   * The two are one fact seen from two places. A client attaching is what turns ALLOCATING into
+   * ACTIVE (migration 017), but the worker reports the attach on its next heartbeat, so the control
+   * plane learns it up to a beat after this page does. Reading only the session left this step
+   * spinning under two ticked steps that depend on it, beside a phone already on screen.
+   *
+   * AND NOTHING IS RESTORED HERE. The subtitle used to say "Restoring the clean snapshot" on any
+   * device that could. The allocator hands out only a READY device; the restore runs on RELEASE,
+   * while the device reads CLEANING. An ALLOCATING session is waiting for a client to attach, so
+   * that is what it says.
+   */
+  const attached = ATTACHED.has(state.liveState);
+  const ready = sess?.state === 'ACTIVE' || (attached && LIVE_SESSION_STATES.has(sess?.state));
   steps.push(bringupStep('ready', 'Device ready',
-    sess?.state === 'ACTIVE' ? 'done' : (sess?.deviceId ? 'active' : 'pending'),
-    // A snapshot is restored only on a device that has one (D64): a handset is waiting for its
-    // agent, not restoring anything.
-    sess?.state === 'ALLOCATING'
-      ? ((device?.capabilities || []).includes('snapshot-reset') || !device
-        ? 'Restoring the clean snapshot' : 'Waiting for the device to confirm it is ready')
-      : null));
+    ready ? 'done' : (sess?.deviceId ? 'active' : 'pending'),
+    !ready && sess?.state === 'ALLOCATING' ? 'Waiting for the device to confirm the connection' : null));
 
   /**
    * Attaching is its OWN step, separate from streaming, and the separation was earned.
@@ -5263,7 +5273,6 @@ function bringupSteps(sess) {
    * failure with a real message, was silently hidden behind that word.
    */
   const attachFailed = state.liveState === 'failed' || state.liveState === 'unrouted';
-  const attached = ATTACHED.has(state.liveState);
   steps.push(bringupStep('attach', 'Attaching to the device',
     attached ? 'done' : attachFailed ? 'failed' : sess?.deviceId ? 'active' : 'pending',
     attachFailed ? state.liveDetail : null));
