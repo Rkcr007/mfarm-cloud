@@ -5631,3 +5631,16 @@ when the feature is broken. See issues 37 and 38.
       duplicated "Could not add" toast was already fixed by #332.
     - `test/dom-shim.ts` now matches an exact `[data-…="…"]` selector. Without that, a keyed toast's
       `querySelector(…)?.remove()` removed nothing, so the toast tests could not fail.
+141. **APPS, CAPTURES, RUNS AND HEALTH SHOW WHAT THEY HAVE (#345, BATCH 2).** 2026-12-05. #328, #345.
+    - Apps: **Details** is on every row, so the sha256 and versionCode of the build actually on the
+      device can be read. The row says how the last launch went (launched, queued, or failed with the
+      worker's reason). A launch older than a reinstall is not shown.
+    - Cockpit: a captured screenshot opens a preview instead of downloading at once; **Download** is
+      in the preview.
+    - Runs: the filter chips carry `aria-pressed`, and the filter is in the address
+      (`#/runs?status=failed&q=4471`), replaced rather than pushed, as the AI list's is. A bare
+      `#/runs` keeps the filter it was left with and writes it into the address (`syncRunsFilter`).
+    - Health: a "Recent failures" row opens the session it happened in.
+    - The `hashchange` wiring for the Runs address cannot be driven by the shim (its `window`
+      listeners are discarded). It is checked after the deploy by loading a pasted link on the
+      farm, and the result is recorded on #345.

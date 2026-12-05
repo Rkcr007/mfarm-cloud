@@ -8554,3 +8554,145 @@ describe('#345: the console says only what is true', () => {
     });
   });
 });
+
+/**
+ * #345, batch 2: Apps, the cockpit's captures, Runs and Health. Each was a control that hid
+ * something it had, or a page that could not be linked to as it was shown.
+ */
+describe('#345: Apps, captures, Runs and Health', () => {
+  const now = () => new Date().toISOString();
+  const act = (over: Record<string, unknown>) => ({
+    id: `a-${Math.random()}`, appId: 'app-1', deviceId: 'dev-1', sessionId: 'sess-1',
+    requestedAt: now(), finishedAt: now(), ...over,
+  });
+  const appsRow = (actions: unknown[]) => {
+    seed({ name: 'apps' });
+    mod.state.apps = [{ ...mod.state.apps[0], versionCode: 7, sha256: 'ab'.repeat(32) }];
+    mod.state.actions = actions;
+    mod.state.appDetails = null;
+    return mod.SCREENS.apps();
+  };
+
+  describe('an Apps row keeps Details whatever the build’s state', () => {
+    test('an installed build offers Details beside Relaunch and Uninstall', () => {
+      const tree = appsRow([act({ kind: 'install', state: 'DONE' })]);
+      assert.ok(findByText(tree, 'Relaunch'));
+      const details = findByText(tree, 'Details');
+      assert.ok(details, 'the build on the device is the one whose sha256 could not be read');
+      details.click();
+      assert.equal(mod.state.appDetails, 'app-1');
+      assert.match(textOf(mod.SCREENS.apps()), /versionCode 7 · sha256 abababab/);
+    });
+
+    test('a failed install offers Details beside Retry', () => {
+      const tree = appsRow([act({ kind: 'install', state: 'FAILED', error: 'INSTALL_FAILED_OLDER_SDK' })]);
+      assert.ok(findByText(tree, 'Retry'));
+      assert.ok(findByText(tree, 'Details'));
+    });
+  });
+
+  describe('Relaunch says on the row how the launch went', () => {
+    test('a launch that worked', () => {
+      const text = textOf(appsRow([act({ kind: 'launch', state: 'DONE' }), act({ kind: 'install', state: 'DONE' })]));
+      assert.match(text, /Launched just now|Launched \d/);
+    });
+
+    test('a launch the worker refused, with its reason', () => {
+      const text = textOf(appsRow([
+        act({ kind: 'launch', state: 'FAILED', error: 'Activity not found' }),
+        act({ kind: 'install', state: 'DONE' }),
+      ]));
+      assert.match(text, /Launch failed/);
+      assert.match(text, /Activity not found/);
+      assert.match(text, /Installed on/, 'a failed launch does not take the build off the device');
+    });
+
+    test('a launch still queued', () => {
+      assert.match(textOf(appsRow([act({ kind: 'launch', state: 'PENDING', finishedAt: null }), act({ kind: 'install', state: 'DONE' })])),
+        /Launch queued/);
+    });
+
+    test('a launch older than a reinstall says nothing about the build now on the device', () => {
+      const text = textOf(appsRow([act({ kind: 'install', state: 'DONE' }), act({ kind: 'launch', state: 'FAILED', error: 'old' })]));
+      assert.doesNotMatch(text, /Launch failed|Launched/);
+    });
+  });
+
+  test('a captured screenshot enlarges when clicked, and downloads from the preview', () => {
+    seed({ name: 'cockpit', id: 'sess-1' });
+    mod.state.dock = 'evidence';
+    mod.state.shots = [{ takenAt: '2026-12-05T06:00:00.000Z', contentType: 'image/png', data: 'AAAA', url: 'data:image/png;base64,AAAA' }];
+    try {
+      const shot = findByClass(mod.SCREENS.cockpit(), 'shot');
+      assert.ok(shot, 'the capture is on the page');
+      assert.equal(shot.tagName, 'BUTTON', 'a link with download saved a file on the first click');
+      shot.click();
+      const dialog = (globalThis as any).document.getElementById('dialog');
+      assert.equal(dialog.hidden, false);
+      assert.ok(findByClass(dialog, 'shot-full'), 'the preview shows the image large');
+      const dl = findByText(dialog, 'Download', 'a');
+      assert.ok(dl, 'download is still one press away');
+      assert.match(dl.getAttribute('download') ?? dl.download, /^mfarm-2026-12-05T06-00-00-000Z\.png$/);
+    } finally {
+      mod.state.shots = [];
+    }
+  });
+
+  describe('the Runs filter is announced and addressable', () => {
+    test('the lit chip says it is pressed, and the others say they are not', () => {
+      seed({ name: 'runs' });
+      mod.state.runsQuery = { ...mod.state.runsQuery, status: 'failed', q: '' };
+      const tree = mod.SCREENS.runs();
+      assert.equal(findByText(tree, 'Failed').getAttribute('aria-pressed'), 'true');
+      assert.equal(findByText(tree, 'Passed').getAttribute('aria-pressed'), 'false');
+    });
+
+    test('a pasted link sets the filter, and a bad status is ignored', () => {
+      seed({ name: 'runs' });
+      mod.state.runsQuery = { ...mod.state.runsQuery, status: '', q: '' };
+      const route = mod.parseHash('#/runs?status=failed&q=4471');
+      assert.equal(route.name, 'runs');
+      assert.equal(mod.syncRunsFilter(route.intent), true, 'the filter changed, so the list must be fetched');
+      assert.equal(mod.state.runsQuery.status, 'failed');
+      assert.equal(mod.state.runsQuery.q, '4471');
+      assert.equal(mod.syncRunsFilter(route.intent), false, 'nothing changed the second time');
+      mod.syncRunsFilter({ status: 'bogus' });
+      assert.equal(mod.state.runsQuery.status, '');
+    });
+
+    test('a bare #/runs keeps the filter and writes it into the address', () => {
+      seed({ name: 'runs' });
+      mod.state.runsQuery = { ...mod.state.runsQuery, status: 'passed', q: 'nightly' };
+      (globalThis as any).location.hash = '#/runs';
+      assert.equal(mod.syncRunsFilter({}), false);
+      assert.equal((globalThis as any).location.hash, '#/runs?status=passed&q=nightly');
+    });
+
+    test('pressing a chip writes the address', async () => {
+      const real = (globalThis as any).fetch;
+      (globalThis as any).fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ runs: [] }) });
+      try {
+        seed({ name: 'runs' });
+        mod.state.runsQuery = { ...mod.state.runsQuery, status: '', q: '' };
+        (globalThis as any).location.hash = '#/runs';
+        findByText(mod.SCREENS.runs(), 'Live').click();
+        assert.equal((globalThis as any).location.hash, '#/runs?status=live');
+        await new Promise((r) => setImmediate(r));
+      } finally {
+        (globalThis as any).fetch = real;
+        mod.state.runsQuery = { ...mod.state.runsQuery, status: '', q: '' };
+      }
+    });
+  });
+
+  test('a Health failure opens the session it happened in', () => {
+    seed({ name: 'health' });
+    // `seed` does not reset hosts, and an earlier test leaves a partial one that Machines cannot draw.
+    mod.state.hosts = { list: [], rate: null, loaded: true, failed: false };
+    mod.state.actions = [act({ kind: 'install', state: 'FAILED', error: 'INSTALL_FAILED_OLDER_SDK', sessionId: 'sess-9' })];
+    const open = findByText(mod.SCREENS.health(), 'Open the session');
+    assert.ok(open, 'the row named a failure and offered no way to its log');
+    open.click();
+    assert.equal((globalThis as any).location.hash, '#/sessions/sess-9');
+  });
+});

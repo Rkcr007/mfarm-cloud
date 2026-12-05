@@ -944,6 +944,8 @@ function timeline(items) {
     h('li', { class: it.tone || '' },
       h('p', { class: 'tl-title', text: it.title }),
       it.note ? h('p', { class: 'tl-note', text: it.note }) : null,
+      // One way onward at most, e.g. the session a failure happened in.
+      it.action ? h('p', { class: 'tl-act' }, btn(it.action.label, 'tiny ghost', it.action.onclick)) : null,
     )));
 }
 
@@ -2143,6 +2145,8 @@ export function parseHash(hash = location.hash) {
   // `#/runs/<id>` takes either half of a run's identity — the uuid, or the name the suite gave it.
   // The API resolves both, so a person can paste a CI build number straight into the URL.
   if (name === 'runs' && id) return { name: 'run', id: decodeURIComponent(id) };
+  // The list's filter rides in the query (#345); see `syncRunsFilter`.
+  if (name === 'runs') return { name: 'runs', id: null, intent };
   // `#/launch` picks; `#/launch/<sessionId>` watches one come up. The session id is in the URL so
   // that a reload mid-bring-up rejoins the same session rather than allocating a second device.
   if (name === 'launch' && id) return { name: 'launching', id };
@@ -2173,6 +2177,9 @@ function setRoute() {
   // The AI list's address WITH its filters, so every way back to it — the run page's Back, the
   // Runs tab, Esc — returns to the list as it was left rather than to an unfiltered one.
   if (state.route.name === 'ai' && state.route.lens === 'runs') state.ai.listHash = location.hash || '#/ai';
+  if (state.route.name === 'runs' && syncRunsFilter(state.route.intent)) {
+    void refreshRuns().then(render).catch(() => {});
+  }
   return state.route;
 }
 
@@ -6667,12 +6674,33 @@ function vitalsCard() {
   );
 }
 
+/** A captured screenshot at a size somebody can read, with its download beside it (#345). */
+function shotPreview(s) {
+  const d = $('dialog');
+  fill(d,
+    h('h2', { id: 'dialog-title', text: 'Screenshot' }),
+    h('p', { class: 'help mt-xs', text: `Taken ${when(s.takenAt)}. Kept in this tab only.` }),
+    h('img', { class: 'shot-full mt-md', src: s.url, alt: `Screenshot at ${s.takenAt}` }),
+    h('div', { class: 'row end mt-xl' },
+      h('a', { class: 'btn ghost', href: s.url, download: `mfarm-${s.takenAt.replace(/[:.]/g, '-')}.png` }, 'Download'),
+      btn('Done', 'primary', closeOverlays),
+    ),
+  );
+  d.hidden = false;
+  $('scrim').hidden = false;
+  openedDialog();
+  d.querySelector('.btn.primary')?.focus();
+}
+
 function capturesCard() {
   if (!state.shots.length) return null;
   return card('Captured this session', { aside: h('span', { class: 'caption', text: `${state.shots.length}` }) },
-    h('div', { class: 'shotstrip' }, state.shots.map((s) => h('a', {
-      class: 'shot', href: s.url, download: `mfarm-${s.takenAt.replace(/[:.]/g, '-')}.png`,
-      title: `${s.takenAt} — click to download`,
+    // A click ENLARGES (#345). It used to download at once, so the only way to read a 56px
+    // thumbnail was to save a file first. Download is one press away, in the preview.
+    h('div', { class: 'shotstrip' }, state.shots.map((s) => h('button', {
+      class: 'shot', type: 'button', title: `${s.takenAt} — click to enlarge`,
+      'aria-label': `Enlarge the screenshot taken at ${s.takenAt}`,
+      onclick: () => shotPreview(s),
     }, h('img', { src: s.url, alt: `Screenshot at ${s.takenAt}` })))),
     /**
      * WHAT IS TRUE, AND NOTHING ELSE (#336). This said "There is no artifact store yet", which
@@ -8503,6 +8531,21 @@ function buildRow(a) {
   const pending = !on && last?.state === 'PENDING' ? last : null;
   const failed = !on && last?.state === 'FAILED' ? last : null;
 
+  /**
+   * WHAT THE LAST LAUNCH DID, ON THE ROW (#345). Relaunch used to answer only with a toast, so the
+   * row looked the same whether the app had opened or the worker had refused. The newest install
+   * or launch of this build on the held session decides: a launch older than a reinstall says
+   * nothing about the build now on the device.
+   */
+  const latest = on
+    ? state.actions.find((x) => x.appId === a.id && x.sessionId === held.id && (x.kind === 'launch' || x.kind === 'install'))
+    : null;
+  const launch = latest?.kind === 'launch' ? latest : null;
+  const launchNote = !launch ? null
+    : launch.state === 'PENDING' ? { tone: 'warn', text: 'Launch queued for the worker’s next heartbeat' }
+      : launch.state === 'DONE' ? { tone: 'ok', text: `Launched ${ago(launch.finishedAt || launch.requestedAt)}` }
+        : { tone: 'bad', text: `Launch failed ${ago(launch.finishedAt || launch.requestedAt)}`, error: launch.error || 'The worker reported no reason.' };
+
   const status = on ? { tone: 'ok', text: `Installed on ${deviceLabel(held)}` }
     : pending ? { tone: 'warn', text: 'Queued for the worker’s next heartbeat' }
       : failed ? { tone: 'bad', text: `Install failed ${ago(failed.finishedAt || failed.requestedAt)}`, error: failed.error }
@@ -8514,6 +8557,9 @@ function buildRow(a) {
     title: held && !canInstall ? 'This device does not declare app-install' : null,
   };
   const detailsOpen = state.appDetails === a.id;
+  // On every row (#345). It used to be the second button only while nothing was installed, so the
+  // sha256 and versionCode of the build actually ON the device were the ones you could not read.
+  const details = btn(detailsOpen ? 'Hide details' : 'Details', 'ghost', () => { state.appDetails = detailsOpen ? null : a.id; render(); });
   const [primary, secondary] = on
     ? [btn('Relaunch', 'primary', () => runAction(a, 'launch'), gate),
        btn('Uninstall', 'ghost', () => runAction(a, 'uninstall'), gate)]
@@ -8521,7 +8567,7 @@ function buildRow(a) {
       ? [btn('Retry', 'danger', () => runAction(a, 'install'), gate),
          btn('Read the error', 'ghost', () => installErrorDialog(a, failed))]
       : [btn('Install', 'primary', () => runAction(a, 'install'), { ...gate, disabled: gate.disabled || Boolean(pending) }),
-         btn(detailsOpen ? 'Hide details' : 'Details', 'ghost', () => { state.appDetails = detailsOpen ? null : a.id; render(); })];
+         null];
 
   // `appsrow` beside `buildrow`: the Health and Infrastructure lists wear `buildrow` too, as flex rows.
   return h('div', { class: 'buildrow appsrow' },
@@ -8540,8 +8586,15 @@ function buildRow(a) {
       // The worker's own words, rendered as TEXT — this string came off a device via adb and is the
       // most attacker-influenced value on the page.
       status.error ? h('code', { class: 'build-error', text: status.error }) : null,
+      launchNote
+        ? h('span', { class: 'row tight' },
+            h('span', { class: `dot ${launchNote.tone}` }),
+            h('span', { class: 'caption', text: launchNote.text }))
+        : null,
+      // Text, for the same reason as the install error above: it came off a device.
+      launchNote?.error ? h('code', { class: 'build-error', text: launchNote.error }) : null,
     ),
-    h('div', { class: 'rowactions' }, primary, secondary),
+    h('div', { class: 'rowactions' }, primary, secondary, details),
     detailsOpen
       ? h('p', { class: 'build-meta build-details', text: [
           a.versionCode == null ? null : `versionCode ${a.versionCode}`,
@@ -8906,6 +8959,7 @@ function runsFilterBar() {
       runSearchTimer = setTimeout(async () => {
         state.runsQuery.q = runSearchInput.value.trim();
         state.runsQuery.cursor = null;
+        writeRunsHash();
         await refreshRuns();
         render();
       }, 250);
@@ -8920,6 +8974,7 @@ function runsFilterBar() {
         // Pressing the active chip clears it, so the filter needs no separate "all" affordance.
         state.runsQuery.status = state.runsQuery.status === value ? '' : value;
         state.runsQuery.cursor = null;
+        writeRunsHash();
         await refreshRuns();
         render();
       });
@@ -8928,17 +8983,53 @@ function runsFilterBar() {
     // The only thing that varies per render. Written directly rather than by rebuilding, which is
     // the whole point of keeping the element.
     el.className = state.runsQuery.status === value ? 'btn tiny' : 'btn tiny ghost';
+    // Which filter is on, for a screen reader too (#345): the lit chip was colour alone.
+    el.setAttribute('aria-pressed', String(state.runsQuery.status === value));
     return el;
   };
 
   return h('div', { class: 'row between mb-gap' },
     h('div', { class: 'row tight' }, runSearchInput),
-    h('div', { class: 'row tight' },
-      chip('failed', 'Failed'),
-      chip('passed', 'Passed'),
-      chip('not-reported', 'Not reported'),
-      chip('live', 'Live')),
+    h('div', { class: 'row tight', role: 'group', 'aria-label': 'Show only' },
+      RUN_FILTERS.map(([value, label]) => chip(value, label))),
   );
+}
+
+/**
+ * THE RUNS FILTER IS IN THE ADDRESS (#345) — `#/runs?status=failed&q=4471` — as the AI list's is,
+ * so a reload or a pasted link shows the same list. REPLACED, never pushed: a filter is a way of
+ * looking at the page, and pushing made Back step through every chip pressed.
+ */
+const RUN_FILTERS = [['failed', 'Failed'], ['passed', 'Passed'], ['not-reported', 'Not reported'], ['live', 'Live']];
+
+export function runsHash(q = state.runsQuery) {
+  const qs = new URLSearchParams();
+  if (q.status) qs.set('status', q.status);
+  if (q.q) qs.set('q', q.q);
+  const query = qs.toString();
+  return `#/runs${query ? `?${query}` : ''}`;
+}
+
+function writeRunsHash() {
+  if (state.route.name === 'runs' && location.hash !== runsHash()) history.replaceState(null, '', runsHash());
+}
+
+/**
+ * On arrival at `#/runs`. A query in the address wins, because somebody pasted or reloaded it. A
+ * bare `#/runs` — the sidebar, a breadcrumb, Back from a run — keeps the filter the list was left
+ * with and writes it into the address, so the two never disagree. Returns whether the filter
+ * changed, so the caller knows to fetch.
+ */
+export function syncRunsFilter(intent = {}) {
+  const rq = state.runsQuery;
+  if (!Object.keys(intent).length) { writeRunsHash(); return false; }
+  const status = RUN_FILTERS.some(([k]) => k === intent.status) ? intent.status : '';
+  const q = String(intent.q || '').trim();
+  if (status === rq.status && q === rq.q) return false;
+  rq.status = status;
+  rq.q = q;
+  rq.cursor = null;
+  return true;
 }
 
 function screenRuns() {
@@ -11768,6 +11859,10 @@ function screenHealth() {
                 tone: 'bad',
                 title: `${KIND_LABEL[a.kind] || a.kind} ${appById(a.appId)?.packageName || short(a.appId)}`,
                 note: `${a.error || 'no reason reported'} · ${ago(a.finishedAt || a.requestedAt)}`,
+                // The failure happened in a session, and that session's page has its log (#345).
+                action: a.sessionId
+                  ? { label: 'Open the session', onclick: () => go(`#/sessions/${encodeURIComponent(a.sessionId)}`) }
+                  : null,
               })))
             /**
              * THE SCOPE WORD IS THE WHOLE POINT. This card reads app actions, so on a farm whose
