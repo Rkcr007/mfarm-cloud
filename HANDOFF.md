@@ -5604,3 +5604,11 @@ when the feature is broken. See issues 37 and 38.
     - D114 (#354): a session opened by a signed-in person records them, so Fleet can name the holder.
     - #355 asks the owner whether "Your sessions" should mean the person's own sessions or the org's.
       It is not changed until that is decided.
+139. **"KEEP UNTIL DELETED" IS BOUNDED BY THE FARM (D115).** 2026-12-05. #328, #342.
+    - Decided by applying the issue's recommended answer, after the owner handed these items over:
+      the operator's ceiling bounds every org's choice, which is what migration 046 said it was for.
+    - Migration 072: with the sweep off, `artifact_record` stamps `now() + p_ttl`, the farm's limit
+      for that kind (14 days for a log, 3 for a video), instead of no expiry.
+    - The Settings chip is now "the farm's limit". The aside and toast say how many days.
+    - Not backfilled: rows already written with no expiry keep it, because the ceiling lives in the
+      API's environment, not in the database.
