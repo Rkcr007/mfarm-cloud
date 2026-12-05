@@ -5586,3 +5586,21 @@ when the feature is broken. See issues 37 and 38.
       `heldSession()` stays for actions that need one device (Apps installs onto it).
     - "Held" still means held by this org, not by this person; the card says "Your sessions"
       as it always said "Your session". Whether a person should see only their own is not decided.
+138. **THE FIXES, WATCHED ON HARDWARE, AND THREE MORE (D112–D114).** 2026-12-05. #328, #352–#355.
+    - With the lab started, the #328 fixes were checked in Chrome on a real device:
+      - the live view after a powerwash (D103, now closed on the lab too);
+      - a cockpit re-entered after its token expired;
+      - the captured log, and Release's captions;
+      - the Connect tab's addresses;
+      - two held devices;
+      - the device page refreshing itself;
+      - quarantine, recovery, and the host-return row in the history;
+      - the inline dialog error.
+    - D112 (#352): `farm-up.sh` decides the host's role before it checks Docker or mints secrets, so a
+      device host's boot unit stops failing every boot. `SECOND_HOST.md` no longer calls that unit
+      what brings devices back: the worker unit does.
+    - D113 (#353): the launch checklist's "Device ready" follows the attach, and no longer claims a
+      snapshot restore at allocation.
+    - D114 (#354): a session opened by a signed-in person records them, so Fleet can name the holder.
+    - #355 asks the owner whether "Your sessions" should mean the person's own sessions or the org's.
+      It is not changed until that is decided.

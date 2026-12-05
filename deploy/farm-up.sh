@@ -57,6 +57,40 @@ warn() { printf '\033[33m    WARNING: %s\033[0m\n' "$*" >&2; }
 say "Preflight"
 
 [ "$(uname -s)" = "Linux" ] || die "Cuttlefish needs Linux; this is $(uname -s). The farm runs on the box, not on a laptop."
+
+# ---------------------------------------------------------------- a device host stops here
+#
+# SINCE THE SPLIT (ADR-0006) THIS SCRIPT RUNS ON TWO KINDS OF MACHINE, and only one of them owns a
+# control plane. Everything below this block is the control plane's: Docker, the secrets, the
+# database, the backup policy. A device host's devices belong to the worker unit
+# (deploy/install-worker-service.sh), so on a device host this script has nothing to do.
+#
+# IT HAS MOVED UP TWICE. It started at section 5 and the boot unit died on the backup policy; it
+# moved to just after the secrets, and the boot unit died on Docker instead (#352). The rebuilt
+# farm's device host had no Docker, because nothing a device host runs needs it, so
+# `mfarm-farm.service` was red on every boot. The old position also minted a signing key, the
+# metrics and Grafana secrets and a deploy/.env full of Postgres passwords on the machine that runs
+# tenants' apps. So the role is decided first, before anything a control plane needs is checked or
+# created.
+#
+# THE DECISION ITSELF LIVES IN deploy/lib/host-role.sh, and why it is a function in another file is
+# written there at length. The short version, because it cost two fixes: the first guard read
+# CONTROL_PLANE_URL out of "$ENV_FILE", which has never contained it — the worker's URL is written
+# to deploy/.state/worker.env by install-worker-service.sh. Its test asserted the guard's line
+# number rather than its behaviour, so guard and test were wrong in the same direction and agreed
+# with each other. Only a watched boot disagreed.
+#
+# `MFARM_KVM_NODE` is for deploy/farm-up.test.mjs, which runs this script on a machine with no
+# /dev/kvm. Nothing else sets it.
+. "$DEPLOY_DIR/lib/host-role.sh"
+if mfarm_is_device_host "$DEPLOY_DIR" "${MFARM_KVM_NODE:-/dev/kvm}"; then
+  say "Device host"
+  note "this machine has /dev/kvm, and a control plane at $(mfarm_control_plane_url "$DEPLOY_DIR") that is not here"
+  note "the worker unit (deploy/install-worker-service.sh) owns the devices on this host"
+  note "nothing here needs Docker, secrets or BACKUP_BUCKET: those belong to the machine holding the database"
+  exit 0
+fi
+
 command -v docker >/dev/null || die "docker not found — apt-get install -y docker.io docker-compose-v2"
 docker info >/dev/null 2>&1 || die "cannot talk to the docker daemon (are you in the docker group? try: newgrp docker)"
 # Version, not presence. Ubuntu 24.04's `apt-get install nodejs` gives 18.x, which has no native
@@ -134,26 +168,7 @@ if [ ! -f "$ENV_FILE" ]; then
 fi
 set -a; . "$ENV_FILE"; set +a
 
-# ---------------------------------------------------------------- a device host stops here
-#
-# SINCE THE SPLIT (ADR-0006) THIS SCRIPT RUNS ON TWO KINDS OF MACHINE, and only one of them owns a
-# control plane. The check for that already existed — at section 5, four sections too late — so the
-# device host's boot unit died right here, on a backup policy that is not its decision to have.
-#
-# THE DECISION ITSELF LIVES IN deploy/lib/host-role.sh, and why it is a function in another file is
-# written there at length. The short version, because it cost two fixes: the first guard read
-# CONTROL_PLANE_URL out of "$ENV_FILE", which has never contained it — the worker's URL is written
-# to deploy/.state/worker.env by install-worker-service.sh. Its test asserted the guard's line
-# number rather than its behaviour, so guard and test were wrong in the same direction and agreed
-# with each other. Only a watched boot disagreed.
-. "$DEPLOY_DIR/lib/host-role.sh"
-if mfarm_is_device_host "$DEPLOY_DIR"; then
-  say "Device host"
-  note "this machine has /dev/kvm, and a control plane at $(mfarm_control_plane_url "$DEPLOY_DIR") that is not here"
-  note "the worker unit (deploy/install-worker-service.sh) owns the devices on this host"
-  note "nothing here needs BACKUP_BUCKET: the backups belong to the machine holding the database"
-  exit 0
-fi
+# A device host never reaches this line: it stopped at the top of the preflight (#352).
 
 [ -n "${POSTGRES_PASSWORD:-}" ] || die "POSTGRES_PASSWORD is empty in $ENV_FILE"
 [ -n "${APP_DB_PASSWORD:-}" ]   || die "APP_DB_PASSWORD is empty in $ENV_FILE"
