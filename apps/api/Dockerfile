@@ -16,8 +16,16 @@
 # the symptom is a deployed console that is silently one commit stale with nothing anywhere saying
 # so. Building it in the image makes that impossible: the assets in the image are always the assets
 # the source in the image produces.
+#
+# THE BASE IMAGE NAMES ITS ALPINE RELEASE (D116). `node:22-alpine` floats: on 2026-12-04 it moved to
+# Alpine 3.25, which no longer packages `postgresql16-client`, and every Release after that failed at
+# the `apk add` below while the control plane went on deploying from its cached copy of the old base.
+# The client's major must match the server's (`postgres:16-alpine` in deploy/docker-compose.prod.yml):
+# a newer pg_dump writes settings a 16 server rejects. Both stages name the same tag, because the
+# runtime stage runs the native modules the deps stage compiled. `deploy/dockerfile-base.test.mjs`
+# holds all three rules.
 
-FROM node:22-alpine AS deps
+FROM node:22-alpine3.22 AS deps
 
 WORKDIR /app
 
@@ -33,7 +41,7 @@ RUN npm ci --omit=dev
 
 # ---------------------------------------------------------------- runtime
 
-FROM node:22-alpine AS runtime
+FROM node:22-alpine3.22 AS runtime
 
 # Postgres client tools for the migration entrypoint below and for anyone exec-ing in to look at
 # something at 3am. ~10MB, and worth it the first time you need psql and do not have it.
