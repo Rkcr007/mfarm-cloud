@@ -7,9 +7,10 @@
  * full DOM would be a dependency, a version to keep current, and a much larger surface to be
  * surprised by, in exchange for fidelity this test does not use.
  *
- * WHAT IT IS NOT. It does not lay out, measure, match selectors, or fire events. `querySelector`
- * answers null and `getBoundingClientRect` answers zeroes, so anything that depends on geometry is
- * outside what this can check. It is a shim for building trees, and the test says so.
+ * WHAT IT IS NOT. It does not lay out, measure, or match selectors (one exact data attribute aside,
+ * see `querySelector`). `querySelector` otherwise answers a fresh detached element and
+ * `getBoundingClientRect` answers zeroes, so anything that depends on geometry is outside what this
+ * can check. It is a shim for building trees, and the test says so.
  *
  * `getElementById` MINTS elements on demand rather than being handed a list of ids. The console
  * reaches for around twenty by id at module scope, and a hard-coded list would be a second place to
@@ -62,8 +63,27 @@ class ShimNode {
    *
    * THE COST, stated plainly: "no such element" is not a state this shim can represent, so a test
    * must not assert on one. Everything here checks that a screen BUILDS, which never depends on it.
+   *
+   * ONE EXCEPTION, matched for real: an exact data attribute, `[data-toast-key="…"]` (#345). A keyed
+   * toast replaces its predecessor with `box.querySelector(…)?.remove()`, and against a fresh
+   * detached element that line removed nothing and still passed — so "the outcome replaces the
+   * queued toast" could not fail here. It answers null when nothing matches, as a browser does;
+   * the console only ever reaches for one through `?.`. Anything else still gets the fresh element.
    */
-  querySelector(): ShimElement { return new ShimElement('div'); }
+  querySelector(sel?: string): ShimElement | null {
+    const m = /^\[data-([a-z0-9-]+)="([^"]*)"\]$/.exec(sel ?? '');
+    if (!m) return new ShimElement('div');
+    const key = m[1].replace(/-([a-z0-9])/g, (_, c: string) => c.toUpperCase());
+    const walk = (n: ShimNode): ShimElement | null => {
+      for (const c of n.children) {
+        if (c instanceof ShimElement && c.dataset[key] === m[2]) return c;
+        const deeper = walk(c);
+        if (deeper) return deeper;
+      }
+      return null;
+    };
+    return walk(this);
+  }
   querySelectorAll(): ShimNode[] { return []; }
   closest(): null { return null; }
 
