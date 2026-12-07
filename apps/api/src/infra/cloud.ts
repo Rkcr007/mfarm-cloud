@@ -47,6 +47,12 @@ export interface InstanceStatus {
   state: PowerState;
   /** The provider's own word for it, kept so a state this mapping does not know is still visible. */
   raw: string;
+  /**
+   * When the provider last started it (epoch ms), if it said. The idle stop (ADR-0054) reads it so
+   * that a machine somebody switched on outside the console, whose worker has not beaten yet, is not
+   * judged idle by a database that still remembers last week.
+   */
+  lastStartedAt?: number;
 }
 
 /**
@@ -339,7 +345,11 @@ const url = (t: Target, suffix = '') =>
 export async function instanceStatus(t: Target): Promise<InstanceStatus> {
   const body = await call('GET', url(t));
   const raw = String(body.status ?? '');
-  return { state: GCE_STATUS[raw] ?? 'unknown', raw };
+  const started = Date.parse(String(body.lastStartTimestamp ?? ''));
+  return {
+    state: GCE_STATUS[raw] ?? 'unknown', raw,
+    ...(Number.isFinite(started) ? { lastStartedAt: started } : {}),
+  };
 }
 
 /**

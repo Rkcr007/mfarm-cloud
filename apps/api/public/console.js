@@ -10952,6 +10952,30 @@ function infraCapabilityCard(data) {
 
 /* ------------------------------------------------------------------ hosts */
 
+/**
+ * WHEN THIS HOST SWITCHES ITSELF OFF, OR WHAT IS KEEPING IT ON (ADR-0054).
+ *
+ * On the card a person looks at before they walk away, because a machine that stops on its own is
+ * only safe if nobody is surprised by it: the time is the server's, from the same reading the idle
+ * stop acts on, so this line cannot promise a time the farm would not keep. Nothing is drawn for a
+ * machine that is not running, or one the idle stop never touches (`autoStop` is null).
+ */
+function autoStopLine(host) {
+  const a = host.autoStop;
+  if (!a || host.power !== 'running') return null;
+  if (a.heldBy) {
+    return h('p', { class: 'caption', text: `Stays on while ${a.heldBy}. `
+      + `After ${a.afterMinutes} minutes with nothing to do, it stops itself.` });
+  }
+  if (!a.at) return null;
+  const at = new Date(a.at);
+  const left = at.getTime() - Date.now();
+  return h('p', { class: 'caption', text: left > 0
+    ? `Idle. Stops itself at ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} `
+      + `(in ${compactDuration(left / 1000)}) unless something uses it.`
+    : `Idle for over ${a.afterMinutes} minutes, so it is stopping itself.` });
+}
+
 function infraHostCard(host, rate) {
   const fresh = FRESHNESS[host.reachability] || FRESHNESS.unknown;
   const m = host.machine || {};
@@ -10986,6 +11010,7 @@ function infraHostCard(host, rate) {
       host.specs?.memoryMb ? `${Math.round(host.specs.memoryMb / 1024)} GB` : null,
       `protocol v${host.protocolVersion}`,
     ].filter(Boolean).join(' · ')),
+    autoStopLine(host),
 
     /**
      * THE GAUGES, AND THE ONE SENTENCE THAT MAKES THEM SAFE TO READ.

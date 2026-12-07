@@ -5,6 +5,7 @@ import { giveUpMs } from './reconcile.ts';
 import { stopGraceMs } from './stopGrace.ts';
 import { hostHourlyRate, hostKind, type HostKind } from './rates.ts';
 import { inFleet } from '../forgotten.ts';
+import { autoStopByHost, type AutoStop } from './idleness.ts';
 
 /**
  * Everything the Infrastructure page reads, assembled once.
@@ -154,6 +155,13 @@ export interface HostSnapshot {
    */
   sessions: { active: number };
   maintenance: { drained: boolean; since: string | null; reason: string | null; source: string | null };
+  /**
+   * When this host will switch itself off if nothing uses it, or what is keeping it on (ADR-0054).
+   * Null for a host the idle stop never touches: enrolled, not on the power allow-list, or a farm
+   * with the idle stop off. The same function the sweep acts on, so the card cannot promise a time
+   * the farm would not keep.
+   */
+  autoStop: AutoStop | null;
   cost: {
     perHour: number | null;
     sinceUp: number | null;
@@ -346,6 +354,7 @@ export async function hostSnapshots(
     return rows;
   });
 
+  const autoStops = await autoStopByHost();
   const now = Date.now();
   return rows.map((h) => {
     const kind = hostKind(h.org_id);
@@ -638,6 +647,7 @@ export async function hostSnapshots(
         reason: h.quarantine_reason,
         source: h.quarantine_source,
       },
+      autoStop: autoStops.get(h.id) ?? null,
       cost: {
         perHour: hourly,
         sinceUp: money(uptimeSeconds, hourly),

@@ -388,6 +388,22 @@ The startup log prints `snapshotDisks: mfarm-cp@asia-south1-c, …`, and `capabi
 **The first snapshot you take from the console is the first time this meets the real cloud.** It is
 tested against a fake provider only. If the provider refuses, the toast says which permission.
 
+### A device host stops itself after an idle hour (ADR-0054)
+
+With power configured, the control plane stops a fleet host that has had nothing to do for 60 minutes:
+no session, no device in use or resetting, nothing queued for its region and no AI run. The
+Infrastructure card says when ("Idle. Stops itself at 21:40") or what is keeping it on. The stop is
+an ordinary `stop-host` row in Events, by `the farm (idle stop)`, with the reason. Start the host
+from the console as usual: a Start counts as activity, so it gets a full hour.
+
+```bash
+# deploy/.env on mfarm-cp, then restart the API
+MFARM_IDLE_STOP_MINUTES=60     # the default; 0 turns it off; up to 10080 (a week)
+```
+
+A suite that pauses for longer than the limit will find the host stopped. Nothing starts it again by
+itself yet.
+
 ### Turning it off again
 
 Remove `MFARM_POWER_INSTANCES` and restart. The buttons disappear and the page goes back to saying

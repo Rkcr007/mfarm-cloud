@@ -13,7 +13,7 @@ filed. Models propose; code decides.
 
 **The plan itself is kept outside this repository**, because it describes the pilot app and the
 repository is public. Its decisions are cited here by ID (D-01 to D-20), with what each one says.
-They become ADRs from 0054 in P0-2 (#291). Until those merge, the ADRs in [`adrs/`](adrs/) are in
+They become ADRs from 0055 in P0-2 (#291); 0054 went to the idle stop on 2026-12-08. Until those merge, the ADRs in [`adrs/`](adrs/) are in
 force: **where this file and an accepted ADR disagree, the ADR wins.**
 
 The work is tracked as GitHub issues labelled `arc`: Phase 0 is #316, Phase 1 #317, Phase 2 #318, and
@@ -195,7 +195,7 @@ this file, and P1-3 (#301) builds the policy from scratch.
 | The console is TypeScript, Vite and React | The React console was deleted (#122). The console is `apps/api/public/console.js` (ADR-0041). |
 | Live mission events over WebSocket | Live streams here are SSE with the backlog replayed on connect (`routes/runs.ts`, `routes/infra.ts`). Missions should use the same. |
 | Builds stored in Cloud Storage | Builds and evidence are in the control plane's content-addressed stores, and an S3 store was declined (`DIRECTION.md` §4). D-03 already says "the existing stores". |
-| ADRs numbered from 0013 | From 0054. There is no 0013. |
+| ADRs numbered from 0013 | From 0055 (0054 is the idle stop). There is no 0013. |
 | Sessions carry a `project_id` | There is no project. An org owns its apps by package, so a mission is scoped to an org and an app until the mission-model ADR says otherwise. |
 
 ---
