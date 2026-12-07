@@ -5763,3 +5763,13 @@ when the feature is broken. See issues 37 and 38.
     `leaveConsole()` is now the one teardown for both ways out (the session dying under the page,
     and Sign out): polls, overlays, the infra stream, the live view and the connection toast.
     Losing the network was already right: a keyed toast with the data's age, cleared on recovery.
+148. **EVERY RELEASE SINCE 2026-12-04 FAILED, AND NOTHING SAID SO (D116).** 2026-12-05.
+    Found by the 2026-12-05 audit, which read `gh run list` on `main`. `Release` was red on twenty
+    merges in a row (`65ec516` to `5b84ab0`) while CI stayed green. Two things hid it:
+    - CI never builds the image;
+    - `mfarm-deploy.sh` builds on the control plane from a base image it had cached.
+    The cause: `FROM node:22-alpine` floated to Alpine 3.25, which has no `postgresql16-client`.
+    Both stages now name `node:22-alpine3.22`, and `deploy/dockerfile-base.test.mjs` keeps them
+    pinned and keeps the client's major equal to the server's. **The merge gate is now CI AND the
+    previous merge's Release:** after merging, wait for `gh run list --branch main --workflow
+    Release --limit 1` to say `success`.
