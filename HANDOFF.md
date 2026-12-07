@@ -5793,3 +5793,10 @@ when the feature is broken. See issues 37 and 38.
     That is from reading the code, not an exploit. Both packages now ask for `^8.23.1`, not only the
     lockfile, because `npx @mfarm/agent` installs from the agent's own ranges and never reads our
     lockfile; the floor reaches those hosts at the next publish of the agent.
+151. **A LEAK CHECK THAT MATCHED AN ID MADE `main` RED.** 2026-12-08. CI on the merge of #368
+    (`4e380a1`) failed in `ai-runs.test.ts`, and that commit got no Release. The check searched for
+    the made-up PIN `4812` in a whole response, and the response's session id was
+    `c882ee50-a079-4812-…`. D117 did not cause it; the same code passed on its PR. The seven
+    whole-response checks now take UUIDs out first (`withoutIds`), and still fail when `hideSecrets`
+    is broken. DEFECTS' "Suite health" has the note. `4e380a1` has no image of its own; `bf3d1c7`
+    (#369) contains everything it did.

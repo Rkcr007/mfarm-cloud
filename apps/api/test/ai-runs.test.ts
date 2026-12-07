@@ -1415,6 +1415,18 @@ describe('nothing is started that cannot finish (ADR-0044)', () => {
   });
 });
 
+/**
+ * WHAT A LEAK CHECK READS: the text with its generated ids taken out.
+ *
+ * The made-up PIN is four digits, and a UUID is thirty-two hex digits, so a bare `/4812/` over a
+ * response matches about one id in two thousand. On 2026-12-07 it matched the session id
+ * `c882ee50-a079-4812-…` and turned `main` red on a run that leaked nothing. A value typed into an
+ * app cannot be hiding inside an id the database generated, so taking the ids out loses no leak.
+ * Only checks over a whole response need this; a prompt, a summary or a name carries no id.
+ */
+const withoutIds = (s: string) =>
+  s.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<id>');
+
 describe('what an AI run shows, and to whom (2026-09-26)', () => {
   // The shape of the task that leaked on the farm: an account, a PIN, a passcode.
   const TASK = 'Log in with pin : 4812 and passcode as : 539176 on the account qa@example.com, then open Settings';
@@ -1446,7 +1458,7 @@ describe('what an AI run shows, and to whom (2026-09-26)', () => {
       aiRun: { prompt: string; summary: string }; steps: { thought: string | null; action: unknown }[] };
     assert.doesNotMatch(detail.aiRun.prompt, leaks, 'the run page');
     assert.doesNotMatch(detail.aiRun.summary, leaks, 'the summary — the model repeated it');
-    assert.doesNotMatch(JSON.stringify(detail.steps), leaks, 'the typed step and the reasoning');
+    assert.doesNotMatch(withoutIds(JSON.stringify(detail.steps)), leaks, 'the typed step and the reasoning');
 
     const whole = await app.inject({ method: 'GET', url: `/v1/ai/runs/${id}/prompt`, headers: auth(keyA) });
     assert.equal(whole.statusCode, 200);
@@ -1475,7 +1487,7 @@ describe('what an AI run shows, and to whom (2026-09-26)', () => {
       .json() as { token: string };
     const page = await app.inject({ method: 'GET', url: `/v1/shares/${share.token}` });
     assert.equal(page.statusCode, 200);
-    assert.doesNotMatch(page.body, /4812|539176/, 'the public page — where the PIN used to be printed in full');
+    assert.doesNotMatch(withoutIds(page.body), /4812|539176/, 'the public page — where the PIN used to be printed in full');
     assert.doesNotMatch(page.body, /qa@example\.com/, 'nor the account it logs into');
     assert.match(page.body, /Log in with pin/, 'the task itself is still the test, and is shown');
   });
@@ -1588,10 +1600,10 @@ describe('named secrets (ADR-0045)', () => {
     await clearSecrets();
     const set = await put('PIN', PIN);
     assert.equal(set.statusCode, 200, set.body);
-    assert.doesNotMatch(set.body, /4812/, 'not echoed, even to the one who set it');
+    assert.doesNotMatch(withoutIds(set.body), /4812/, 'not echoed, even to the one who set it');
     const l = await list();
     assert.deepEqual(l.aiSecrets.map((x) => [x.name, x.placeholder, x.readable]), [['PIN', '{{PIN}}', true]]);
-    assert.doesNotMatch(JSON.stringify(l), /4812/);
+    assert.doesNotMatch(withoutIds(JSON.stringify(l)), /4812/);
     const row = (await withSystem((c) => c.query('SELECT sealed FROM ai_secrets WHERE org_id = $1 AND name = $2', [orgA, 'PIN']))).rows[0] as { sealed: Buffer };
     assert.ok(!row.sealed.includes(Buffer.from(PIN)), 'sealed at rest: a dump or a backup holds ciphertext');
 
@@ -1644,7 +1656,7 @@ describe('named secrets (ADR-0045)', () => {
       assert.equal(done.aiRun.status, 'passed', JSON.stringify(done.aiRun));
 
       const sent = JSON.stringify(calls);
-      assert.doesNotMatch(sent, /4812/, 'no request to the model holds the value');
+      assert.doesNotMatch(withoutIds(sent), /4812/, 'no request to the model holds the value');
       assert.match(String(calls[0]!.system && JSON.stringify(calls[0]!.system)), /SECRETS: the task names \{\{PIN\}\}/);
       const screen = (calls[0]!.messages[0]!.content as { type: string; text?: string }[]).find((b) => b.text?.startsWith('SCREEN'))!.text!;
       assert.match(screen, /EditText "\{\{PIN\}\}"/, 'where the field showed the value, the model is shown its name');
@@ -1665,14 +1677,14 @@ describe('named secrets (ADR-0045)', () => {
       assert.deepEqual(typed, [PIN], 'the device got the value — once, where the model typed its name');
       assert.equal(done.steps[1]!.action!.input.text, '{{PIN}}', 'the step keeps what the model sent');
       const rows = await withSystem((c) => c.query('SELECT thought, action::text, result FROM ai_steps WHERE ai_run_id = $1', [body.aiRun.id]));
-      assert.doesNotMatch(JSON.stringify(rows.rows) + JSON.stringify(done), /4812/,
+      assert.doesNotMatch(withoutIds(JSON.stringify(rows.rows) + JSON.stringify(done)), /4812/,
         'nor does anything the run kept — the finish step\'s own input included, where it leaked on the farm');
 
       for (const lang of ['python', 'webdriverio']) {
         const script = (await app.inject({ method: 'GET', url: `/v1/ai/runs/${body.aiRun.id}/script?lang=${lang}&origin=${encodeURIComponent('https://farm.example.test')}`, headers: auth(keyA) })).body;
         assert.match(script, /secret\("PIN"\)/, `${lang}: typed as the environment's PIN`);
         assert.match(script, /PIN=… MFARM_API_KEY/, `${lang}: and says to set it`);
-        assert.doesNotMatch(script, /4812/, `${lang}: the file never holds the value`);
+        assert.doesNotMatch(withoutIds(script), /4812/, `${lang}: the file never holds the value`);
         if (lang === 'python') {
           execFileSync('python3', ['-c', 'import ast,sys; ast.parse(sys.stdin.read())'], { input: script });
         } else {

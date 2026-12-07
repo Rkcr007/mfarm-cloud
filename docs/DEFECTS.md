@@ -915,6 +915,8 @@ drift. Reproduced by seeding 200 open intervals: the old assertion fails, the ne
 runs of five and still fails when the query's filter is removed. **A before-and-after comparison of
 a figure other tests can move is a flake with a delay on it.**
 
+**2026-12-07, a leak check that matched an id made `main` red.** `ai-runs.test.ts` checks that a named secret's made-up value, `4812`, appears nowhere a run keeps, with a bare `/4812/` over whole responses. Those responses carry UUIDs, and four given digits turn up in one about one time in two thousand. On the merge of #368 the session id was `c882ee50-a079-4812-…`: CI failed on `main`, though the same code had passed on the PR, and the Release for `4e380a1` was skipped. Fixed by taking the ids out before looking (`withoutIds`), on the seven checks that read a whole response. A value typed into an app cannot hide inside an id the database generated. With `hideSecrets` broken, the checks still fail. **A short fixed value searched for in text with random ids in it is a flake with odds on it.**
+
 The order-dependent `attempts.test.ts` flake is **fixed** — it was a real billing bug (the usage
 window bounded by the API server's clock rather than the database's), not test ordering.
 
