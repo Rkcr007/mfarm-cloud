@@ -5784,3 +5784,12 @@ when the feature is broken. See issues 37 and 38.
     or below it, logging `ignoring a stale reset request`. A failed restore is not remembered, so the
     control plane's re-offer still heals it. **The 2026-12-05 audit session left the lab running for
     54 hours** (stopped 2026-12-07 19:41 UTC): a session that starts the lab stops it before it ends.
+150. **`ws` 8.23.1, FOR AN ADVISORY REACHABLE BEFORE ANY CREDENTIAL (GHSA-37g9-w4hg-h9qr).**
+    2026-12-08. `npm audit` listed `ws` 8.21.3 as high: a peer that floods pings while never reading
+    the pongs grows the sender's memory without bound. The API and the agent both depend on it
+    directly. On the API the browser's `/dp/` socket and the customer tunnel are upgraded before
+    anything is authenticated (the grant is read afterwards, with a few seconds to present it), so
+    this was reachable on the internet-facing control plane by anyone, a few seconds per socket.
+    That is from reading the code, not an exploit. Both packages now ask for `^8.23.1`, not only the
+    lockfile, because `npx @mfarm/agent` installs from the agent's own ranges and never reads our
+    lockfile; the floor reaches those hosts at the next publish of the agent.
