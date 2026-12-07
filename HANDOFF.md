@@ -5773,3 +5773,14 @@ when the feature is broken. See issues 37 and 38.
     pinned and keeps the client's major equal to the server's. **The merge gate is now CI AND the
     previous merge's Release:** after merging, wait for `gh run list --branch main --workflow
     Release --limit 1` to say `success`.
+149. **A RESET THAT HAD ALREADY HAPPENED WIPED THE NEXT HOLDER'S DEVICE (D117).** 2026-12-08.
+    Found by the 2026-12-05 audit, in the device host's log while the verify chain ran: cf-2 was
+    reset at fence 14 at 13:45:32, handed to the next session at fence 15, and reset AGAIN at fence
+    14 at 13:47:12. One beat had listed cf-1 then cf-2; cf-1's restore took 46 s, and by the time
+    the loop reached cf-2's entry, that reset had finished and the device had a new holder. The
+    agent closed their live view, filed their screen and logcat as the old session's evidence, and
+    powerwashed the device under them. The control plane's "stale" refusal came after all of that.
+    The agent now remembers the fence of each device's last finished reset and drops any request at
+    or below it, logging `ignoring a stale reset request`. A failed restore is not remembered, so the
+    control plane's re-offer still heals it. **The 2026-12-05 audit session left the lab running for
+    54 hours** (stopped 2026-12-07 19:41 UTC): a session that starts the lab stops it before it ends.
