@@ -3,6 +3,14 @@
 **Status:** Accepted · 2026-12-08 · no migration · **amends ADR-0035**, whose "auto-stopping an idle
 host" alternative it reverses · builds on ADR-0038 (named, audited operations)
 
+**Verified on hardware, 2026-12-07** (control plane at `aeef771`). `mfarm-lab` was started with
+`gcloud`, outside the console, at 20:59:28 UTC; the sweep, already running, left it alone. The last
+session (`verify-hub-contract`) ended about 21:02. Nothing touched the farm after that, and at 22:02:29
+the control plane's service account stopped the machine. Its log said `[idle-stop]
+mfarm-lab.asia-south1-c.c.mfarm-cloud.internal was idle for 60 minutes; stop accepted` (a GCE stop
+outlasts the 25-second settle window, so the row is settled by the reconciler). Not looked at in a
+browser: the card's line and the Events row, which need a person signed in.
+
 ## Context
 
 The device host is nearly the whole bill (about ₹33 an hour on `mfarm-cloud`), and the farm's rule was
