@@ -622,6 +622,72 @@ describe('reset and release', () => {
     );
     await agent.shutdown();
   });
+
+  test('a request reached after its own restore has finished is dropped, not run on the next holder (D117)', async () => {
+    // THE INTERLEAVING THE FARM HIT ON 2026-12-05. One beat starts B's restore. The next beat
+    // lists [A, B]. The loop restores A first, and A is slower, so B's first restore finishes and B
+    // goes back to the pool before the loop reaches B's entry. That entry is stale. Run, it filed
+    // the next holder's screen as the old session's evidence and wiped the device under them.
+    const a = fakeBackend(`d117a-${randomUUID().slice(0, 8)}`);
+    a.control.resetDurationMs = 300;
+    const b = viewableBackend(`d117b-${randomUUID().slice(0, 8)}`);
+    b.control.resetDurationMs = 50;
+    const agent = makeAgent([a, b as unknown as DeviceBackend], `hbd117-${randomUUID().slice(0, 8)}`);
+    const registered = await agent.start();
+    const devA = registered.deviceIds[a.control.info.localId];
+    const devB = registered.deviceIds[b.control.info.localId];
+    const sessionId = await withSystem(async (c) => {
+      const s = (await c.query<{ id: string }>(
+        `INSERT INTO sessions (org_id, device_id, state, region, fence, started_at, ended_at)
+         VALUES ($1,$2,'ENDED',$3,1, now(), now()) RETURNING id`, [orgId, devB, REGION])).rows[0].id;
+      await c.query(`UPDATE devices SET state = 'CLEANING', fence = 1 WHERE id = ANY($1::uuid[])`, [[devA, devB]]);
+      return s;
+    });
+    const closed: string[] = [];
+    agent.onLeaseEnded((deviceId) => closed.push(deviceId));
+    // The beats' own handler, called the way `heartbeat()` calls it. Driven directly because the
+    // control plane's CLEANING query has no ORDER BY, and the bug needs A ahead of B in one beat.
+    const run = (agent as unknown as {
+      runRequestedResets(r: Array<{ deviceId: string; fence: number; sessionId?: string }>): Promise<void>;
+    }).runRequestedResets.bind(agent);
+
+    const first = run([{ deviceId: devB, fence: 1, sessionId }]);
+    const second = run([{ deviceId: devA, fence: 1 }, { deviceId: devB, fence: 1, sessionId }]);
+    await Promise.all([first, second]);
+
+    assert.deepEqual(b.control.calls.filter((c) => c === 'reset'), ['reset'],
+      'B was restored a second time, after it had gone back to the pool');
+    assert.deepEqual(b.control.calls.filter((c) => c === 'screenshot'), ['screenshot'],
+      "a second capture of B files whoever holds it now as the old session's evidence");
+    assert.equal(closed.filter((d) => d === devB).length, 1,
+      "the stale entry closed the live view of whoever holds B now");
+    assert.deepEqual(a.control.calls.filter((c) => c === 'reset'), ['reset'], 'A is still restored');
+
+    // A NEWER fence is a new lease ending, and is acted on.
+    await withSystem(async (c) => c.query(`UPDATE devices SET state = 'CLEANING', fence = 2 WHERE id = $1`, [devB]));
+    await run([{ deviceId: devB, fence: 2 }]);
+    assert.equal(b.control.calls.filter((c) => c === 'reset').length, 2, 'the next lease must still be reset');
+    await agent.shutdown();
+  });
+
+  test('a restore that failed is retried when the request is re-sent (D117 records only finished resets)', async () => {
+    const b = fakeBackend(`d117f-${randomUUID().slice(0, 8)}`);
+    b.control.failNextReset = true;
+    const agent = makeAgent([b], `hbd117f-${randomUUID().slice(0, 8)}`);
+    const registered = await agent.start();
+    const deviceId = registered.deviceIds[b.control.info.localId];
+    await withSystem(async (c) =>
+      c.query(`UPDATE devices SET state = 'CLEANING', fence = 1 WHERE id = $1`, [deviceId]));
+    const run = (agent as unknown as {
+      runRequestedResets(r: Array<{ deviceId: string; fence: number }>): Promise<void>;
+    }).runRequestedResets.bind(agent);
+
+    await run([{ deviceId, fence: 1 }]);
+    await run([{ deviceId, fence: 1 }]);
+    assert.deepEqual(b.control.calls.filter((c) => c.startsWith('reset')), ['reset:failed', 'reset'],
+      'a device whose restore failed must get another one, or it never leaves CLEANING');
+    await agent.shutdown();
+  });
 });
 
 describe('fencing', () => {

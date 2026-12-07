@@ -228,6 +228,12 @@ export class Agent {
   private readonly fenceHighWater = new Map<string, number>();
   /** Devices currently being restored, so a re-sent heartbeat request cannot start a second one. */
   private readonly resetsInFlight = new Set<string>();
+  /**
+   * The fence of the last reset each device FINISHED (D117). `resetsInFlight` covers a request
+   * re-sent while its restore is running; this covers one that arrives, or is reached, after it.
+   * See `runRequestedResets`.
+   */
+  private readonly resetDone = new Map<string, number>();
   private readonly leaseEndedListeners = new Set<(deviceId: string, sessionId?: string) => void>();
   /** Same guard, same reason: the beat re-offers an action that is still running. */
   private readonly actionsInFlight = new Set<string>();
@@ -1205,8 +1211,16 @@ export class Agent {
           `[agent] could not sweep recordings on ${backend.control.info.localId}: ${(e as Error).message}`));
     }
     await backend.control.resetToSnapshot();
+    // Before the report, because the report is what lets the control plane hand the device out
+    // again: by the time anyone else can hold it, a stale request for this fence is already
+    // refused (D117). A restore that throws is not recorded, so the re-sent request retries it.
+    this.markResetDone(deviceId, fence);
     this.pendingResets.push({ deviceId, fence });
     await this.flush();
+  }
+
+  private markResetDone(deviceId: string, fence: number): void {
+    if (fence > (this.resetDone.get(deviceId) ?? -Infinity)) this.resetDone.set(deviceId, fence);
   }
 
   /**
@@ -1377,6 +1391,30 @@ export class Agent {
   ): Promise<void> {
     for (const { deviceId, fence, sessionId, recovery, keepVideo } of requests) {
       /**
+       * A REQUEST FOR A RESET THAT HAS ALREADY HAPPENED IS STALE, AND IS DROPPED BEFORE ANYTHING
+       * ELSE (D117). One beat can carry several devices, and this loop restores them one after
+       * another. While it restored cf-1 for 46 s, cf-2's own restore (started by an earlier beat)
+       * finished, cf-2 went back to the pool, and the next session took it. Then the loop reached
+       * this beat's entry for cf-2 at the OLD fence. `resetsInFlight` was empty by then, and
+       * nothing compared the fence, so the agent:
+       *   - closed the new holder's live view (the listeners below);
+       *   - took the new holder's screenshot and logcat and filed them as the OLD session's
+       *     evidence (another org's, on a shared farm);
+       *   - powerwashed the device under the new holder, whose session failed with "device not
+       *     in the list of connected devices".
+       * The control plane refused the second report as stale, but by then the damage was done.
+       * A device is only handed out again after its reset at this fence is reported, and the
+       * agent reports only after the restore finishes, so `resetDone` already holds this fence.
+       */
+      const done = this.resetDone.get(deviceId);
+      if (done !== undefined && fence <= done) {
+        // Logged because nothing else shows it: the next holder's session just carries on, which
+        // is the point. It also appears, harmlessly, for a request re-sent before the report lands.
+        console.log(`[agent] ignoring a stale reset request for ${deviceId} at fence ${fence}: `
+          + `already reset at fence ${done}`);
+        continue;
+      }
+      /**
        * THE LEASE IS OVER, SO ITS LIVE VIEW IS TOO (D69). A reset request is the one signal that
        * reaches the agent on every way a session ends — a release, an expiry, the reaper — and until
        * this, nothing passed it on to the data plane, which only tore a viewer down when the browser
@@ -1431,6 +1469,9 @@ export class Agent {
                 `[agent] could not stop the recorder on ${backend.control.info.localId}: ${(e as Error).message}`));
           }
           await this.recoverDevice(backend, deviceId, fence);
+          // Whatever the verdict, this fence's recovery has run. A passing one returns the device to
+          // the pool, and a stale entry for it must not reset the next holder's device (D117).
+          this.markResetDone(deviceId, fence);
           continue;
         }
         // BEFORE the reset, because the reset destroys exactly what is being captured — and inside
