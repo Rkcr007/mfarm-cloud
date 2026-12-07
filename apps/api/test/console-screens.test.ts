@@ -5859,6 +5859,35 @@ describe('the infrastructure operations centre', () => {
     assert.match(text, /they cost it nothing/);
   });
 
+  /**
+   * ADR-0054. A machine that switches itself off is only safe if nobody is surprised by it, so the
+   * card says when, or what is keeping it on. The time is the server's: the console does no
+   * arithmetic of its own about idleness.
+   */
+  test('a running host says when it will stop itself, or what is keeping it on', () => {
+    seed({ name: 'infra', lens: 'hosts' });
+    const at = new Date(Date.now() + 42 * 60_000).toISOString();
+    const base = infraPayload() as unknown as { hosts: Array<Record<string, unknown>> };
+    const lab = base.hosts[0]!;
+    const card = (over: Record<string, unknown>) => {
+      mod.state.infra.data = infraPayload({ hosts: [{ ...lab, ...over }] });
+      return textOf(mod.SCREENS.infra());
+    };
+
+    const idle = card({ autoStop: { afterMinutes: 60, at, heldBy: null } });
+    assert.match(idle, /Idle\. Stops itself at \d{1,2}:\d{2}[^]{0,6} \(in 4\dm\) unless something uses it\./);
+
+    const held = card({ autoStop: { afterMinutes: 60, at: null, heldBy: 'a session is running on it' } });
+    assert.match(held, /Stays on while a session is running on it\. After 60 minutes with nothing to do, it stops itself\./);
+
+    const overdue = card({ autoStop: { afterMinutes: 60, at: new Date(Date.now() - 60_000).toISOString(), heldBy: null } });
+    assert.match(overdue, /Idle for over 60 minutes, so it is stopping itself\./);
+
+    assert.doesNotMatch(card({ autoStop: null }), /stops itself|Stays on while/, 'a host the idle stop never touches');
+    assert.doesNotMatch(card({ power: 'stopped', autoStop: { afterMinutes: 60, at, heldBy: null } }),
+      /stops itself/, 'a machine that is already off');
+  });
+
   test('an enrolled agent is never offered Start or Stop, and can still be retired once it is gone', () => {
     seed({ name: 'infra', lens: 'hosts' });
     // No fleet host at all, so any power button on the page could only belong to the laptop.

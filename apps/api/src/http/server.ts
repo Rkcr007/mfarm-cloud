@@ -21,6 +21,7 @@ import { hostRoutes } from './routes/hosts.ts';
 import { infraRoutes } from './routes/infra.ts';
 import { reconcileOperations } from '../infra/reconcile.ts';
 import { reconcileSnapshots } from '../infra/snapshots.ts';
+import { sweepIdleHosts } from '../infra/idleStop.ts';
 import { resultRoutes } from './routes/results.ts';
 import { shareRoutes, sharePageRoutes } from './routes/shares.ts';
 import { tunnelRoutes } from './routes/tunnels.ts';
@@ -762,6 +763,10 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
           }
         })
         .catch((err: Error) => app.log.warn({ err }, 'could not reconcile snapshot operations'));
+      // A device host nobody has used for an hour is switched off (ADR-0054). Its own promise, for
+      // the same reason: a provider that will not answer must not hold up the two above.
+      void sweepIdleHosts()
+        .catch((err: Error) => app.log.warn({ err }, 'could not sweep idle hosts'));
     }, opts.reaperIntervalMs);
     reconciler.unref?.();
     app.addHook('onClose', async () => clearInterval(reconciler));

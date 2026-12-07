@@ -5800,3 +5800,15 @@ when the feature is broken. See issues 37 and 38.
     whole-response checks now take UUIDs out first (`withoutIds`), and still fail when `hideSecrets`
     is broken. DEFECTS' "Suite health" has the note. `4e380a1` has no image of its own; `bf3d1c7`
     (#369) contains everything it did.
+152. **A DEVICE HOST IDLE FOR AN HOUR STOPS ITSELF (ADR-0054).** 2026-12-08. The owner's request
+    after the lab was found running for 54 hours. The control plane sweeps on the reaper's timer:
+    a fleet host with no session, no busy device, nothing queued for its region and no AI run, and
+    no power-on, session or console operation for 60 minutes, is stopped through the console's own
+    `stopHost` as `the farm (idle stop)`. The provider's `lastStartTimestamp` is read first, so a
+    machine started outside the console is not judged by the database. The Infrastructure card says
+    when it will stop or what holds it. `MFARM_IDLE_STOP_MINUTES` (default 60, 0 off). This reverses
+    ADR-0035's refusal; a pipeline that pauses longer than the limit finds the host stopped, and
+    nothing starts it again yet. Arc's ADRs now start at 0055.
+    Same day: `bf3d1c7` (D116, D117, `ws` 8.23.1) deployed to both machines; D117 seen working on
+    the lab at 20:31:04 UTC (DEFECTS has the line). `verify-dataplane` and `verify-hub-contract` did
+    not run properly that time (no host id passed; the default class is X1 Pro, this farm has X1).

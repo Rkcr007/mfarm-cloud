@@ -2,7 +2,7 @@ import type { FastifyRequest } from 'fastify';
 import { withSystem } from '../db.ts';
 import { notFound, forbidden } from '../http/errors.ts';
 import { requireUser } from '../http/server.ts';
-import { audited, type StepResult } from './audit.ts';
+import { audited, type Actor, type StepResult } from './audit.ts';
 import { infraChanged } from './stream.ts';
 import {
   CloudError, awaitState, instanceFor, instanceStatus, powerAction, thisInstanceName,
@@ -335,10 +335,10 @@ function settleMs(): number {
  * handed any of them out. `mark_host_down` collapses them the way a silence quarantine does, and a
  * beat (or registration) restores them through `lift_host_down`.
  */
-async function markDown(host: Host): Promise<void> {
+async function markDown(host: Host, why = 'stopped from the console'): Promise<void> {
   try {
     await withSystem((c) =>
-      c.query('SELECT mark_host_down($1, $2)', [host.id, 'stopped from the console']));
+      c.query('SELECT mark_host_down($1, $2)', [host.id, why]));
   } catch (e) {
     console.warn(`[infra] stopped ${host.hostname} but could not mark it DOWN: ${(e as Error).message}`);
   }
@@ -400,13 +400,15 @@ const ACTION_NAME: Record<PowerVerb, string> = {
  * "did anything change" is no.
  */
 async function powerOperation(
-  req: FastifyRequest, hostId: string, verb: PowerVerb, reasonRaw: unknown,
+  who: Actor, hostId: string, verb: PowerVerb, reasonRaw: unknown,
 ): Promise<OperationOutcome> {
   const host = await loadHost(hostId);
   const target = await powerTarget(host);
   const reason = cleanReason(reasonRaw, `${verb} requested by an operator from the console`);
+  // What `mark_host_down` records as the reason the host's devices went with it.
+  const downWhy = 'system' in who ? `stopped by ${who.system}` : 'stopped from the console';
 
-  return audited(req, {
+  return audited(who, {
     action: ACTION_NAME[verb],
     targetKind: 'host',
     targetId: host.id,
@@ -516,7 +518,7 @@ async function powerOperation(
        * ONLY ON A CONFIRMED STOP. An `accepted` stop is still moving and the reaper's inference is
        * the honest fallback for it.
        */
-      if (verb === 'stop') await markDown(host);
+      if (verb === 'stop') await markDown(host, downWhy);
       return {
         result: 'succeeded',
         detail: `${host.hostname} is ${after.state}.`,
@@ -550,7 +552,7 @@ async function powerOperation(
      * heartbeat lifts it, exactly as it lifts a silence quarantine.
      */
     if (verb === 'stop' && (after.state === 'stopping' || after.state === 'stopped')) {
-      await markDown(host);
+      await markDown(host, downWhy);
     }
 
     return {
@@ -568,8 +570,13 @@ async function powerOperation(
 
 export const startHost = (req: FastifyRequest, id: string, reason?: unknown) =>
   powerOperation(req, id, 'start', reason);
-export const stopHost = (req: FastifyRequest, id: string, reason?: unknown) =>
-  powerOperation(req, id, 'stop', reason);
+/**
+ * Also the idle stop's way in (ADR-0054), with the farm as the actor: one path to switch a machine
+ * off, so the allow-list, the second lock, the audit row and the DOWN bookkeeping cannot differ
+ * between a person pressing Stop and the farm deciding to.
+ */
+export const stopHost = (who: Actor, id: string, reason?: unknown) =>
+  powerOperation(who, id, 'stop', reason);
 export const restartHost = (req: FastifyRequest, id: string, reason?: unknown) =>
   powerOperation(req, id, 'restart', reason);
 

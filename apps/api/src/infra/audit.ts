@@ -78,6 +78,23 @@ export interface OperationRow {
  * the id would produce an audit trail that becomes unreadable the moment the account is deleted —
  * which is precisely when somebody wants to read it.
  */
+/**
+ * THE FARM ACTING ON ITS OWN (ADR-0054). The one actor that is not a person: the idle stop, which
+ * switches off a device host nobody has used for an hour. Its row has no user, no org, no request
+ * and no address, and its "email" is the label the Events page shows in the actor column, so the
+ * log says plainly that nobody pressed anything.
+ *
+ * A NAMED VALUE, NOT A FLAG ON A REQUEST. A route can never produce one, so a caller that forgets to
+ * authenticate still cannot write a row that reads as the farm's own decision.
+ */
+export interface SystemActor { readonly system: string }
+
+/** Who an operation is recorded against: a signed-in operator's request, or the farm itself. */
+export type Actor = FastifyRequest | SystemActor;
+
+const isSystem = (who: Actor): who is SystemActor =>
+  typeof (who as Partial<SystemActor>).system === 'string';
+
 async function actorOf(req: FastifyRequest): Promise<{ userId: string; email: string; orgId: string }> {
   if (req.principal?.kind !== 'user') {
     // Unreachable through the routes, which all call `requireOperator` first. Thrown rather than
@@ -113,8 +130,12 @@ function clientIp(req: FastifyRequest): string | null {
  * CALL THIS BEFORE DOING ANYTHING. An operation logged after the fact is not logged at all for the
  * case that matters — the one where the process dies halfway through.
  */
-export async function begin(req: FastifyRequest, op: OperationRequest): Promise<string> {
-  const actor = await actorOf(req);
+export async function begin(who: Actor, op: OperationRequest): Promise<string> {
+  const actor = isSystem(who)
+    ? { userId: null, email: who.system, orgId: null }
+    : await actorOf(who);
+  const requestId = isSystem(who) ? null : who.id ?? null;
+  const ip = isSystem(who) ? null : clientIp(who);
   return withSystem(async (c) => {
     const { rows } = await c.query<{ id: string }>(
       `INSERT INTO infra_operations
@@ -125,7 +146,7 @@ export async function begin(req: FastifyRequest, op: OperationRequest): Promise<
       [
         actor.userId, actor.email, actor.orgId, op.action,
         op.targetKind, op.targetId, op.targetLabel,
-        JSON.stringify(op.params ?? {}), req.id ?? null, clientIp(req),
+        JSON.stringify(op.params ?? {}), requestId, ip,
       ],
     );
     return rows[0].id;
@@ -192,11 +213,11 @@ async function noteProgress(id: string, detail: string | null): Promise<void> {
  * one place that can tell — the code that just looked.
  */
 export async function audited<T>(
-  req: FastifyRequest,
+  who: Actor,
   op: OperationRequest,
   body: (opId: string) => Promise<{ result: StepResult; detail?: string; value: T }>,
 ): Promise<T & { operationId: string }> {
-  const opId = await begin(req, op);
+  const opId = await begin(who, op);
   let settled = false;
   try {
     const out = await body(opId);
