@@ -5812,3 +5812,10 @@ when the feature is broken. See issues 37 and 38.
     Same day: `bf3d1c7` (D116, D117, `ws` 8.23.1) deployed to both machines; D117 seen working on
     the lab at 20:31:04 UTC (DEFECTS has the line). `verify-dataplane` and `verify-hub-contract` did
     not run properly that time (no host id passed; the default class is X1 Pro, this farm has X1).
+153. **THE IDLE STOP, SEEN STOPPING THE REAL LAB (ADR-0054).** 2026-12-08. Control plane at
+    `aeef771`. The lab was started with `gcloud` (outside the console) at 20:59:28 UTC and not
+    stopped by the sweep. `verify-dataplane` (with the host id) and `verify-hub-contract`
+    (`DEVICE_CLASS=mfarm-x1`, 30/30) passed, the two that did not run properly the day before. The
+    last session ended about 21:02. At 22:02:29 `mfarm-cp`'s service account stopped `mfarm-lab`,
+    and the API logged `idle for 60 minutes; stop accepted`. The card and the Events row were not
+    looked at in a browser.
