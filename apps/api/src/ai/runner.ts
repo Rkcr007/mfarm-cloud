@@ -9,7 +9,9 @@ import { callPriceInr, estimateInr, isAiProfile, type AiProfile } from './pricin
 import { spendThisMonth } from './queue.ts';
 import { aiParallelTools, aiProviderConfig, aiStrongModelId, configuredSlots, ensureModelReady, modelUnavailable, resilientModel, type ModelSlot } from './provider.ts';
 import { aiRunNames, redact, secretsIn } from './secrets.ts';
-import { runAgent, type AgentOutcome, type AgentTiming, type Device, type DeviceKey, type Model, type Sink, type StopReason } from './agent.ts';
+import { runAgent, type ActionGuard, type AgentOutcome, type AgentTiming, type Device, type DeviceKey, type Model, type Sink, type StopReason } from './agent.ts';
+import { policyGuard } from './guard.ts';
+import { approvalTiming } from './approvals.ts';
 import { loadRunSecrets } from './secret-store.ts';
 import { hasRouteSql, keepRoute, latestPlan } from './plan-store.ts';
 
@@ -82,6 +84,8 @@ export interface ClaimedRun {
   step_cap: number;
   /** The saved test this is a run of — whose route (ADR-0046 phase 2) it replays, and keeps. */
   ai_test_id: string | null;
+  /** The mission that queued it (migration 075). Its actions go through the action policy (ADR-0060). */
+  mission_id: string | null;
 }
 
 export function startAiRunner(app: FastifyInstance, opts: AiRunnerOptions): void {
@@ -237,7 +241,7 @@ async function claimNext(replayableOnly = false): Promise<ClaimedRun | null> {
         WHERE id = (SELECT id FROM ai_runs r WHERE status = 'queued'
                        ${replayableOnly ? `AND ${hasRouteSql('r')}` : ''}
                      ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
-        RETURNING id, org_id, prompt, profile, platform, region, app_ref, step_cap, ai_test_id`,
+        RETURNING id, org_id, prompt, profile, platform, region, app_ref, step_cap, ai_test_id, mission_id`,
     );
     return rows[0] ?? null;
   });
@@ -537,6 +541,7 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     }
     outcome = await runAgent({
       plan,
+      guard: run.mission_id ? await missionGuard(orgId, run.id, run.mission_id) : undefined,
       task: run.prompt,
       secrets,
       profile,
@@ -585,4 +590,21 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
   } else {
     await finishRun(orgId, run.id, { status: outcome.status, stop_reason: outcome.reason, summary: outcome.message });
   }
+}
+
+/**
+ * A MISSION'S RUN ACTS UNDER THE ACTION POLICY (ADR-0060). Its environment and its app come from the
+ * mission: `staging` only when whoever started it said so, and leaving the app is leaving the
+ * mission's package. Cancelling the run (or its mission) withdraws an approval it is waiting on.
+ * Every other AI run passes no guard, and acts as it always has.
+ */
+async function missionGuard(orgId: string, runId: string, missionId: string): Promise<ActionGuard> {
+  const m = await withTenant(orgId, async (c) => (await c.query<{ environment: 'staging' | 'unknown'; app_package: string }>(
+    'SELECT environment, app_package FROM missions WHERE id = $1', [missionId])).rows[0]);
+  return policyGuard({
+    orgId, runId, environment: m?.environment ?? 'unknown', appId: m?.app_package ?? null, timing: approvalTiming(),
+    cancelled: async () => withTenant(orgId, async (c) => (await c.query<{ cancelled: boolean }>(
+      'SELECT (cancel_requested_at IS NOT NULL) AS cancelled FROM ai_runs WHERE org_id = $1 AND id = $2', [orgId, runId],
+    )).rows[0]?.cancelled ?? true),
+  });
 }

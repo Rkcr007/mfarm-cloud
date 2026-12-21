@@ -5863,3 +5863,13 @@ when the feature is broken. See issues 37 and 38.
     taps. It fails closed. `/v1/approvals` is the queue, and only a signed-in person decides. Every
     screen sent to a model now says its text is data. **Not wired:** no run passes a guard until
     the mission runner (P1-2, #300). Eight injected bugs were each caught by a test.
+158. **THE MISSION ENGINE, ON A BUILD SMOKE TEST (MFARM ARC P1-2, #300).** 2026-12-22. Migration
+    075 adds `missions`, `mission_stages`, `mission_events` and `ai_runs.mission_id`; the trigger
+    CHECK gains `mission` (rewritten from the live constraint). `missions/engine.ts` claims due
+    stages with SKIP LOCKED under a lease, settles result and state in one transaction fenced by the
+    attempt, and retries by category. `missions/smoke.ts` runs the eight stages with rules only.
+    `/v1/missions` starts, lists, reads and cancels one; `/events` is SSE with the backlog first.
+    **The runner now guards a mission's runs (ADR-0060), so P1-3's guard has its first caller.**
+    Ticket missions are refused until P0-7 (#296); the console page is not built. In tests the
+    mission's runs install their build, so `ai-runs.test.ts` plays the worker. Nine injected bugs
+    were caught.

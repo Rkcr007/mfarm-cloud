@@ -50,12 +50,13 @@ interface RunRow {
   run_id: string | null; steps: number; cost_inr: string; created_at: Date; started_at: Date | null;
   ended_at: Date | null; cancel_requested_at: Date | null; created_by_email: string | null;
   ai_test_id: string | null; trigger: string; test_name: string | null; plan_version: number | null;
+  mission_id: string | null;
 }
 
 const RUN_COLUMNS = `r.id, r.prompt, r.profile, r.platform, r.region, r.app_ref, r.step_cap, r.status,
   r.stop_reason, r.summary, r.evidence, r.model, r.session_id, r.run_id, r.steps, r.cost_inr,
   r.created_at, r.started_at, r.ended_at, r.cancel_requested_at, u.email AS created_by_email,
-  r.ai_test_id, r.trigger, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
+  r.ai_test_id, r.trigger, r.mission_id, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
   (SELECT p.version FROM ai_test_plans p WHERE p.id = r.plan_id) AS plan_version`;
 
 /**
@@ -91,6 +92,8 @@ function runJson(r: RunRow) {
     cancelRequested: r.cancel_requested_at !== null,
     createdBy: r.created_by_email,
     trigger: r.trigger,
+    /** The mission whose execute stage queued it (MFarm Arc, migration 075), or null. */
+    missionId: r.mission_id,
     test: r.ai_test_id ? { id: r.ai_test_id, name: r.test_name } : null,
     /** The saved route this run replayed (ADR-0046 phase 2), or null: the model drove it from the start. */
     planVersion: r.plan_version ?? null,

@@ -27,7 +27,9 @@ export interface QueueInput {
   stepCap?: number;
   createdBy?: string | null;
   aiTestId?: string | null;
-  trigger?: 'manual' | 'test' | 'upload';
+  trigger?: 'manual' | 'test' | 'upload' | 'mission';
+  /** The mission whose execute stage queued it (migration 075): its runs are guarded (ADR-0060). */
+  missionId?: string | null;
 }
 
 /**
@@ -123,10 +125,10 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
   return withTenant(orgId, async (c) => {
     const { rows } = await c.query<{ id: string }>(
       `INSERT INTO ai_runs (org_id, created_by, prompt, profile, platform, region, app_ref, step_cap,
-                            ai_test_id, trigger)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+                            ai_test_id, trigger, mission_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
       [orgId, input.createdBy ?? null, input.prompt.trim(), profile, platform,
-       region, input.appRef ?? null, stepCap, input.aiTestId ?? null, input.trigger ?? 'manual'],
+       region, input.appRef ?? null, stepCap, input.aiTestId ?? null, input.trigger ?? 'manual', input.missionId ?? null],
     );
     return rows[0]!.id;
   });

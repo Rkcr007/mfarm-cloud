@@ -57,6 +57,8 @@ import { queueAiRun } from '../src/ai/queue.ts';
 import { buildApk } from './fixtures/apk.ts';
 import { seal, vaultKey } from '../src/ai/vault.ts';
 import { decodePng, encodePng } from '../src/ai/png-cover.ts';
+import { tickMissions } from '../src/missions/engine.ts';
+import { SMOKE_STAGES } from '../src/missions/smoke.ts';
 
 const REGION = 'ai-test';
 let app: FastifyInstance;
@@ -206,6 +208,7 @@ async function seedDevice(): Promise<void> {
 async function resetFleet(): Promise<void> {
   await withSystem(async (c) => {
     await c.query('DELETE FROM ai_runs WHERE org_id = ANY($1)', [[orgA, orgB]]);
+    await c.query('DELETE FROM missions WHERE org_id = ANY($1)', [[orgA, orgB]]);
     await c.query('DELETE FROM ai_tests WHERE org_id = ANY($1)', [[orgA, orgB]]);
     await c.query('DELETE FROM ai_diagnoses WHERE org_id = ANY($1)', [[orgA, orgB]]);
     await c.query('DELETE FROM artifacts WHERE org_id = ANY($1)', [[orgA, orgB]]);
@@ -1734,5 +1737,158 @@ describe('named secrets (ADR-0045)', () => {
     const done = await settle(body.aiRun.id);
     assert.match(String(done.steps[1]!.result), /\{\{PIN\}\} could not be read .*set it again/);
     assert.equal(recorded.filter((r) => r.url.endsWith('/value')).length, 0, 'not the braces, not anything');
+  });
+});
+
+describe('a build smoke mission (MFarm Arc P1-2, ADR-0056/0058): its runs are real AI runs, under the action policy', () => {
+  const upload = (apk: Buffer) => app.inject({
+    method: 'POST', url: '/v1/apps?filename=app.apk',
+    headers: { ...auth(keyA), 'content-type': 'application/vnd.android.package-archive' }, payload: apk,
+  });
+  /**
+   * A mission runs a BUILD, so its runs open their session with `mfarm:appId`: the hub allocates a
+   * device that can install, asks its worker to, and waits for the action row. There is no worker in
+   * this file, so the test is one: the device can install, and a pending install is reported done.
+   */
+  const canInstall = () => withSystem((c) => c.query(
+    `UPDATE devices SET capabilities = capabilities || '["app-install"]'::jsonb
+      WHERE host_id = $1 AND NOT capabilities ? 'app-install'`, [hostId]));
+  const installPending = () => withSystem((c) => c.query(
+    `UPDATE app_actions SET state = 'DONE', finished_at = now()
+      WHERE org_id = $1 AND kind = 'install' AND state = 'PENDING'`, [orgA]));
+  /** The loop, turned by hand: the REAL runner (started by buildServer) runs what it queues. */
+  async function runMission(id: string): Promise<{ state: string; stages: Array<{ stage: string; state: string; output: Record<string, unknown> | null; reason: string | null }>; summary: Record<string, unknown> | null }> {
+    const deadline = Date.now() + 20_000;
+    await canInstall();
+    for (;;) {
+      await tickMissions(SMOKE_STAGES, { gate: () => ({ slots: [], injected: true }), recheckMs: 20 });
+      await installPending();
+      const m = (await app.inject({ method: 'GET', url: `/v1/missions/${id}`, headers: auth(keyA) })).json().mission;
+      if (m.state !== 'running') return m;
+      if (Date.now() > deadline) {
+        const runs = await withSystem(async (c) => (await c.query(
+          `SELECT r.status, r.stop_reason, r.summary, (SELECT json_agg(json_build_object('a', s.action, 'r', s.result) ORDER BY s.n) FROM ai_steps s WHERE s.ai_run_id = r.id) AS steps
+             FROM ai_runs r WHERE r.mission_id = $1`, [id])).rows);
+        throw new Error(`mission ${id} never finished: ${JSON.stringify(m.stages.map((s: { stage: string; state: string }) => `${s.stage}:${s.state}`))} runs: ${JSON.stringify(runs).slice(0, 1500)}`);
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  async function buildWithTest(pkg: string, prompt: string): Promise<string> {
+    // Uploaded BEFORE the test listens, so the upload's own run (C7) does not race the mission's.
+    const up = await upload(buildApk({ packageName: pkg, versionName: `9.${Date.now()}` }));
+    assert.equal(up.statusCode, 201, up.body);
+    const t = await app.inject({ method: 'POST', url: '/v1/ai/tests', headers: auth(keyA), payload: { name: prompt.slice(0, 40), prompt, appPackage: pkg, runOnUpload: true } });
+    assert.equal(t.statusCode, 201, t.body);
+    return (up.json() as { app: { id: string } }).app.id;
+  }
+  const stepsOf = (aiRunId: string) => withSystem(async (c) => (await c.query<{ action: { tool: string; policy?: { class: string; rule: string } } | null; result: string | null }>(
+    'SELECT action, result FROM ai_steps WHERE ai_run_id = $1 ORDER BY n', [aiRunId])).rows);
+
+  test('eight stages: the saved test that listens for the package runs against THIS build, and the mission passes', async () => {
+    await resetFleet();
+    const prompt = 'Mission smoke: open the app and log in';
+    const buildId = await buildWithTest('dev.mfarm.ai.mission', prompt);
+    scripts.set('Mission smoke: open the app', [
+      { tool: 'tap_element', input: { index: 1, why: 'log in', risk: 'navigate' } },
+      { tool: 'finish', input: { passed: true, summary: 'Logged in', evidence: 'Log in', expect: 'Log in', why: 'done' } },
+    ]);
+    const res = await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyA), payload: { kind: 'build_smoke', build: buildId } });
+    assert.equal(res.statusCode, 201, res.body);
+    const m = await runMission(res.json().mission.id);
+
+    assert.equal(m.state, 'passed', JSON.stringify(m.stages));
+    assert.deepEqual(m.stages.map((s) => `${s.stage}:${s.state}`), [
+      'intake:done', 'understand:skipped', 'plan:done', 'prepare:done', 'author:skipped', 'execute:done', 'verify:done', 'report:done',
+    ]);
+    const picks = m.stages[2]!.output!.picks as Array<{ source: string; name: string }>;
+    assert.deepEqual(picks.map((p) => p.source), ['smoke_floor']);
+    assert.equal((m.summary as { verdict: string }).verdict, 'passed');
+
+    const [run] = (m.stages[5]!.output!.runs as Array<{ aiRunId: string; status: string }>);
+    const row = await withSystem(async (c) => (await c.query('SELECT trigger, mission_id, app_ref FROM ai_runs WHERE id = $1', [run!.aiRunId])).rows[0]);
+    assert.equal(row.trigger, 'mission');
+    assert.equal(row.mission_id, res.json().mission.id);
+    assert.equal(row.app_ref, buildId, 'against the build the mission was started for, by id');
+    // THE RUNNER PASSED THE GUARD: every action it recorded carries the policy's class.
+    const acted = (await stepsOf(run!.aiRunId)).filter((s) => s.action && s.action.tool !== 'finish');
+    assert.ok(acted.length > 0);
+    for (const s of acted) assert.equal(s.action!.policy?.class, 'navigate', JSON.stringify(s.action));
+  });
+
+  test('outside staging a mission run\'s destructive tap is refused before it reaches the phone, and the mission fails on the verdict', async () => {
+    await resetFleet();
+    const prompt = 'Mission delete: remove the saved account';
+    const buildId = await buildWithTest('dev.mfarm.ai.mission.delete', prompt);
+    source = `<hierarchy>
+  <android.widget.Button class="android.widget.Button" text="Delete account" resource-id="com.acme:id/delete" clickable="true" bounds="[40,400][1040,520]" displayed="true"/>
+</hierarchy>`;
+    try {
+      scripts.set('Mission delete: remove the saved account', [
+        { tool: 'tap_element', input: { index: 0, why: 'delete it', risk: 'navigate' } },
+        { tool: 'finish', input: { passed: false, summary: 'Could not delete', evidence: 'refused', expect: '', why: 'refused' } },
+      ]);
+      const res = await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyA), payload: { kind: 'build_smoke', build: buildId } });
+      assert.equal(res.statusCode, 201, res.body);
+      const before = recorded.filter((r) => r.url.endsWith('/actions')).length;
+      const m = await runMission(res.json().mission.id);
+      assert.equal(m.state, 'failed', 'the test\'s own verdict, counted, not judged');
+      const [run] = (m.stages[5]!.output!.runs as Array<{ aiRunId: string }>);
+      const steps = await stepsOf(run!.aiRunId);
+      assert.match(steps[0]!.result!, /^refused: destructive actions are taken only on a staging build/);
+      assert.equal(steps[0]!.action!.policy!.class, 'destructive');
+      assert.equal(recorded.filter((r) => r.url.endsWith('/actions')).length, before, 'no tap reached the phone');
+    } finally {
+      source = SOURCE;
+    }
+  });
+
+  test('a build with no test listening for it is not a pass: nothing ran, and the mission says so', async () => {
+    await resetFleet();
+    const up = await upload(buildApk({ packageName: 'dev.mfarm.ai.mission.none', versionName: `3.${Date.now()}` }));
+    const res = await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyA), payload: { kind: 'build_smoke', build: up.json().app.id } });
+    const m = await runMission(res.json().mission.id);
+    assert.equal(m.state, 'error');
+    assert.deepEqual(m.stages.map((s) => s.state), ['done', 'skipped', 'done', 'skipped', 'skipped', 'skipped', 'skipped', 'done']);
+    assert.match(String((m.summary as { headline: string }).headline), /^Nothing was tested/);
+  });
+
+  test('cancelling a mission cancels its stages and asks its runs to stop', async () => {
+    await resetFleet();
+    const buildId = await buildWithTest('dev.mfarm.ai.mission.cancel', 'Mission cancel: wait a while');
+    scripts.set('Mission cancel: wait a while', [{ tool: 'wait', input: { seconds: 1, why: 'loading' } }, { tool: 'wait', input: { seconds: 1, why: 'loading' } }]);
+    const id = (await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyA), payload: { kind: 'build_smoke', build: buildId } })).json().mission.id;
+    await canInstall();
+    for (let i = 0; i < 200; i++) {
+      await tickMissions(SMOKE_STAGES, { gate: () => ({ slots: [], injected: true }), recheckMs: 20 });
+      await installPending();
+      const ex = (await app.inject({ method: 'GET', url: `/v1/missions/${id}`, headers: auth(keyA) })).json().mission.stages[5];
+      if (ex.output?.runs) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const c = await app.inject({ method: 'POST', url: `/v1/missions/${id}/cancel`, headers: auth(keyA) });
+    assert.equal(c.statusCode, 200, c.body);
+    assert.equal(c.json().mission.state, 'cancelled');
+    assert.ok(c.json().mission.stages.slice(5).every((s: { state: string }) => s.state === 'cancelled'));
+    const runs = await withSystem(async (cl) => (await cl.query('SELECT cancel_requested_at FROM ai_runs WHERE mission_id = $1', [id])).rows);
+    assert.ok(runs.length > 0 && runs.every((r) => r.cancel_requested_at !== null));
+    assert.equal((await app.inject({ method: 'POST', url: `/v1/missions/${id}/cancel`, headers: auth(keyA) })).statusCode, 409);
+  });
+
+  test('who may start one: a full key or a person; never an automation key, never a ticket mission yet', async () => {
+    const up = await upload(buildApk({ packageName: 'dev.mfarm.ai.mission.who', versionName: `4.${Date.now()}` }));
+    const build = up.json().app.id;
+    const auto = await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(automationKeyA), payload: { kind: 'build_smoke', build } });
+    assert.equal(auto.statusCode, 403);
+    const ticket = await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyA), payload: { kind: 'ticket', build } });
+    assert.equal(ticket.statusCode, 400);
+    const other = await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyB), payload: { kind: 'build_smoke', build } });
+    assert.equal(other.statusCode, 404, 'another org\'s build is not found');
+    const person = await app.inject({ method: 'POST', url: '/v1/missions', headers: { cookie: adminCookie, 'x-mfarm-csrf': adminCsrf }, payload: { kind: 'build_smoke', build, environment: 'staging' } });
+    assert.equal(person.statusCode, 201, person.body);
+    assert.equal(person.json().mission.environment, 'staging');
+    assert.equal(person.json().mission.createdBy, ADMIN);
+    assert.equal((await app.inject({ method: 'GET', url: `/v1/missions/${person.json().mission.id}`, headers: auth(keyB) })).statusCode, 404);
+    await app.inject({ method: 'POST', url: `/v1/missions/${person.json().mission.id}/cancel`, headers: auth(keyA) });
   });
 });

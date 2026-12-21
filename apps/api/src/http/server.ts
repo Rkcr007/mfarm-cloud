@@ -45,6 +45,9 @@ import { aiRoutes, aiTestRoutes } from './routes/ai.ts';
 import { aiSecretRoutes } from './routes/ai-secrets.ts';
 import { integrationRoutes } from './routes/integrations.ts';
 import { approvalRoutes } from './routes/approvals.ts';
+import { missionRoutes } from './routes/missions.ts';
+import { startMissionLoop } from '../missions/engine.ts';
+import { SMOKE_STAGES } from '../missions/smoke.ts';
 import { sendDue } from '../integrations/outbox.ts';
 import { loadConfig } from '../config.ts';
 import { startAiRunner, aiConfigured } from '../ai/runner.ts';
@@ -306,6 +309,13 @@ export interface ServerOptions {
    * that long after the change that caused it commits.
    */
   outboxIntervalMs?: number;
+  /**
+   * How often the mission loop claims stages whose turn has come (ADR-0058 §8). Runs only where the
+   * reaper does. Default 2 s. `missionRecheckMs` is how long an execute stage waits between looks at
+   * its runs (default 15 s).
+   */
+  missionIntervalMs?: number;
+  missionRecheckMs?: number;
   /**
    * Mark the browser session cookie `Secure`.
    *
@@ -699,6 +709,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
   await app.register(aiSecretRoutes, { prefix: '/v1' });
   await app.register(integrationRoutes, { prefix: '/v1' });
   await app.register(approvalRoutes, { prefix: '/v1' });
+  await app.register(missionRoutes, { prefix: '/v1' });
   // Outside `/v1`: this one serves a page to a person, not JSON to a client, and its path is what
   // gets pasted into a chat window. See `sharePageRoutes`.
   await app.register(sharePageRoutes);
@@ -801,6 +812,12 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
     }, opts.outboxIntervalMs ?? 2_000);
     outbox.unref?.();
     app.addHook('onClose', async () => clearInterval(outbox));
+
+    /** MISSIONS (ADR-0058 §8): one claimer per process, rows and SKIP LOCKED for correctness beyond one. */
+    const stopMissions = startMissionLoop(SMOKE_STAGES, {
+      gate: () => app.aiGate(), recheckMs: opts.missionRecheckMs, log: app.log,
+    }, opts.missionIntervalMs ?? 2_000);
+    app.addHook('onClose', async () => stopMissions());
   }
 
   return app;
