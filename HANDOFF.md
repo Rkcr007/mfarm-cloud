@@ -5884,3 +5884,19 @@ when the feature is broken. See issues 37 and 38.
     last decided. A request past its deadline offers no button, because the run has already taken
     the safe default. Its tab counts what waits on every AI page, polled there. Two injected bugs
     were caught; a third (Reject sending a scope) was equivalent, since the scope is undefined.
+
+160. **MISSIONS ARE MEASURED (MFARM ARC P1-10, #308).** 2026-12-22. The engine counts each settlement
+    once, after it commits: missions by kind and outcome with their durations, stages by outcome,
+    stage failures by category (retried or given up), and each finished mission's model cost at the
+    PROVIDER's price (`providerPriceUsd`, ADR-0061 §6; the AI line's price is three times that).
+    `GET /v1/missions/:id` and the mission page show the cost, and say which price it is. The scrape
+    samples what is running and what is late: a due stage nobody took (the claim's own predicate),
+    the oldest running mission, and the AI queue. Four alerts are promtool-tested both ways:
+    MfarmMissionLoopStalled, MfarmMissionRunningLong, MfarmMissionStagesFailing (the farm's
+    categories only; a crash or a failed assertion is a finding) and MfarmAiQueueNotDraining (queued
+    with NOTHING running, because a mission queues all its runs at once and a long moving queue is
+    normal). Integration latency and failures by category were already measured (P1-12). The
+    dashboard gains a row. **26 of the 35 existing alerts had no runbook entry**: RUNBOOK now has "Alerts
+    and what to do" for all 36, and `deploy/alerts-runbook.test.mjs` fails when a rule has no entry or
+    an entry outlives its rule. Seven injected bugs were caught: four in the engine, two in the alert
+    rules and one removed runbook entry. Device time is not yet in the cost.

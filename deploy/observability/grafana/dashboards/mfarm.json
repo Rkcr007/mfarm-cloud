@@ -528,6 +528,237 @@
         },
         "overrides": []
       }
+    },
+    {
+      "type": "row",
+      "title": "Missions and integrations (MFarm Arc)",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 40 },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Missions finished",
+      "description": "Missions that ended in the last hour, by outcome. failed is a test's own verdict; error is no verdict (a stage failed, or nothing was tested).",
+      "datasource": { "type": "prometheus", "uid": "mfarm-prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 41 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (increase(mfarm_missions_finished_total[1h]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": [] },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 0, "showPoints": "never", "thresholdsStyle": { "mode": "off" } }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Stuck missions",
+      "description": "Longest a due stage has gone untaken (MfarmMissionLoopStalled above 120 s), and the age of the oldest running mission (MfarmMissionRunningLong above 4 h). Zero is an idle or healthy loop.",
+      "datasource": { "type": "prometheus", "uid": "mfarm-prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 41 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "mfarm_mission_overdue_seconds_max",
+          "legendFormat": "stage overdue"
+        },
+        {
+          "refId": "B",
+          "expr": "mfarm_mission_running_seconds_max",
+          "legendFormat": "oldest running"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": [] },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 0, "showPoints": "never", "thresholdsStyle": { "mode": "dashed" } },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 120 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Model cost per mission",
+      "description": "Average model cost of a mission that finished in the last day, at the PROVIDER's price (ADR-0061 §6): no margin, no device time.",
+      "datasource": { "type": "prometheus", "uid": "mfarm-prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 41 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (kind) (increase(mfarm_mission_model_cost_inr_sum[1d])) / sum by (kind) (increase(mfarm_mission_model_cost_inr_count[1d]))",
+          "legendFormat": "{{kind}}"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": [] },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyINR",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 0, "showPoints": "never", "thresholdsStyle": { "mode": "off" } }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Stage failures by category",
+      "description": "Mission stage failures in the last hour, retried or given up. app_crash and assertion are findings about the app; infrastructure, driver, network, environment, model_error and timeout are the farm's (MfarmMissionStagesFailing).",
+      "datasource": { "type": "prometheus", "uid": "mfarm-prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 49 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (category) (increase(mfarm_mission_stage_failures_total[1h]))",
+          "legendFormat": "{{category}}"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": [] },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 0, "showPoints": "never", "thresholdsStyle": { "mode": "off" } }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Stage time (p95)",
+      "description": "How long each stage takes from its first claim to its end, done or failed. Execute includes waiting for its runs.",
+      "datasource": { "type": "prometheus", "uid": "mfarm-prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 49 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(mfarm_mission_stage_duration_seconds_bucket[1h])))",
+          "legendFormat": "{{stage}}"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": [] },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 0, "showPoints": "never", "thresholdsStyle": { "mode": "off" } }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "AI run queue",
+      "description": "Age of the oldest queued AI run, and how many run. Long and moving is a busy mission; queued with none running is stuck (MfarmAiQueueNotDraining).",
+      "datasource": { "type": "prometheus", "uid": "mfarm-prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 49 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "mfarm_ai_runs_queued_oldest_seconds",
+          "legendFormat": "oldest queued"
+        },
+        {
+          "refId": "B",
+          "expr": "mfarm_ai_runs_running",
+          "legendFormat": "running"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": [] },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 0, "showPoints": "never", "thresholdsStyle": { "mode": "off" } }
+        },
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "running"}, "properties": [{"id": "unit", "value": "none"}, {"id": "custom.axisPlacement", "value": "right"}]}
+        ]
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Integration writes failing",
+      "description": "Calls to a tool that failed in the last hour, by provider and category: auth, rate_limit, outage, bad_payload or unknown (MfarmIntegrationWritesFailing).",
+      "datasource": { "type": "prometheus", "uid": "mfarm-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 57 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, category) (increase(mfarm_integration_calls_total{outcome=\"failed\"}[1h]))",
+          "legendFormat": "{{provider}} {{category}}"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": [] },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 0, "showPoints": "never", "thresholdsStyle": { "mode": "off" } }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Integration call latency (p95)",
+      "description": "How long one call to a tool takes, by provider.",
+      "datasource": { "type": "prometheus", "uid": "mfarm-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 57 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, provider) (rate(mfarm_integration_call_duration_seconds_bucket[15m])))",
+          "legendFormat": "{{provider}}"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": [] },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 0, "showPoints": "never", "thresholdsStyle": { "mode": "off" } }
+        },
+        "overrides": []
+      }
     }
   ]
 }

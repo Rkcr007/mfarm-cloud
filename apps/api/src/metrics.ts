@@ -192,6 +192,11 @@ export class Histogram extends Metric {
     return { buckets: new Array(this.buckets.length).fill(0), sum: 0, count: 0 };
   }
 
+  /** Publish this series at zero before anything is observed, as `Counter.inc(labels, 0)` does. */
+  touch(labels: LabelValues): void {
+    this.slot(labels);
+  }
+
   observe(labels: LabelValues, seconds: number): void {
     const s = this.slot(labels);
     if (!s || !('buckets' in s)) return;
@@ -574,6 +579,103 @@ export const approvalOutcomes = c(
   }
 }
 
+/**
+ * MISSIONS (MFarm Arc, ADR-0058, migration 075; P1-10). Counted from the events a settlement writes,
+ * after it commits, so a stage is counted once however many processes run the loop. Every label is
+ * one of a fixed few, so every series is published at zero.
+ */
+export const MISSION_KINDS = ['build_smoke', 'ticket'] as const;
+export const MISSION_OUTCOMES = ['passed', 'failed', 'error', 'cancelled'] as const;
+export const MISSION_STAGE_NAMES = ['intake', 'understand', 'plan', 'prepare', 'author', 'execute', 'verify', 'report'] as const;
+export const MISSION_STAGE_OUTCOMES = ['done', 'skipped', 'retry', 'failed'] as const;
+export const MISSION_FAILURE_CATEGORIES = ['infrastructure', 'driver', 'network', 'app_crash', 'assertion', 'script',
+  'environment', 'policy_block', 'model_error', 'budget', 'timeout', 'stale_fence'] as const;
+export const missionsFinished = c(
+  'mfarm_missions_finished_total',
+  'Missions that ended, by kind and outcome: `passed`, `failed` (a test\'s own verdict), `error` (no verdict: a ' +
+    'stage failed, a run ended without one, or nothing was tested) and `cancelled`.',
+  ['kind', 'outcome'],
+);
+export const missionDuration = registry.register(new Histogram(
+  'mfarm_mission_duration_seconds', 'From a mission\'s start to its end, by kind and outcome.', ['kind', 'outcome'],
+  [60, 300, 600, 1200, 1800, 3600, 7200, 14400]));
+export const missionStages = c(
+  'mfarm_mission_stages_total',
+  'Mission stages settled, by stage and outcome: `done`, `skipped` (with a reason), `retry` (failed, and will ' +
+    'try again) and `failed` (given up on, or never retried). A stage skipped because an earlier one failed ' +
+    'is not counted: it never had a turn.',
+  ['stage', 'outcome'],
+);
+export const missionStageDuration = registry.register(new Histogram(
+  'mfarm_mission_stage_duration_seconds',
+  'From a stage\'s first claim to its end, done or failed. Execute includes waiting for its runs.', ['stage'],
+  [0.1, 1, 5, 30, 60, 300, 900, 1800, 3600]));
+export const missionStageFailures = c(
+  'mfarm_mission_stage_failures_total',
+  'Stage failures by category and outcome: `retried` or `failed`. app_crash, assertion, policy_block, budget, ' +
+    'stale_fence and script are findings and never retried; the rest are bad luck until the fifth attempt.',
+  ['category', 'outcome'],
+);
+export const missionModelCost = registry.register(new Histogram(
+  'mfarm_mission_model_cost_inr',
+  'What a finished mission\'s model calls cost at the PROVIDER\'s price (ADR-0061 §6), in rupees: its runs\' ' +
+    'tokens at list price, no margin. Device time is not in it.', ['kind'],
+  [0, 1, 5, 10, 25, 50, 100, 250, 500]));
+{
+  for (const kind of MISSION_KINDS) {
+    missionModelCost.touch({ kind });
+    for (const outcome of MISSION_OUTCOMES) { missionsFinished.inc({ kind, outcome }, 0); missionDuration.touch({ kind, outcome }); }
+  }
+  for (const stage of MISSION_STAGE_NAMES) {
+    missionStageDuration.touch({ stage });
+    for (const outcome of MISSION_STAGE_OUTCOMES) missionStages.inc({ stage, outcome }, 0);
+  }
+  for (const category of MISSION_FAILURE_CATEGORIES) {
+    for (const outcome of ['retried', 'failed']) missionStageFailures.inc({ category, outcome }, 0);
+  }
+}
+/** Sampled from the tables at scrape time: what is running, and what is late. */
+const missionsRunning = g('mfarm_missions_running', 'Missions running now, by kind.', ['kind']);
+const missionOverdue = g(
+  'mfarm_mission_overdue_seconds_max',
+  'How long the longest-overdue mission stage has been due without the loop taking it: a pending or waiting ' +
+    'stage whose time has come, or a running one whose lease ran out. The loop looks every 2 seconds, so ' +
+    'anything past a minute means no process is running it. 0 when nothing is due.');
+const missionOldest = g('mfarm_mission_running_seconds_max', 'Age of the oldest running mission. 0 when none runs.');
+const aiQueuedOldest = g(
+  'mfarm_ai_runs_queued_oldest_seconds',
+  'Age of the oldest AI run still queued, a mission\'s or anyone\'s. Runs wait for the runner and the model; ' +
+    'a mission waits on them. 0 when none waits. A mission queues all its runs at once, so on a small farm ' +
+    'this is long on a healthy day: read it with `mfarm_ai_runs_running`.');
+const aiRunning = g('mfarm_ai_runs_running', 'AI runs running now. Queued runs and none running is a queue that is not draining.');
+
+export async function collectMissions(): Promise<void> {
+  const row = await withSystem(async (client) => (await client.query<{
+    running: Record<string, number>; oldest: number; overdue: number; queued: number; ai_running: number;
+  }>(
+    `SELECT
+       (SELECT coalesce(json_object_agg(kind, n), '{}'::json)
+          FROM (SELECT kind, count(*)::int AS n FROM missions WHERE state = 'running' GROUP BY kind) k) AS running,
+       (SELECT coalesce(max(extract(epoch FROM now() - created_at)), 0)::float8 FROM missions WHERE state = 'running') AS oldest,
+       -- The claim's own predicate (missions/engine.ts claimStages), so a stage counts as overdue
+       -- exactly when the loop would take it and has not.
+       (SELECT coalesce(max(extract(epoch FROM now() - CASE WHEN s.state = 'running' THEN s.lease_until ELSE s.next_attempt_at END)), 0)::float8
+          FROM mission_stages s JOIN missions m ON m.id = s.mission_id
+         WHERE m.state = 'running'
+           AND ((s.state IN ('pending', 'waiting') AND s.next_attempt_at <= now())
+             OR (s.state = 'running' AND s.lease_until < now()))
+           AND NOT EXISTS (SELECT 1 FROM mission_stages p
+                            WHERE p.mission_id = s.mission_id AND p.ord < s.ord AND p.state NOT IN ('done', 'skipped'))) AS overdue,
+       (SELECT coalesce(max(extract(epoch FROM now() - created_at)), 0)::float8 FROM ai_runs WHERE status = 'queued') AS queued,
+       (SELECT count(*)::int FROM ai_runs WHERE status = 'running') AS ai_running`,
+  )).rows[0]!);
+  for (const kind of MISSION_KINDS) missionsRunning.set({ kind }, Number(row.running[kind] ?? 0));
+  missionOldest.set({}, row.oldest);
+  missionOverdue.set({}, row.overdue);
+  aiQueuedOldest.set({}, row.queued);
+  aiRunning.set({}, row.ai_running);
+}
+
 export const scrapes = c('mfarm_scrape_total', 'Metrics scrapes served.');
 export const scrapeErrors = c(
   'mfarm_scrape_errors_total',
@@ -939,6 +1041,7 @@ export async function scrape(): Promise<string> {
   // Its own try: a directory that cannot be read must not cost the scrape its fleet numbers.
   try { await collectBackups(); } catch { scrapeErrors.inc(); }
   try { await collectAutodeploy(); } catch { scrapeErrors.inc(); }
+  try { await collectMissions(); } catch { scrapeErrors.inc(); }
   scrapeDuration.observe({}, Number(process.hrtime.bigint() - t0) / 1e9);
   return registry.render();
 }

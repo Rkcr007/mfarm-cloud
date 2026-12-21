@@ -533,3 +533,59 @@ groups:
             Either the webhook secret set in the tool differs from the one set on the farm, so every
             real event is being lost, or somebody is sending forged deliveries. The connection's
             last rejection reason says which check failed.
+
+  # ------------------------------------------------------------------ missions (MFarm Arc, P1-10)
+  #
+  # The gauges are sampled from the tables at scrape time and the counters are published at zero
+  # (metrics.ts), so an empty farm reads 0, never absent. A failed test is a finding, not an alert:
+  # only what says the FARM is failing a mission pages.
+  - name: mfarm-missions
+    rules:
+      - alert: MfarmMissionLoopStalled
+        expr: mfarm_mission_overdue_seconds_max > 120
+        for: 3m
+        labels: { severity: warning }
+        annotations:
+          summary: 'A mission stage has been due for over two minutes and nobody took it'
+          description: >-
+            The mission loop looks every 2 seconds, so a stage left this long means no API process is
+            running the loop, or the loop is stuck inside one stage past its lease. Every running
+            mission is frozen where it stands; nothing is lost, and each resumes when the loop does.
+          runbook: docs/RUNBOOK.md#alerts-and-what-to-do
+
+      - alert: MfarmMissionRunningLong
+        expr: mfarm_mission_running_seconds_max > 4 * 3600
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: 'A mission has been running for over four hours'
+          description: >-
+            Its stages are moving (or MfarmMissionLoopStalled would say so), but it has not finished.
+            Most often its execute stage is waiting on runs that wait for devices or for a person's
+            approval. Its page in the console says which stage, and why.
+          runbook: docs/RUNBOOK.md#alerts-and-what-to-do
+
+      - alert: MfarmMissionStagesFailing
+        expr: sum(increase(mfarm_mission_stage_failures_total{category=~"infrastructure|driver|network|environment|model_error|timeout"}[1h])) >= 5
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Mission stages keep failing for reasons that are the farm''s, not the app''s'
+          description: >-
+            Five or more stage failures in an hour in the categories that mean the farm or a model
+            failed the mission: infrastructure, driver, network, environment, model_error or timeout.
+            An app crash or a failed assertion is a finding about the app and never counts here.
+            The category on mfarm_mission_stage_failures_total says where to look.
+          runbook: docs/RUNBOOK.md#alerts-and-what-to-do
+
+      - alert: MfarmAiQueueNotDraining
+        expr: mfarm_ai_runs_queued_oldest_seconds > 600 and on() mfarm_ai_runs_running == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: 'AI runs have waited over ten minutes and none is running'
+          description: >-
+            A queue that is long but moving is normal: a mission queues all its runs at once. A queue
+            with nothing running is stuck: no device is free to allocate, the model is unreachable,
+            or no process is running the AI runner. A mission waiting on these runs waits with them.
+          runbook: docs/RUNBOOK.md#alerts-and-what-to-do

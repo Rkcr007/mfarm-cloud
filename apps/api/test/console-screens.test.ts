@@ -8255,7 +8255,7 @@ describe('the AI testing screen', () => {
     const mission = (over: Record<string, unknown> = {}) => ({
       id: MID, kind: 'build_smoke', trigger: 'person', appPackage: 'com.acme.app', buildId: 'app-1', platform: 'android',
       region: null, environment: 'unknown', state: 'running', summary: null, createdAt: new Date().toISOString(),
-      finishedAt: null, createdBy: 'qa@example.org',
+      finishedAt: null, createdBy: 'qa@example.org', modelCost: { inr: 0, calls: 0, estimated: false, priced: 'provider' },
       stages: [
         stage('intake', 1), stage('understand', 2, { state: 'skipped', decidedBy: 'rule', reason: 'a build smoke test has no ticket to understand' }),
         stage('plan', 3, { output: { picks: [{ testId: 't1', name: 'Checkout smoke', reason: 'it is set to run on every new build of this app', source: 'smoke_floor' }] } }),
@@ -8323,6 +8323,11 @@ describe('the AI testing screen', () => {
       assert.match(text, /decided by a rule/);
       assert.ok(findByText(tree, 'Cancel mission'), 'offered while it runs');
       assert.doesNotMatch(text, /%/, 'no progress nobody reported');
+      assert.match(text, /No model calls yet\./);
+      mod.state.ai.mission = { id: MID, mission: mission({ modelCost: { inr: 255, calls: 3, estimated: false, priced: 'provider' } }), loaded: true, missing: false };
+      assert.match(textOf(mod.SCREENS.ai()), /3 model calls · \D*255 at the provider's price, before device time/, 'never the marked-up price, and said to be');
+      mod.state.ai.mission = { id: MID, mission: mission({ modelCost: { inr: 12.5, calls: 1, estimated: true, priced: 'provider' } }), loaded: true, missing: false };
+      assert.match(textOf(mod.SCREENS.ai()), /1 model call · about \D*12\.5 at/, 'a model the price table does not know is an estimate');
       mod.state.ai.mission = { id: MID, mission: mission({ state: 'passed', finishedAt: new Date().toISOString(), summary: { headline: 'All 1 smoke test passed on this build.' } }), loaded: true, missing: false };
       tree = mod.SCREENS.ai();
       assert.equal(findByText(tree, 'Cancel mission'), null, 'a finished mission cannot be cancelled');

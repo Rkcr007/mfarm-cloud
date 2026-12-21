@@ -13261,7 +13261,11 @@ function aiMissionDetail(id) {
       h('div', { class: 'row tight' }, pill(MISSION_WORDS[m.state] || m.state, MISSION_TONE[m.state] ?? '', { live: m.state === 'running' }),
         m.environment === 'staging' ? pill('staging build', '') : null),
       m.summary?.headline ? h('p', { class: 'mt-xs', text: m.summary.headline }) : null,
-      h('p', { class: 'micro', text: `Started ${when(m.createdAt)}${m.createdBy ? ` by ${m.createdBy}` : ''}${m.finishedAt ? ` · ended ${when(m.finishedAt)}` : ''}` })),
+      h('p', { class: 'micro', text: `Started ${when(m.createdAt)}${m.createdBy ? ` by ${m.createdBy}` : ''}${m.finishedAt ? ` · ended ${when(m.finishedAt)}` : ''}` }),
+      // At the provider's price, and said to be: the AI line's runs show a marked-up one (ADR-0061 §6).
+      m.modelCost ? h('p', { class: 'micro', text: m.modelCost.calls
+        ? `${m.modelCost.calls} model call${m.modelCost.calls === 1 ? '' : 's'} · ${m.modelCost.estimated ? 'about ' : ''}${aiMoney(m.modelCost.inr)} at the provider's price, before device time`
+        : 'No model calls yet.' }) : null),
     card('Stages', {},
       h('ol', { class: 'mission-rail', 'aria-label': 'Stages' },
         MISSION_STAGES.map(([key, words]) => {

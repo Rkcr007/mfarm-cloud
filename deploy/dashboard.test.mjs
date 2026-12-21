@@ -77,6 +77,10 @@ describe('the farm dashboard', () => {
       'mfarm_devices', 'mfarm_sessions', 'mfarm_session_queue_oldest_seconds',
       'mfarm_host_last_heartbeat_timestamp_seconds', 'mfarm_host_disk_free_bytes',
       'mfarm_autodeploy_pending_seconds',
+      // MFarm Arc (P1-10): a stuck mission, what missions end as, the queue they wait in, and the
+      // tools they write to.
+      'mfarm_mission_overdue_seconds_max', 'mfarm_missions_finished_total', 'mfarm_ai_runs_queued_oldest_seconds',
+      'mfarm_integration_calls_total',
     ]) {
       assert.ok(shown.has(m), `${m} has no panel — nobody will see it until it is already an incident`);
     }

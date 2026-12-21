@@ -706,3 +706,121 @@ tests:
               summary: 'Webhook deliveries from github are being refused'
               description: >-
                 Ten or more deliveries in fifteen minutes failed their signature or their time check. Either the webhook secret set in the tool differs from the one set on the farm, so every real event is being lost, or somebody is sending forged deliveries. The connection's last rejection reason says which check failed.
+
+  # -------------------------------------------------------------------------------------------
+  # MISSIONS (MFarm Arc, P1-10). Each in both directions: the stuck farm pages, the busy one does not.
+  # -------------------------------------------------------------------------------------------
+  - interval: 1m
+    name: a mission stage nobody takes pages; a stage taken late once does not
+    input_series:
+      # Due and untaken from minute 5, growing a minute a minute.
+      - series: 'mfarm_mission_overdue_seconds_max'
+        values: '0x4 60+60x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MfarmMissionLoopStalled
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: MfarmMissionLoopStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'A mission stage has been due for over two minutes and nobody took it'
+              description: 'The mission loop looks every 2 seconds, so a stage left this long means no API process is running the loop, or the loop is stuck inside one stage past its lease. Every running mission is frozen where it stands; nothing is lost, and each resumes when the loop does.'
+              runbook: 'docs/RUNBOOK.md#alerts-and-what-to-do'
+
+  - interval: 1m
+    name: a loop that hiccups for two minutes and catches up pages nobody
+    input_series:
+      - series: 'mfarm_mission_overdue_seconds_max'
+        values: '0x10 150 150 0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MfarmMissionLoopStalled
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: MfarmMissionLoopStalled
+        exp_alerts: []
+
+  - interval: 1m
+    name: a mission over four hours warns; one at three and a half does not
+    input_series:
+      - series: 'mfarm_mission_running_seconds_max'
+        values: '0+60x300'
+    alert_rule_test:
+      - eval_time: 210m
+        alertname: MfarmMissionRunningLong
+        exp_alerts: []
+      - eval_time: 245m
+        alertname: MfarmMissionRunningLong
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'A mission has been running for over four hours'
+              description: 'Its stages are moving (or MfarmMissionLoopStalled would say so), but it has not finished. Most often its execute stage is waiting on runs that wait for devices or for a person''s approval. Its page in the console says which stage, and why.'
+              runbook: 'docs/RUNBOOK.md#alerts-and-what-to-do'
+
+  - interval: 1m
+    name: the farm failing mission stages warns
+    input_series:
+      - series: 'mfarm_mission_stage_failures_total{category="infrastructure",outcome="retried"}'
+        values: '0+0.1x120'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: MfarmMissionStagesFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'Mission stages keep failing for reasons that are the farm''s, not the app''s'
+              description: 'Five or more stage failures in an hour in the categories that mean the farm or a model failed the mission: infrastructure, driver, network, environment, model_error or timeout. An app crash or a failed assertion is a finding about the app and never counts here. The category on mfarm_mission_stage_failures_total says where to look.'
+              runbook: 'docs/RUNBOOK.md#alerts-and-what-to-do'
+
+  - interval: 1m
+    name: an app that crashes and fails its checks is a finding, and pages nobody; nor does an odd blip
+    input_series:
+      - series: 'mfarm_mission_stage_failures_total{category="app_crash",outcome="failed"}'
+        values: '0+1x120'
+      - series: 'mfarm_mission_stage_failures_total{category="assertion",outcome="failed"}'
+        values: '0+1x120'
+      - series: 'mfarm_mission_stage_failures_total{category="network",outcome="retried"}'
+        values: '0+0.05x120'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: MfarmMissionStagesFailing
+        exp_alerts: []
+
+  - interval: 1m
+    name: a queue with nothing running warns
+    input_series:
+      - series: 'mfarm_ai_runs_queued_oldest_seconds'
+        values: '0+60x60'
+      - series: 'mfarm_ai_runs_running'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MfarmAiQueueNotDraining
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: MfarmAiQueueNotDraining
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'AI runs have waited over ten minutes and none is running'
+              description: 'A queue that is long but moving is normal: a mission queues all its runs at once. A queue with nothing running is stuck: no device is free to allocate, the model is unreachable, or no process is running the AI runner. A mission waiting on these runs waits with them.'
+              runbook: 'docs/RUNBOOK.md#alerts-and-what-to-do'
+
+  - interval: 1m
+    name: a long queue that is moving is a busy mission, and pages nobody
+    input_series:
+      - series: 'mfarm_ai_runs_queued_oldest_seconds'
+        values: '0+60x60'
+      - series: 'mfarm_ai_runs_running'
+        values: '2x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: MfarmAiQueueNotDraining
+        exp_alerts: []
