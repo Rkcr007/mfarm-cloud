@@ -674,6 +674,39 @@ Deliveries and settled writes are kept for 30 days. Rotating the farm's signing 
 integration credential unreadable, as it does every named secret, and the list shows
 `readable: false` until each one is set again.
 
+## Decide a risky action: the approval queue (ADR-0060)
+
+An agent run with an action policy (an MFarm Arc mission) classifies every action before it reaches
+the phone. Read, navigate and type run at once. A permission grant or an outgoing message, and on a
+staging build a destructive or financial action, waits for a person. Installing, leaving the app and
+changing the network are always refused, and so are destructive and financial actions anywhere but
+staging.
+
+What is waiting, with the tool, its input (secrets as their placeholders), the words the rule read and
+the agent's reason:
+
+```bash
+curl -s -H "authorization: Bearer $MFARM_KEY" https://farm.mfarm.app/v1/approvals | jq '.approvals[] | {id, actionClass, rule, request, deadline}'
+```
+
+Deciding takes a person signed in to the console: a key, even a `full` one, is refused with 403, so
+an agent can never approve its own request. `scope: "run"` approves the same class for the rest of that
+run; `once` (the default) approves this one action.
+
+```bash
+curl -s -X POST https://farm.mfarm.app/v1/approvals/$ID/decision -H "cookie: $SESSION" -H "x-mfarm-csrf: $CSRF" -H 'content-type: application/json' -d '{"decision":"approve","scope":"once"}'
+```
+
+- **Nobody answers in 15 minutes:** the row becomes `expired`, the action is not taken, and the agent is
+  told to go another way. A decision after that is refused with 409.
+- **The run ends first:** the row becomes `withdrawn`.
+- **A decided row never changes,** even for the database owner (a trigger, migration 074).
+- **Timing:** `MFARM_APPROVAL_TIMEOUT_MS`, `MFARM_APPROVAL_POLL_MS` and `MFARM_APPROVAL_KEEPALIVE_MS` (capped at
+  4 minutes, under Appium's 5-minute idle limit) set it. While it waits the run reads the screen every
+  minute, which keeps the device session alive. Commands do not extend the 30-minute lease, so one run
+  holds at most one full wait comfortably.
+- **Metrics:** `mfarm_policy_rulings_total{class,ruling}` and `mfarm_approvals_total{kind,outcome}`.
+
 ## Ship a change
 
 ```bash
