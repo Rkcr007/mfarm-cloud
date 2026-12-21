@@ -44,6 +44,7 @@ import { makeProxyRouter } from './proxy-router.ts';
 import { aiRoutes, aiTestRoutes } from './routes/ai.ts';
 import { aiSecretRoutes } from './routes/ai-secrets.ts';
 import { integrationRoutes } from './routes/integrations.ts';
+import { approvalRoutes } from './routes/approvals.ts';
 import { sendDue } from '../integrations/outbox.ts';
 import { loadConfig } from '../config.ts';
 import { startAiRunner, aiConfigured } from '../ai/runner.ts';
@@ -697,6 +698,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
   await app.register(aiTestRoutes, { prefix: '/v1', aiModel: opts.aiModel });
   await app.register(aiSecretRoutes, { prefix: '/v1' });
   await app.register(integrationRoutes, { prefix: '/v1' });
+  await app.register(approvalRoutes, { prefix: '/v1' });
   // Outside `/v1`: this one serves a page to a person, not JSON to a client, and its path is what
   // gets pasted into a chat window. See `sharePageRoutes`.
   await app.register(sharePageRoutes);

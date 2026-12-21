@@ -549,6 +549,31 @@ export const integrationCallDuration = registry.register(
   }
 }
 
+/**
+ * THE ACTION POLICY AND APPROVALS (ADR-0060, migration 074). `class` is one of policy.ts's fixed
+ * classes and `ruling` one of three, so every series is known in advance and published at zero.
+ */
+export const policyRulings = c(
+  'mfarm_policy_rulings_total',
+  'Agent actions the action policy ruled on, by class and ruling: `allow`, `ask` (held for a person) or ' +
+    '`deny` (refused, and the agent went another way).',
+  ['class', 'ruling'],
+);
+export const approvalOutcomes = c(
+  'mfarm_approvals_total',
+  'Approvals settled, by kind and outcome: `approved`, `rejected`, `expired` (nobody answered by the ' +
+    'deadline, so the safe default was taken) and `withdrawn` (the run ended first).',
+  ['kind', 'outcome'],
+);
+{
+  const classes = ['read', 'navigate', 'input', 'input_secret', 'permissions', 'external_comms', 'destructive',
+    'financial', 'external_deep_link', 'install', 'network_change', 'unclassified'];
+  for (const cls of classes) for (const ruling of ['allow', 'ask', 'deny']) policyRulings.inc({ class: cls, ruling }, 0);
+  for (const kind of ['action', 'bug']) {
+    for (const outcome of ['approved', 'rejected', 'expired', 'withdrawn']) approvalOutcomes.inc({ kind, outcome }, 0);
+  }
+}
+
 export const scrapes = c('mfarm_scrape_total', 'Metrics scrapes served.');
 export const scrapeErrors = c(
   'mfarm_scrape_errors_total',

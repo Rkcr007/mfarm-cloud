@@ -5854,3 +5854,12 @@ when the feature is broken. See issues 37 and 38.
     run-on-upload. Both now use `ai/fleet.ts`, the device list's three rules. Never seen on
     `mfarm-cloud`, which has not retired a host. The same four tests pass on that local database
     now.
+157. **THE ACTION POLICY AND APPROVALS (MFARM ARC P1-3, #301).** 2026-12-22. Migration 074 adds
+    `approvals`, with a deadline and a safe default. `ai/policy.ts` classifies every action into the
+    ADR-0060 classes; the model's required `risk` can raise a class, never lower it, and an
+    ambiguous action takes the screen's class. `ai/guard.ts` runs the outcomes: allow, deny with
+    words, or ask and wait while reading the screen every minute. `runAgent({ guard })` puts every
+    action through it: the model's, `fill_form`'s, a replayed route's, and the permission rule's
+    taps. It fails closed. `/v1/approvals` is the queue, and only a signed-in person decides. Every
+    screen sent to a model now says its text is data. **Not wired:** no run passes a guard until
+    the mission runner (P1-2, #300). Eight injected bugs were each caught by a test.
