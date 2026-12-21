@@ -13,8 +13,9 @@ filed. Models propose; code decides.
 
 **The plan itself is kept outside this repository**, because it describes the pilot app and the
 repository is public. Its decisions are cited here by ID (D-01 to D-20), with what each one says.
-They become ADRs from 0055 in P0-2 (#291); 0054 went to the idle stop on 2026-12-08. Until those merge, the ADRs in [`adrs/`](adrs/) are in
-force: **where this file and an accepted ADR disagree, the ADR wins.**
+**They are ADRs 0055 to 0061** (P0-2, #291, merged 2026-12-22; 0054 went to the idle stop), and §4
+says which settles which. The explorer and the replay chain get theirs after the P0-4 and P0-5
+bake-offs. **Where this file and an accepted ADR disagree, the ADR wins.**
 
 The work is tracked as GitHub issues labelled `arc`: Phase 0 is #316, Phase 1 #317, Phase 2 #318, and
 deferred work #319.
@@ -107,7 +108,7 @@ Each was searched for rather than assumed. None has code in `apps/`, `workers/` 
 - Commit and flavour on a build, and a smoke test per build.
 - One failure taxonomy across hub runs and AI runs.
 
-New tables go in numbered migrations from 071. They reference `orgs(id)`, not the `organization` that
+New tables go in numbered migrations from 073 (072 is the newest, read 2026-12-22). They reference `orgs(id)`, not the `organization` that
 the plan's sketches use, and carry the same row-level security as every other tenant table.
 
 ---
@@ -115,22 +116,22 @@ the plan's sketches use, and carry the same row-level security as every other te
 ## 4. Where the plan conflicts with an accepted ADR, or with the code
 
 Seven entries are against an ADR; A3 is against the repository's licence, and A9 against the code.
-Each comes with a proposed resolution. The P0-2 ADRs (#291) settle them; nothing in this
-file changes an ADR.
+Each came with a proposed resolution, and on 2026-12-22 the P0-2 ADRs settled all nine, as
+proposed. Each entry names the ADR that settled it; nothing in this file changes an ADR.
 
 **A1. A separate Python AI service, against ADR-0043.** The plan's reference material puts missions
 and the explorer in a new Python `ai-worker`. ADR-0043 rebuilt MFARM AI natively over the hub, as one
 runtime inside the API, and rejected a second runtime. The plan's own D-02 already takes the
 TypeScript side.
-*Proposed:* missions, policy and integrations are modules in `apps/api`. A separate process only if
-P0-4 picks an explorer that exists only in Python, and then it is a hub client holding a session
-grant, like `mfarm mcp`. It never gets `adb`.
+*Settled by [ADR-0057](adrs/0057-missions-run-inside-the-api-and-reach-devices-through-the-hub.md):* missions, policy and integrations are modules in `apps/api`. A
+separate process only if P0-4 picks an explorer that exists only in Python, and then it is a hub
+client holding a per-mission key, like `mfarm mcp`. It never gets `adb`.
 
 **A2. Agent tools on the device host, against ADR-0043, ADR-0004, ADR-0011, ADR-0029 and ADR-0003.**
 Bundling mobilecli, mobile-mcp or agent-device on hosts would give agents a path to devices that
 skips the gateway's grant check (and with it fencing), records none of the commands the hub writes
 down, and advertises a capability that no supervisor watches.
-*Proposed:* the hub with `mfarm mcp` is the baseline in P0-3. A contender is adopted only if it wins
+*Settled by [ADR-0057](adrs/0057-missions-run-inside-the-api-and-reach-devices-through-the-hub.md):* the hub with `mfarm mcp` is the baseline in P0-3. A contender is adopted only if it wins
 clearly **and** runs behind the gateway's grant check, records its commands, and is supervised the
 way Appium is. The licence notes go in the ADR: mobilecli is FSL-1.1, and mobile-mcp sends telemetry
 unless it is turned off.
@@ -143,12 +144,12 @@ month and then blocks usage; a merged PR uses about 19 to 36, and September merg
 action owned by a personal account can be used only by that user's repositories, so the pilot's CI
 could not use `action.yml`. And the farm fetches `main` without credentials. D-01 therefore reads:
 not sold; the code is public under MIT; pilot material never enters the repository, its issues or
-its PRs. The P0-2 ADR records it.
+its PRs. *Recorded by [ADR-0055](adrs/0055-arc-is-in-house-public-and-staging-only.md).*
 
 **A4. "In-house, with no billing" (D-01), against ADR-0043 and ADR-0046.** The AI line charges each
 call at its list price times three (`AI_MARGIN = 3` in `ai/pricing.ts`), against a monthly budget in
 rupees, because it was built to be sold.
-*Proposed:* keep the ledger, because it is the measurement the cost target needs. Report a mission's
+*Settled by [ADR-0055](adrs/0055-arc-is-in-house-public-and-staging-only.md) and [ADR-0061](adrs/0061-vertex-ai-comes-first-and-the-ledger-is-the-trace.md):* keep the ledger, because it is the measurement the cost target needs. Report a mission's
 cost at the provider's price, plus device time at the host rate (ADR-0039's share). The margin stays
 where it is; the model-provider ADR in P0-2 says which number a mission shows.
 
@@ -156,33 +157,33 @@ where it is; the model-provider ADR in P0-2 says which number a mission shows.
 API process. A self-hosted Langfuse brings further stateful services with it (which ones, to confirm
 in P0-6), and each is something to keep alive on that machine. That is the cost `DIRECTION.md` §4
 gave for declining an S3 store.
-*Proposed:* the baseline is the existing ledger extended with `mission_id`, stage and a prompt
+*Settled by [ADR-0061](adrs/0061-vertex-ai-comes-first-and-the-ledger-is-the-trace.md):* the baseline is the existing ledger extended with `mission_id`, stage and a prompt
 version, plus Prometheus series for model calls. Langfuse only if the P0-6 ADR names a question the
 ledger cannot answer.
 
 **A6. A workflow engine (D-15), against ADR-0001.** Temporal is a cluster of its own. Everything
 long-running here today is a Postgres row and a claim loop (`ai/runner.ts`, the reaper).
-*Proposed:* a mission is rows. Its stages carry a state and a next-attempt time and are claimed with
+*Settled by [ADR-0058](adrs/0058-a-mission-is-rows-claimed-by-a-loop-not-a-workflow-engine.md):* a mission is rows. Its stages carry a state and a next-attempt time and are claimed with
 `FOR UPDATE SKIP LOCKED`, as the runner claims a run; an approval is a row with a deadline and a
 default. Temporal only if the P0-2 ADR shows that this cannot hold an approval wait of hours.
 
 **A7. A public endpoint for webhooks, against ADR-0006.** The plan's integration notes put a GCP load
 balancer with Cloud Armor in front of the gateway, which is a new paid resource.
-*Proposed:* webhooks arrive at the API behind the existing Caddy, verified by signature and rate
+*Settled by [ADR-0059](adrs/0059-an-integration-event-is-signed-stored-once-and-written-through-an-outbox.md):* webhooks arrive at the API behind the existing Caddy, verified by signature and rate
 limited. Slack over Socket Mode needs no inbound endpoint at all. Neither works until the farm is
 rebuilt in its new project (#320).
 
 **A8. Integration credentials, against ADR-0045.** The plan keeps credentials as named secrets. A
 named secret is an org's value that is typed into a device and **never read back by anyone**; a Slack
 or Linear token has to be read by server code for every call.
-*Proposed:* integration credentials get their own table, sealed by the same vault (`ai/vault.ts`),
+*Settled by [ADR-0059](adrs/0059-an-integration-event-is-signed-stored-once-and-written-through-an-outbox.md):* integration credentials get their own table, sealed by the same vault (`ai/vault.ts`),
 readable only inside the integration module and never through the API. The integration ADR in P0-2
 records it, and ADR-0045's promise for task secrets is unchanged.
 
 **A9. P1-3 builds on a check that does not exist.** `AI_PRODUCT_LINE.md` listed a pre-action check
 under C3, and the plan builds the action policy on it. The code has none: Pro writes a plan and has
 its verdict re-checked on a fresh screen (`agent.ts`). The C3 row is corrected in the same change as
-this file, and P1-3 (#301) builds the policy from scratch.
+this file, and P1-3 (#301) builds the policy from scratch. *Recorded by [ADR-0060](adrs/0060-qa-approves-every-bug-and-risky-actions-wait-for-a-person.md).*
 
 ---
 
@@ -195,7 +196,7 @@ this file, and P1-3 (#301) builds the policy from scratch.
 | The console is TypeScript, Vite and React | The React console was deleted (#122). The console is `apps/api/public/console.js` (ADR-0041). |
 | Live mission events over WebSocket | Live streams here are SSE with the backlog replayed on connect (`routes/runs.ts`, `routes/infra.ts`). Missions should use the same. |
 | Builds stored in Cloud Storage | Builds and evidence are in the control plane's content-addressed stores, and an S3 store was declined (`DIRECTION.md` §4). D-03 already says "the existing stores". |
-| ADRs numbered from 0013 | From 0055 (0054 is the idle stop). There is no 0013. |
+| ADRs numbered from 0013 | Arc's are 0055 to 0061 (0054 is the idle stop). There is no 0013. |
 | Sessions carry a `project_id` | There is no project. An org owns its apps by package, so a mission is scoped to an org and an app until the mission-model ADR says otherwise. |
 
 ---
