@@ -498,6 +498,57 @@ export const meteringEvents = c(
   ['outcome'],
 );
 
+/**
+ * INTEGRATIONS (ADR-0059, migration 073). `provider` is one of a fixed few, never taken from a path
+ * a caller invented; an unknown one is counted as `unknown`.
+ */
+export const integrationInbound = c(
+  'mfarm_integration_inbound_total',
+  'Webhook deliveries, by what became of them: `stored`, `duplicate` (a retry, ignored), `bad_signature`, ' +
+    '`stale` (outside the provider\'s time window), `unknown_hook` and `bad_request`.',
+  ['provider', 'outcome'],
+);
+export const integrationCalls = c(
+  'mfarm_integration_calls_total',
+  'Writes the outbox sender attempted against a tool. `outcome` is `sent`, `found` (an earlier attempt had ' +
+    'written it), `failed` or `deferred` (held back by the farm\'s own rate limit); `category` says why a ' +
+    'call failed: auth, rate_limit, outage, bad_payload or unknown. The operation is in the log line and ' +
+    'the outbox row, not here, so every series below can be published at zero.',
+  ['provider', 'outcome', 'category'],
+);
+export const integrationDead = c(
+  'mfarm_integration_outbox_dead_total',
+  'Outbox messages given up on, by the category of their last failure. Each one is a write a person ' +
+    'expected in a tool that will not appear without someone acting.',
+  ['provider', 'category'],
+);
+export const integrationCallDuration = registry.register(
+  new Histogram('mfarm_integration_call_duration_seconds', 'Time one call to a tool took.', ['provider'],
+    [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]),
+);
+
+/**
+ * PUBLISHED AT ZERO, every combination an alert reads. A counter series that first appears at 1 is
+ * never seen to INCREASE by Prometheus, so without this the first write given up on, the first
+ * failure and the first forged delivery of each kind would pass every alert below unnoticed.
+ */
+{
+  const providers = ['github', 'linear', 'slack'];
+  const categories = ['auth', 'rate_limit', 'outage', 'bad_payload', 'unknown'];
+  for (const provider of providers) {
+    for (const category of categories) {
+      integrationDead.inc({ provider, category }, 0);
+      integrationCalls.inc({ provider, outcome: 'failed', category }, 0);
+    }
+    for (const outcome of ['sent', 'found', 'deferred']) integrationCalls.inc({ provider, outcome, category: '' }, 0);
+  }
+  for (const provider of ['github', 'linear']) {
+    for (const outcome of ['stored', 'duplicate', 'bad_signature', 'stale', 'unknown_hook', 'bad_request']) {
+      integrationInbound.inc({ provider, outcome }, 0);
+    }
+  }
+}
+
 export const scrapes = c('mfarm_scrape_total', 'Metrics scrapes served.');
 export const scrapeErrors = c(
   'mfarm_scrape_errors_total',

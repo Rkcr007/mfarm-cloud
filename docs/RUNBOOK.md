@@ -632,6 +632,48 @@ The `"ai"` log line says `several actions an answer` or `one action an answer`. 
 reads `anthropic claude-haiku-4-5 (strong: claude-sonnet-5), …`. `MFARM_AI_FALLBACK_STRONG_MODEL`
 does the same for the fallback provider.
 
+## Connect a tool: webhooks in, writes out (ADR-0059)
+
+Since #298 the farm stores signed webhook deliveries from GitHub and Linear, and keeps an outbox for
+writes to GitHub, Linear and Slack. **Nothing acts on either yet.** The missions that read the events
+and the senders that post the writes come with P1-4 (Slack), P1-5 (Linear) and P1-11 (the GitHub
+App). Until then, a connection shows that deliveries arrive and pass their signature check. There is
+no console page for it yet, so use the API with a `full` key (an `automation` key is refused):
+
+```bash
+FARM=https://farm.mfarm.app
+curl -s -X POST $FARM/v1/integrations -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"provider":"github","label":"the app repository"}'
+SECRET=$(openssl rand -hex 32)
+curl -s -X PUT $FARM/v1/integrations/<id>/credentials/webhook_secret -H "Authorization: Bearer $KEY" \
+  -H 'content-type: application/json' -d "{\"value\":\"$SECRET\"}"
+```
+
+Then in the tool:
+- **GitHub:** the repository's Settings → Webhooks. Payload URL `$FARM` plus the `webhookPath` the
+  first call returned, content type `application/json`, and `$SECRET` as the secret. GitHub sends a
+  `ping` at once.
+- **Linear:** Settings → API → Webhooks, with the same URL. Linear makes its own signing secret: set
+  that one on the farm instead of `$SECRET`.
+
+`GET $FARM/v1/integrations` then shows `lastDeliveryAt`, `deliveriesLast24h` and, when a delivery
+was turned away, `lastRejected.reason`: no secret set, a signature that does not match, a body that
+is not JSON, or (Linear) a delivery more than a minute off the farm's clock.
+`GET $FARM/v1/integrations/<id>/events` lists what arrived. No route returns a secret, and setting
+one again replaces it.
+
+**The alerts:**
+- **`MfarmIntegrationDeliveriesRejected`:** the secret in the tool and on the farm differ, or someone
+  is sending forged deliveries. Set the secret again on both sides.
+- **`MfarmIntegrationWritesFailing`:** a tool is refusing or not answering. Writes are being retried,
+  and nothing is lost yet.
+- **`MfarmIntegrationWriteDead`:** a write was given up on. `GET $FARM/v1/integrations/<id>/outbox`
+  says why: `auth` means set the token again; `bad_payload` means the request itself was wrong.
+
+Deliveries and settled writes are kept for 30 days. Rotating the farm's signing key makes every
+integration credential unreadable, as it does every named secret, and the list shows
+`readable: false` until each one is set again.
+
 ## Ship a change
 
 ```bash

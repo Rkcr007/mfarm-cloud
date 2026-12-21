@@ -43,6 +43,8 @@ import { CustomerTunnelRegistry, mountCustomerTunnel } from './customer-tunnel.t
 import { makeProxyRouter } from './proxy-router.ts';
 import { aiRoutes, aiTestRoutes } from './routes/ai.ts';
 import { aiSecretRoutes } from './routes/ai-secrets.ts';
+import { integrationRoutes } from './routes/integrations.ts';
+import { sendDue } from '../integrations/outbox.ts';
 import { loadConfig } from '../config.ts';
 import { startAiRunner, aiConfigured } from '../ai/runner.ts';
 import { configuredSlots, type ModelSlot } from '../ai/provider.ts';
@@ -298,6 +300,12 @@ export interface ServerOptions {
    */
   reaperIntervalMs?: number;
   /**
+   * How often the integration outbox is sent (ADR-0059). Runs only where the reaper does, so a test
+   * server sends nothing unless it asks for both. Default 2 s: a write to Slack or Linear waits at most
+   * that long after the change that caused it commits.
+   */
+  outboxIntervalMs?: number;
+  /**
    * Mark the browser session cookie `Secure`.
    *
    * Passed in rather than derived from the request, because behind a reverse proxy the connection to
@@ -445,6 +453,13 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
     const path = req.url.split('?')[0];
     if (PUBLIC_PATHS.has(path)) return true;
     if (path.startsWith('/dp/') || path.startsWith('/s/')) return true;
+    /**
+     * A WEBHOOK FROM A CONNECTED TOOL (ADR-0059), POST only. It carries its own credential, the
+     * signature over its body, checked in `integrations/inbound.ts` against the secret of the
+     * connection its path names; an unsigned or wrongly signed delivery is refused there and stores
+     * nothing. Every other route under `/v1/integrations/` manages connections and keeps its principal.
+     */
+    if (path.startsWith('/v1/integrations/hooks/') && req.method === 'POST') return true;
     // GET only. A DELETE under this prefix is the revoke route and must keep its principal.
     return path.startsWith('/v1/shares/') && SAFE_METHODS.has(req.method);
   };
@@ -681,6 +696,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
   await app.register(aiRoutes, { prefix: '/v1', aiModel: opts.aiModel, aiModelId: opts.aiModelId });
   await app.register(aiTestRoutes, { prefix: '/v1', aiModel: opts.aiModel });
   await app.register(aiSecretRoutes, { prefix: '/v1' });
+  await app.register(integrationRoutes, { prefix: '/v1' });
   // Outside `/v1`: this one serves a page to a person, not JSON to a client, and its path is what
   // gets pasted into a chat window. See `sharePageRoutes`.
   await app.register(sharePageRoutes);
@@ -770,6 +786,19 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
     }, opts.reaperIntervalMs);
     reconciler.unref?.();
     app.addHook('onClose', async () => clearInterval(reconciler));
+
+    /**
+     * SEND WHAT THE INTEGRATIONS OUTBOX HOLDS (ADR-0059 §5). Its own timer, faster than the reaper's,
+     * because a person waiting for a Slack thread notices thirty seconds. One indexed query against a
+     * partial index when there is nothing to send. A failed turn is logged and the next one runs:
+     * every row it held is either settled or taken back when its lease runs out.
+     */
+    const outbox = setInterval(() => {
+      void sendDue({ signingKeyPem: app.signingKey.privateKeyPem, log: app.log })
+        .catch((err: Error) => app.log.warn({ err }, 'could not send the integration outbox'));
+    }, opts.outboxIntervalMs ?? 2_000);
+    outbox.unref?.();
+    app.addHook('onClose', async () => clearInterval(outbox));
   }
 
   return app;

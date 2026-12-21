@@ -491,3 +491,45 @@ groups:
             The exporter refused new label combinations after hitting its per-metric cap, so some
             metric above is now reporting an incomplete picture while looking normal. Almost always
             a label that took a URL, an id or an error message.
+
+  # ------------------------------------------------------------------ integrations (ADR-0059)
+  #
+  # Every series these read is published at zero by the API (metrics.ts), so the FIRST write given up
+  # on or the first forged delivery is an increase Prometheus can see.
+  - name: mfarm-integrations
+    rules:
+      - alert: MfarmIntegrationWriteDead
+        expr: sum by (provider) (increase(mfarm_integration_outbox_dead_total[1h])) > 0
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: 'A write to {{ $labels.provider }} was given up on'
+          description: >-
+            A comment, message or check the farm meant to post will not appear in the tool without
+            someone acting. The integration's outbox list in the API says why for each message: auth
+            means connect the tool again, bad_payload means the request itself was refused, and an
+            outage gave up after about an hour of retries. Fires for an hour after each one.
+
+      - alert: MfarmIntegrationWritesFailing
+        expr: sum by (provider) (increase(mfarm_integration_calls_total{outcome="failed"}[15m])) >= 5
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Writes to {{ $labels.provider }} keep failing'
+          description: >-
+            Five or more calls failed in fifteen minutes. They are being retried, so nothing is lost
+            yet, but each one waits longer than the last. Check the tool's status page, and the
+            category on mfarm_integration_calls_total: rate_limit means the farm is sending faster
+            than the tool allows.
+
+      - alert: MfarmIntegrationDeliveriesRejected
+        expr: sum by (provider) (increase(mfarm_integration_inbound_total{outcome=~"bad_signature|stale"}[15m])) >= 10
+        for: 0m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Webhook deliveries from {{ $labels.provider }} are being refused'
+          description: >-
+            Ten or more deliveries in fifteen minutes failed their signature or their time check.
+            Either the webhook secret set in the tool differs from the one set on the farm, so every
+            real event is being lost, or somebody is sending forged deliveries. The connection's
+            last rejection reason says which check failed.
