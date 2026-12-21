@@ -635,3 +635,74 @@ tests:
       - eval_time: 3h
         alertname: MfarmHostIdleAndBilling
         exp_alerts: []
+
+  # -------------------------------------------------------------------------------------------
+  # INTEGRATIONS (ADR-0059). Each rule fires on the shape it is for and stays quiet on the
+  # neighbouring one: a write given up on an hour ago, an odd failure, an odd forged delivery.
+  # -------------------------------------------------------------------------------------------
+  - interval: 1m
+    name: a write given up on warns for an hour, and then stops
+    input_series:
+      - series: 'mfarm_integration_outbox_dead_total{provider="linear",category="auth"}'
+        values: '0x30 1x150'
+      - series: 'mfarm_integration_outbox_dead_total{provider="slack",category="auth"}'
+        values: '0x180'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MfarmIntegrationWriteDead
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: MfarmIntegrationWriteDead
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: linear
+            exp_annotations:
+              summary: 'A write to linear was given up on'
+              description: >-
+                A comment, message or check the farm meant to post will not appear in the tool without someone acting. The integration's outbox list in the API says why for each message: auth means connect the tool again, bad_payload means the request itself was refused, and an outage gave up after about an hour of retries. Fires for an hour after each one.
+      - eval_time: 150m
+        alertname: MfarmIntegrationWriteDead
+        exp_alerts: []
+
+  - interval: 1m
+    name: failures that keep coming warn; an odd one does not
+    input_series:
+      - series: 'mfarm_integration_calls_total{provider="github",outcome="failed",category="outage"}'
+        values: '0+1x60'
+      - series: 'mfarm_integration_calls_total{provider="slack",outcome="failed",category="outage"}'
+        values: '0+0.1x60'
+      - series: 'mfarm_integration_calls_total{provider="slack",outcome="sent",category=""}'
+        values: '0+10x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: MfarmIntegrationWritesFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: github
+            exp_annotations:
+              summary: 'Writes to github keep failing'
+              description: >-
+                Five or more calls failed in fifteen minutes. They are being retried, so nothing is lost yet, but each one waits longer than the last. Check the tool's status page, and the category on mfarm_integration_calls_total: rate_limit means the farm is sending faster than the tool allows.
+
+  - interval: 1m
+    name: a wrong webhook secret warns; one stray forged delivery does not
+    input_series:
+      - series: 'mfarm_integration_inbound_total{provider="github",outcome="bad_signature"}'
+        values: '0+2x60'
+      - series: 'mfarm_integration_inbound_total{provider="linear",outcome="stale"}'
+        values: '0+0.2x60'
+      - series: 'mfarm_integration_inbound_total{provider="linear",outcome="duplicate"}'
+        values: '0+5x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: MfarmIntegrationDeliveriesRejected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              provider: github
+            exp_annotations:
+              summary: 'Webhook deliveries from github are being refused'
+              description: >-
+                Ten or more deliveries in fifteen minutes failed their signature or their time check. Either the webhook secret set in the tool differs from the one set on the farm, so every real event is being lost, or somebody is sending forged deliveries. The connection's last rejection reason says which check failed.

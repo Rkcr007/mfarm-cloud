@@ -20,9 +20,16 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:cr
 
 const INFO = 'mfarm ai secrets v1';
 
-export function vaultKey(signingKeyPem: string): Buffer {
-  return Buffer.from(hkdfSync('sha256', Buffer.from(signingKeyPem, 'utf8'), Buffer.alloc(0), INFO, 32));
+/**
+ * The key for one kind of sealed value. `info` separates the kinds: an integration credential
+ * (ADR-0059) is sealed under `INTEGRATION_INFO`, so it cannot be opened as a named secret, or a named
+ * secret as a credential, even by code that mixes up the two tables.
+ */
+export function vaultKey(signingKeyPem: string, info: string = INFO): Buffer {
+  return Buffer.from(hkdfSync('sha256', Buffer.from(signingKeyPem, 'utf8'), Buffer.alloc(0), info, 32));
 }
+
+export const INTEGRATION_INFO = 'mfarm integration credentials v1';
 
 const aad = (orgId: string, name: string) => Buffer.from(`${orgId}\u0000${name}`, 'utf8');
 

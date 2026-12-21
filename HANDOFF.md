@@ -5833,3 +5833,15 @@ when the feature is broken. See issues 37 and 38.
     for its last item: the explorer and the replay chain, after the P0-4 and P0-5 bake-offs, which
     need the lab and the pilot's inputs (#281, #282). Arc feature code may now start where nothing
     else blocks it.
+155. **THE INTEGRATION GATEWAY AND OUTBOX (MFARM ARC P1-12, #298).** 2026-12-22. Migration 073 and
+    `apps/api/src/integrations/`, built to ADR-0059. Each org gets connections with sealed
+    credentials (a key of their own, never returned). GitHub and Linear webhooks are accepted at
+    `/v1/integrations/hooks/<provider>/<connection>`, checked over the raw bytes (GitHub's published
+    test vector is a test), and stored once per delivery id; every refusal stores nothing and tells
+    the org why. The outbox is written in the caller's transaction and sent on a 2 s timer: failure
+    categories, backoff, dead after about an hour, a rate per provider, and an `uncertain` row is
+    looked up before it is written again, so a lost answer never posts twice. Metrics published at
+    zero, three alerts tested with promtool, a runbook section. 26 tests; three injected faults
+    (signature always accepted, no look-up before a retry, a reclaimed row not marked uncertain)
+    each failed them. **Not built here:** no provider has a sender and nothing consumes the events;
+    P1-4, P1-5 and P1-11 add those. No console page yet.
