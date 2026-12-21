@@ -1,4 +1,4 @@
-import { withTenant } from '../db.ts';
+import { fleetDevices } from './fleet.ts';
 import { AI_CURRENCY, estimateInr } from './pricing.ts';
 import { spendThisMonth } from './budget.ts';
 import { modelHalfOpen, modelUsable, providerHealth } from './health.ts';
@@ -134,14 +134,16 @@ export function modelCheck(input: Pick<ReadinessInput, 'slots' | 'injected'>, no
  * without somebody acting (quarantined, offline — a stopped host puts every device here).
  */
 export async function devicesCheck(orgId: string, platform: 'android' | 'ios', region: string | null): Promise<DevicesCheck> {
-  const rows = await withTenant(orgId, async (c) => (await c.query<{
-    state: string; source: string | null; reason: string | null; n: number;
-  }>(
-    `SELECT state::text AS state, quarantine_source AS source, quarantine_reason AS reason, count(*)::int AS n
-       FROM devices WHERE platform = $1 AND ($2::text IS NULL OR region = $2)
-      GROUP BY 1, 2, 3`,
-    [platform, region],
-  )).rows);
+  // The Fleet's devices (D118): a retired host's devices sit QUARANTINED for the record, and counted
+  // here they made "no usable device" read as a retired machine's reason rather than the live one's.
+  const grouped = new Map<string, { state: string; source: string | null; reason: string | null; n: number }>();
+  for (const d of await fleetDevices(orgId, platform, region)) {
+    const k = `${d.state}\u0000${d.source ?? ''}\u0000${d.reason ?? ''}`;
+    const g = grouped.get(k);
+    if (g) g.n++;
+    else grouped.set(k, { state: d.state, source: d.source, reason: d.reason, n: 1 });
+  }
+  const rows = [...grouped.values()];
   const total = rows.reduce((a, r) => a + r.n, 0);
   const usable = rows.filter((r) => USABLE.has(r.state)).reduce((a, r) => a + r.n, 0);
   const ready = rows.filter((r) => r.state === 'READY').reduce((a, r) => a + r.n, 0);

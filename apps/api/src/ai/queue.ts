@@ -5,6 +5,7 @@ import { AI_CURRENCY, AI_PROFILES, estimateInr, isAiProfile, type AiProfile } fr
 import { aiReadiness } from './readiness.ts';
 import { aiModelId, type ModelSlot } from './provider.ts';
 import { latestPlan } from './plan-store.ts';
+import { fleetRegions } from './fleet.ts';
 
 /**
  * PUTTING AN AI RUN IN THE QUEUE — the one writer, whoever asks (ADR-0043).
@@ -64,9 +65,9 @@ export interface QueueGate {
 export async function resolveRegion(orgId: string, platform: 'android' | 'ios', asked: string | null | undefined): Promise<string> {
   if (asked) return asked;
   const fallback = (process.env.MFARM_DEFAULT_REGION ?? '').trim() || null;
-  const regions = fallback ? [] : await withTenant(orgId, async (c) => (await c.query<{ region: string }>(
-    'SELECT DISTINCT region FROM devices WHERE platform = $1 ORDER BY region', [platform],
-  )).rows.map((r) => r.region));
+  // The Fleet's regions, not every row in `devices`: a retired host's or a forgotten phone's region
+  // is not one the console offers, so counting it here refused runs the console could not fix (D118).
+  const regions = fallback ? [] : await fleetRegions(orgId, platform);
   return pickRegion(platform, asked, fallback, regions);
 }
 

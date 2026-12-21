@@ -5845,3 +5845,12 @@ when the feature is broken. See issues 37 and 38.
     (signature always accepted, no look-up before a retry, a reclaimed row not marked uncertain)
     each failed them. **Not built here:** no provider has a sender and nothing consumes the events;
     P1-4, P1-5 and P1-11 add those. No console page yet.
+156. **AN AI RUN COUNTED DEVICES THE FLEET DOES NOT SHOW (D118).** 2026-12-22. Found running the
+    full API suite for #298 on a local database that older test files had left a retired host in:
+    four saved-AI-test tests failed with "Choose a region: … in ai-test, idle-…". `resolveRegion`
+    and the readiness check read `devices` directly, so a retired host's quarantined devices and a
+    forgotten phone still counted. On a one-region farm with a retired host, the console (which
+    reads the Fleet) shows no picker, and the server refused every saved test and every
+    run-on-upload. Both now use `ai/fleet.ts`, the device list's three rules. Never seen on
+    `mfarm-cloud`, which has not retired a host. The same four tests pass on that local database
+    now.
