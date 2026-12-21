@@ -674,6 +674,44 @@ Deliveries and settled writes are kept for 30 days. Rotating the farm's signing 
 integration credential unreadable, as it does every named secret, and the list shows
 `readable: false` until each one is set again.
 
+## Run a build smoke mission (ADR-0056, ADR-0058)
+
+A mission runs every saved test set to "run on every new build" of an app, against one build. It
+goes through all eight stages:
+
+- **No model decides anything** outside the AI runs it queues.
+- **Understand and author are skipped,** with their reasons.
+- **The mission's runs act under the action policy** (see "Decide a risky action").
+
+Start one with a `full` key or from a signed-in session. An `automation` key is refused.
+
+```bash
+curl -s -X POST https://farm.mfarm.app/v1/missions -H "authorization: Bearer $MFARM_KEY" -H 'content-type: application/json' -d "{\"kind\":\"build_smoke\",\"build\":\"$BUILD_ID\"}" | jq '.mission | {id, state}'
+```
+
+Add `"environment":"staging"` only for a staging build. It lets a destructive or financial action ask
+a person instead of being refused; it never lets one run unasked.
+
+**Follow it live:** `curl -N -H "authorization: Bearer $MFARM_KEY" https://farm.mfarm.app/v1/missions/$ID/events`
+replays what already happened, then streams. `GET /v1/missions/$ID` shows the eight stages, each
+with its state, who decided it, its reason and its output.
+
+**Cancel it:** `POST /v1/missions/$ID/cancel`. This cancels its unfinished stages and asks its runs to
+stop.
+
+**Reading the result:**
+
+- **`passed`:** every pick passed.
+- **`failed`:** a pick failed. This is the test's own verdict, counted, not judged.
+- **`error`:** no verdict could be reached. Either a stage failed (its `failureCategory` and
+  `reason` say why), a run ended without a verdict, or no saved test listens for the app.
+- **A stage in `pending` with a `failureCategory`** is retrying: 30 s, doubling to 10 minutes, five
+  attempts. App crash, assertion, policy block, budget, stale fence and script failures are never
+  retried.
+
+**Timers:** the loop claims stages every `missionIntervalMs` (2 s) on the API that runs the reaper.
+The execute stage looks at its runs every 15 s.
+
 ## Decide a risky action: the approval queue (ADR-0060)
 
 An agent run with an action policy (an MFarm Arc mission) classifies every action before it reaches

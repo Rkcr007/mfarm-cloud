@@ -70,6 +70,20 @@ Waiting on people in Phase 0:
 | **Verify** | A suite declares its own outcomes (ADR-0018, ADR-0033). An AI verdict is refused unless its `expect` is on the screen (`agent.ts`). A failing test is read against its own history: newly broken, flaky, or failing every time (ADR-0039). Diagnosis of a failure (C8). | Mapping requirements to verdicts, a rerun on another device, and one failure taxonomy shared by hub runs and AI runs. |
 | **Report and learn** | Live run events over SSE, with the backlog replayed on connect (`executionEvents.ts`, `routes/runs.ts`). Share links that can carry the log and the recording (`shares.ts`, ADR-0036, ADR-0040), AI runs included (C10). | Bug drafts grouped by failure signature, and an approval queue (P1-6). Slack threads (P1-4), Linear comments and approved bugs (P1-5), a weekly targets report (P2-1). |
 
+**Built in P1-2's first slice (#300, migration 075, ADR-0058), for a build smoke test only:**
+
+- `missions` and eight `mission_stages` rows, claimed by `missions/engine.ts` with `FOR UPDATE SKIP LOCKED` under a two-minute lease.
+- The result and the new state commit together, fenced by the attempt number.
+- A failure has one category. App crash, assertion, policy block, budget, stale fence and `script` are never retried; anything else backs off from 30 s and gives up after five attempts.
+- `mission_events` reach the console over SSE at `/v1/missions/:id/events`.
+- `missions/smoke.ts` runs the stages:
+  - plan: the saved tests that run on every new build (`smoke_floor`);
+  - prepare: readiness;
+  - execute: one `trigger = 'mission'` AI run per pick, against the mission's build;
+  - verify and report: code only.
+- The runner gives a mission's runs the action policy's guard (ADR-0060), with the mission's environment and app.
+- **Not yet built:** ticket missions (after P0-7), the console's mission page, and starting a mission from CI (P1-1).
+
 ### Around the mission
 
 | Arc piece | What exists | What Arc adds |
@@ -108,7 +122,7 @@ Each was searched for rather than assumed. None has code in `apps/`, `workers/` 
 - Commit and flavour on a build, and a smoke test per build.
 - One failure taxonomy across hub runs and AI runs.
 
-New tables go in numbered migrations from 075 (074 is the newest, read 2026-12-22). They reference `orgs(id)`, not the `organization` that
+New tables go in numbered migrations from 076 (075 is the newest, read 2026-12-22). They reference `orgs(id)`, not the `organization` that
 the plan's sketches use, and carry the same row-level security as every other tenant table.
 
 ---

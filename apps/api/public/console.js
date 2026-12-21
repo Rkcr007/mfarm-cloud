@@ -12840,6 +12840,7 @@ const aiBuildLabel = (a) => `${a.label || a.packageName} ${a.versionName || ''}`
 /** Who or what started a run, as a sentence fragment. An API key has no person to name. */
 function aiStartedBy(r) {
   if (r.trigger === 'upload') return `a new build${r.test ? ` — ${r.test.name}` : ''}`;
+  if (r.trigger === 'mission') return `a smoke-test mission${r.test ? ` — ${r.test.name}` : ''}`;
   if (r.test) return `saved test “${r.test.name}”${r.createdBy ? ` (${r.createdBy})` : ''}`;
   return r.createdBy || 'an API key';
 }
