@@ -5819,3 +5819,17 @@ when the feature is broken. See issues 37 and 38.
     last session ended about 21:02. At 22:02:29 `mfarm-cp`'s service account stopped `mfarm-lab`,
     and the API logged `idle for 60 minutes; stop accepted`. The card and the Events row were not
     looked at in a browser.
+154. **MFARM ARC'S DECISIONS, AS ADR-0055 TO ADR-0061 (P0-2, #291).** 2026-12-22. Seven ADRs
+    settle the nine conflicts `ARC_REPO_MAP.md` §4 listed, each as proposed there:
+    in-house, public under MIT, staging only, Android only (0055);
+    eight stages, where code checks every citation a model makes (0056);
+    inside the API, reaching devices only through the hub (0057);
+    rows claimed by a loop, with no Temporal (0058);
+    signed webhooks behind Caddy, an outbox, and credentials in their own sealed table (0059);
+    QA approves every bug, PR checks advise, eleven action classes at level 2 (0060);
+    Vertex AI first, and the ledger as the trace, with a mission costed at the provider's price
+    (0061, which amends 0044's single fallback to an ordered list).
+    No code and no migration; the tables come with P1-2, P1-3, P1-6, P1-12 and P0-6. #291 stays open
+    for its last item: the explorer and the replay chain, after the P0-4 and P0-5 bake-offs, which
+    need the lab and the pilot's inputs (#281, #282). Arc feature code may now start where nothing
+    else blocks it.

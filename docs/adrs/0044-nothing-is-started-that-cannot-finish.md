@@ -1,6 +1,7 @@
 # ADR-0044 — nothing is started that cannot finish
 
-**Status:** Accepted · 2026-09-26 · no migration · amends ADR-0043 (AI runs)
+**Status:** Accepted · 2026-09-26 · no migration · amends ADR-0043 (AI runs) · its single fallback
+provider becomes an ordered list in ADR-0061 (Vertex AI, then Anthropic, then OpenAI)
 
 ## Context
 
