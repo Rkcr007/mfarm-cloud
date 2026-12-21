@@ -685,6 +685,13 @@ goes through all eight stages:
 
 Start one with a `full` key or from a signed-in session. An `automation` key is refused.
 
+**From the console:** AI → **Missions**. Pick a build, tick "This is a staging build" only if it is
+one, and press Start. The mission's page shows the eight stages as the farm records them, live, with
+the tests it picked and links to the runs it queued. Whatever its runs wait on appears there with
+the same buttons as the approval queue. Cancel is offered only while it runs.
+
+From a script:
+
 ```bash
 curl -s -X POST https://farm.mfarm.app/v1/missions -H "authorization: Bearer $MFARM_KEY" -H 'content-type: application/json' -d "{\"kind\":\"build_smoke\",\"build\":\"$BUILD_ID\"}" | jq '.mission | {id, state}'
 ```
@@ -728,7 +735,9 @@ curl -s -H "authorization: Bearer $MFARM_KEY" https://farm.mfarm.app/v1/approval
 ```
 
 Deciding takes a person signed in to the console: a key, even a `full` one, is refused with 403, so
-an agent can never approve its own request. `scope: "run"` approves the same class for the rest of that
+an agent can never approve its own request. In the console it is AI → **Approvals**, whose tab
+counts what waits, or the mission's own page. Each request offers Approve once, Approve for this run
+and Reject until its deadline, and nothing after it. `scope: "run"` approves the same class for the rest of that
 run; `once` (the default) approves this one action.
 
 ```bash

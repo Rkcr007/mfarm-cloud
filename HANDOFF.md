@@ -5873,3 +5873,14 @@ when the feature is broken. See issues 37 and 38.
     Ticket missions are refused until P0-7 (#296); the console page is not built. In tests the
     mission's runs install their build, so `ai-runs.test.ts` plays the worker. Nine injected bugs
     were caught.
+
+159. **MISSIONS AND APPROVALS IN THE CONSOLE (MFARM ARC, #300 AND #301).** 2026-12-22. Two AI
+    lenses. **Missions** starts a build smoke test (an Android build from the library, and a staging
+    tick that only widens what may ask), lists missions, and opens one at `#/ai/missions?m=<id>`: the
+    eight stages in order with state, who decided, reason, attempt and failure category, the plan's
+    picks and links to the queued runs. It follows the mission's SSE stream and re-reads the rows on
+    every event, never patching them from it; the poll is the fallback. Cancel is offered only
+    while it runs. **Approvals** lists what waits (Approve once, Approve for this run, Reject) and the
+    last decided. A request past its deadline offers no button, because the run has already taken
+    the safe default. Its tab counts what waits on every AI page, polled there. Two injected bugs
+    were caught; a third (Reject sending a scope) was equivalent, since the scope is undefined.
