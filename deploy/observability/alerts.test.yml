@@ -824,3 +824,43 @@ tests:
       - eval_time: 30m
         alertname: MfarmAiQueueNotDraining
         exp_alerts: []
+
+  # -------------------------------------------------------------------------------------------
+  # THE LIVE VIEW, PER HOST (D84). A host with READY devices and no tunnel pages; a laptop's tunnel
+  # can no longer hide it, and a stopped farm (nothing READY, no tunnel) is quiet.
+  # -------------------------------------------------------------------------------------------
+  - interval: 1m
+    name: a device host with READY devices and no tunnel warns
+    input_series:
+      - series: 'mfarm_fleet_hosts_ready_without_tunnel'
+        values: '0x4 1x30'
+      # An enrolled laptop is connected throughout. Under the old rule this kept it quiet.
+      - series: 'mfarm_tunnel_enrolled_hosts_connected'
+        values: '1x35'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: MfarmLiveViewHasNoAgent
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: MfarmLiveViewHasNoAgent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'A device host has READY devices but no agent tunnel — every live view on it is dead'
+              description: 'The host is healthy and unreachable for interactive use. The agent dials the control plane out; nothing dials it. Check `journalctl -u mfarm-worker -n50 | grep tunnel` on the device host, and that the API is reachable from it at CONTROL_PLANE_URL. The Infrastructure page marks the host tunnel-down. An enrolled laptop is never counted.'
+
+  - interval: 1m
+    name: a stopped farm, and a tunnel that drops for two minutes, page nobody
+    input_series:
+      - series: 'mfarm_fleet_hosts_ready_without_tunnel'
+        values: '0x10 1 1 0x20'
+      - series: 'mfarm_tunnel_hosts_connected'
+        values: '0x35'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MfarmLiveViewHasNoAgent
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: MfarmLiveViewHasNoAgent
+        exp_alerts: []

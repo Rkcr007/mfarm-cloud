@@ -22,7 +22,8 @@ export type Principal =
   // `scope` is absent for a signed-in person on purpose: a human's authority comes from their
   // membership role, and giving them a key scope would invite code to check the wrong one.
   | { kind: 'tenant'; orgId: string; keyId: string; scope: KeyScope }
-  | { kind: 'worker'; hostId: string; region: string }
+  /** `fleet`: the farm's own host (`hosts.org_id` IS NULL), not one an org enrolled (ADR-0050, D84). */
+  | { kind: 'worker'; hostId: string; region: string; fleet: boolean }
   // A logged-in person, from `users.ts`. Structurally identical to `SessionPrincipal` there and
   // restated rather than imported, because users.ts already imports this module and a cycle between
   // the two would be a worse price than one duplicated shape.
@@ -174,14 +175,14 @@ export async function authenticate(bearer: string | undefined): Promise<Principa
   if (token.startsWith('mwk_')) {
     return withSystem(async (c) => {
       const { rows } = await c.query(
-        `SELECT id, region, token_hash, state FROM hosts WHERE token_prefix = $1`,
+        `SELECT id, region, token_hash, state, org_id FROM hosts WHERE token_prefix = $1`,
         [prefix],
       );
       if (rows.length === 0) return null;
       if (!safeEqualHex(rows[0].token_hash, presented)) return null;
       // A quarantined host may still report in — that is how it tells us it recovered. It just
       // cannot be scheduled, which the allocator enforces separately.
-      return { kind: 'worker', hostId: rows[0].id, region: rows[0].region } satisfies Principal;
+      return { kind: 'worker', hostId: rows[0].id, region: rows[0].region, fleet: rows[0].org_id === null } satisfies Principal;
     });
   }
 

@@ -165,6 +165,35 @@ describe('the agent tunnel', () => {
       closeQuietly(agent);
     }
   });
+
+  /** D84: the gauge, `verify-live.sh` and the live-view alert read the FARM's tunnels, not a laptop's. */
+  test('a host an org enrolled is counted as enrolled, the farm\'s own as fleet', async () => {
+    const wt = generateWorkerToken();
+    const ids = await withSystem(async (c) => {
+      const org = (await c.query<{ id: string }>(
+        `INSERT INTO orgs (slug,name,max_concurrent) VALUES ('tunnel-enrolled-' || gen_random_uuid(),'Laptop',5) RETURNING id`)).rows[0]!.id;
+      const host = (await c.query<{ id: string }>(
+        `INSERT INTO hosts (region,hostname,state,protocol_version,cores,memory_mb,token_prefix,token_hash,last_heartbeat_at,org_id)
+         VALUES ($1,'tunnel-test-laptop','UP',1,8,16384,$2,$3, now(), $4) RETURNING id`, [REGION, wt.prefix, wt.hash, org])).rows[0]!.id;
+      return { org, host };
+    });
+    const [fleet, enrolled] = [app.tunnels.fleetSize, app.tunnels.enrolledSize];
+    const laptop = await dialAgent(wt.plaintext);
+    const own = await dialAgent();
+    try {
+      assert.equal(app.tunnels.has(ids.host), true);
+      assert.equal(app.tunnels.enrolledSize, enrolled + 1, 'the laptop is enrolled');
+      assert.equal(app.tunnels.fleetSize, fleet + 1, 'only the farm\'s own host is fleet');
+    } finally {
+      closeQuietly(laptop);
+      closeQuietly(own);
+      for (let i = 0; i < 50 && (app.tunnels.has(ids.host) || app.tunnels.has(hostId)); i++) await new Promise((r) => setTimeout(r, 20));
+      await withSystem(async (c) => {
+        await c.query('DELETE FROM hosts WHERE id = $1', [ids.host]);
+        await c.query('DELETE FROM orgs WHERE id = $1', [ids.org]);
+      });
+    }
+  });
 });
 
 /**

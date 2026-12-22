@@ -108,9 +108,11 @@ fi
 # asked separately.
 DP="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$HOST_PUBLIC/dp/probe" 2>/dev/null)"
 
-# THAT SEPARATE QUESTION. `mfarm_tunnel_hosts_connected` counts agents holding a live tunnel, and it
-# is the only thing here that observes the connection a live view actually rides — a host beats over
-# plain HTTPS, so it can report every device READY with its tunnel dead and look perfect.
+# THAT SEPARATE QUESTION. `mfarm_tunnel_hosts_connected` counts the FARM's hosts holding a live tunnel,
+# and it is the only thing here that observes the connection a live view actually rides — a host
+# beats over plain HTTPS, so it can report every device READY with its tunnel dead and look perfect.
+# Since D84 an enrolled laptop's tunnel is not in it: one used to make a stopped device host read as
+# running, and a device host with a dead tunnel read as connected.
 #
 # Works on BOTH ingress paths, which is why the check below can stop caring which one is configured:
 # the agent dials out regardless of where /dp points (workers/agent/src/index.ts), so a healthy
