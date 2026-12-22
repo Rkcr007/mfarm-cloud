@@ -947,7 +947,8 @@ reaper has stopped; check the API container's log for `[reaper]` lines (ADR-0024
 ## Alerts and what to do
 
 Prometheus evaluates `deploy/observability/alerts.yml`, and each rule's description is the first
-thing to read. This section adds the first thing to do. `deploy/alerts-runbook.test.mjs` fails when a
+thing to read. **On `mfarm-cloud` none of this fires yet:** the observability stack has never been
+started there (D119). Until it is, read these as what to check, not as what will page. This section adds the first thing to do. `deploy/alerts-runbook.test.mjs` fails when a
 rule has no entry here, or an entry names a rule that no longer exists. Commands for logs are under
 "When something looks wrong".
 

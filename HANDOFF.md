@@ -5910,3 +5910,9 @@ when the feature is broken. See issues 37 and 38.
     seven seconds, the watchdog names its three UDP sockets, and the process then outlives its tests
     indefinitely, which is #374's symptom exactly. werift's own `close()` stops consent and closes
     every socket, so the cause is still unknown; the next occurrence will say what it is.
+162. **THE FARM RUNS NO PROMETHEUS (D119).** 2026-12-22. After #380 was deployed, the farm's Prometheus was
+    asked for the new mission series, and there is none. `mfarm-cp` has never had a Prometheus,
+    Alertmanager or Grafana container or volume since the rebuild, so no rule in `alerts.yml` has ever
+    fired there, and STATUS's Observability row read Working. Recorded as open and the row corrected;
+    starting the stack is the owner's (an Alertmanager receiver, memory on the control plane). The
+    command is in D119.
