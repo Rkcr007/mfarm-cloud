@@ -5900,3 +5900,13 @@ when the feature is broken. See issues 37 and 38.
     and what to do" for all 36, and `deploy/alerts-runbook.test.mjs` fails when a rule has no entry or
     an entry outlives its rule. Seven injected bugs were caught: four in the engine, two in the alert
     rules and one removed runbook entry. Device time is not yet in the cost.
+
+161. **THE PHONE-STREAM HANG NAMES ITS HOLDER (#374).** 2026-12-22. Once in CI, `phone-stream.test.ts`
+    passed its last test and its process never exited, and a Release was lost. Not reproduced: 15
+    local runs exit in about 14 s. The suite that last ran (adaptation on, the consent wait stretched)
+    now awaits the viewer's close and waits for every ICE socket to go, as the first live suite
+    already did. An unref'd watchdog prints what holds the process if it is alive ten seconds after
+    the file's last test. Injected, an agent peer that never closes its connection fails the suite in
+    seven seconds, the watchdog names its three UDP sockets, and the process then outlives its tests
+    indefinitely, which is #374's symptom exactly. werift's own `close()` stops consent and closes
+    every socket, so the cause is still unknown; the next occurrence will say what it is.
