@@ -3604,3 +3604,22 @@ button.shot { padding: 0; background: none; cursor: zoom-in; }
 .ai-panel-foot { padding: 8px 14px; border-top: 1px solid var(--b-row, #19191B); }
 
 .toast .t-act { margin-top: 8px; }
+
+/* MFarm Arc (P1-2): a mission, one line; its eight stages as a rail, each as the farm recorded it. */
+.mission-row {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 240px) minmax(0, 1fr) 86px;
+  align-items: center; gap: 12px;
+  min-height: 40px; padding: 6px 8px;
+  border-top: 1px solid var(--b-row, #19191B);
+  color: inherit; text-decoration: none;
+}
+.mission-row:first-child { border-top: 0; }
+.mission-row:hover { background: var(--s-btn, #131315); }
+.mission-row:focus-visible { outline: 2px solid var(--b-focus, #8A74D6); outline-offset: -2px; }
+.mission-rail { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.mission-stage { padding: 8px 0 8px 14px; border-left: 2px solid var(--b-row, #19191B); }
+.mission-stage.done { border-left-color: var(--ok-line); }
+.mission-stage.failed { border-left-color: var(--bad-line); }
+.mission-stage.running, .mission-stage.waiting { border-left-color: var(--b-focus, #8A74D6); }
+.mission-stage.skipped, .mission-stage.cancelled, .mission-stage.pending { opacity: .72; }

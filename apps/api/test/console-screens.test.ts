@@ -223,6 +223,12 @@ function aiState(over: Record<string, unknown> = {}) {
     // The console's own state always has it; without it `checkWatchedRuns` throws, and a test that
     // runs the poll stops at that line instead of reaching the branch it is about.
     watch: {},
+    // MFarm Arc (P1-2, P1-3), as the console's own state has them: the Approvals tab's count is read
+    // on every AI page.
+    missions: { items: [], loaded: true, loading: false },
+    mission: null,
+    missionForm: { build: '', staging: false, busy: false },
+    approvals: { items: [], recent: [], loaded: true, loading: false, busy: null },
     pricing: {
       configured: true, currency: '₹', diagnoseEstimateInr: 12,
       profiles: { flash: { estimateInr: 4, stepCap: 40 }, pro: { estimateInr: 9, stepCap: 80 } },
@@ -8236,6 +8242,148 @@ describe('the AI testing screen', () => {
       assert.doesNotMatch(String(byId(tree, 'ai-prompt').getAttribute('placeholder') ?? byId(tree, 'ai-prompt').placeholder), /demo1234/);
       findByText(tree, '{{PIN}}').click();
       assert.equal(mod.state.ai.draft.prompt, 'Log in with {{PIN}}');
+    });
+  });
+
+  describe('MFarm Arc: missions and the approval queue (P1-2, P1-3)', () => {
+    const MID = '11111111-2222-3333-4444-555555555555';
+    const RUN = '99999999-8888-7777-6666-555555555555';
+    const stage = (stage: string, ord: number, over: Record<string, unknown> = {}) => ({
+      stage, ord, state: 'done', decidedBy: 'rule', attempts: 1, failureCategory: null, reason: `${stage} reason`,
+      output: null, startedAt: null, finishedAt: null, nextAttemptAt: null, ...over,
+    });
+    const mission = (over: Record<string, unknown> = {}) => ({
+      id: MID, kind: 'build_smoke', trigger: 'person', appPackage: 'com.acme.app', buildId: 'app-1', platform: 'android',
+      region: null, environment: 'unknown', state: 'running', summary: null, createdAt: new Date().toISOString(),
+      finishedAt: null, createdBy: 'qa@example.org',
+      stages: [
+        stage('intake', 1), stage('understand', 2, { state: 'skipped', decidedBy: 'rule', reason: 'a build smoke test has no ticket to understand' }),
+        stage('plan', 3, { output: { picks: [{ testId: 't1', name: 'Checkout smoke', reason: 'it is set to run on every new build of this app', source: 'smoke_floor' }] } }),
+        stage('prepare', 4), stage('author', 5, { state: 'skipped', reason: 'every pick is a saved test, so there is nothing to write' }),
+        stage('execute', 6, { state: 'waiting', decidedBy: null, reason: '0 of 1 runs have ended', output: { runs: [{ testId: 't1', name: 'Checkout smoke', aiRunId: RUN }] } }),
+        stage('verify', 7, { state: 'pending', decidedBy: null, reason: null }), stage('report', 8, { state: 'pending', decidedBy: null, reason: null }),
+      ],
+      ...over,
+    });
+    const approval = (over: Record<string, unknown> = {}) => ({
+      id: 'ap-1', kind: 'action', runId: RUN, step: 3, actionClass: 'destructive', rule: 'words:destructive',
+      request: { tool: 'tap_element', words: 'delete', why: 'remove the old address', by: 'model' },
+      state: 'pending', scope: null, askedAt: new Date().toISOString(), deadline: new Date(Date.now() + 600_000).toISOString(),
+      decidedBy: null, decidedByEmail: null, decidedAt: null, reason: null, ...over,
+    });
+    function stubFetch(answers: Record<string, unknown>) {
+      const sent: { url: string; method: string; body: any }[] = [];
+      (globalThis as any).fetch = async (url: string, init: { method?: string; body?: string } = {}) => {
+        sent.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+        const key = Object.keys(answers).find((k) => String(url).startsWith(k));
+        return { ok: true, status: 200, text: async () => JSON.stringify(key ? answers[key] : {}) };
+      };
+      return sent;
+    }
+    const settle = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0)); };
+
+    test('their own tabs and addresses; a mission opens from the query, not as a run id', () => {
+      assert.equal(mod.parseHash('#/ai/missions').lens, 'missions');
+      assert.equal(mod.parseHash('#/ai/approvals').lens, 'approvals');
+      const open = mod.parseHash(`#/ai/missions?m=${MID}`);
+      assert.equal(open.name, 'ai');
+      assert.equal(open.intent.m, MID);
+      seed({ name: 'ai', lens: 'missions' });
+      assert.equal(mod.documentTitle(), 'Missions · MFARM');
+      seed({ name: 'ai', lens: 'approvals' });
+      assert.equal(mod.documentTitle(), 'Approvals · MFARM');
+    });
+
+    test('Start is offered only once a build is chosen, and sends the build and, when ticked, staging', async () => {
+      seed({ name: 'ai', lens: 'missions' });
+      assert.equal(findByText(mod.SCREENS.ai(), 'Start').disabled, true, 'no build, no mission');
+      const sent = stubFetch({ '/v1/missions': { mission: { id: MID }, missions: [] } });
+      mod.state.ai.missionForm = { build: 'app-1', staging: true, busy: false };
+      findByText(mod.SCREENS.ai(), 'Start').click();
+      await settle();
+      const post = sent.find((x) => x.method === 'POST')!;
+      assert.equal(post.url, '/v1/missions');
+      assert.deepEqual(post.body, { kind: 'build_smoke', build: 'app-1', environment: 'staging' });
+      mod.state.ai.missionForm = { build: 'app-1', staging: false, busy: false };
+      findByText(mod.SCREENS.ai(), 'Start').click();
+      await settle();
+      assert.deepEqual(sent.filter((x) => x.method === 'POST')[1]!.body, { kind: 'build_smoke', build: 'app-1' }, 'no environment unless ticked');
+    });
+
+    test('a mission shows its eight stages in order, with who decided and why; Cancel only while it runs', () => {
+      seed({ name: 'ai', lens: 'missions' });
+      mod.state.route = { ...mod.state.route, intent: { m: MID } };
+      mod.state.ai.mission = { id: MID, mission: mission(), loaded: true, missing: false };
+      let tree = mod.SCREENS.ai();
+      const text = textOf(tree);
+      const order = ['Intake', 'Understand', 'Plan', 'Prepare', 'Author', 'Execute', 'Verify', 'Report and learn'].map((w) => text.indexOf(w));
+      assert.ok(order.every((i) => i >= 0) && order.every((v, i) => i === 0 || v > order[i - 1]!), 'all eight, in order');
+      assert.match(text, /a build smoke test has no ticket to understand/);
+      assert.match(text, /Checkout smoke — it is set to run on every new build/);
+      assert.match(text, /decided by a rule/);
+      assert.ok(findByText(tree, 'Cancel mission'), 'offered while it runs');
+      assert.doesNotMatch(text, /%/, 'no progress nobody reported');
+      mod.state.ai.mission = { id: MID, mission: mission({ state: 'passed', finishedAt: new Date().toISOString(), summary: { headline: 'All 1 smoke test passed on this build.' } }), loaded: true, missing: false };
+      tree = mod.SCREENS.ai();
+      assert.equal(findByText(tree, 'Cancel mission'), null, 'a finished mission cannot be cancelled');
+      assert.match(textOf(tree), /All 1 smoke test passed/);
+    });
+
+    test('what a mission\'s run waits on is on the mission page, with the same buttons as the queue', () => {
+      seed({ name: 'ai', lens: 'missions' });
+      mod.state.route = { ...mod.state.route, intent: { m: MID } };
+      mod.state.ai.mission = { id: MID, mission: mission(), loaded: true, missing: false };
+      mod.state.ai.approvals = { items: [approval(), approval({ id: 'ap-other', runId: 'not-this-mission' })], recent: [], loaded: true, loading: false, busy: null };
+      const tree = mod.SCREENS.ai();
+      assert.equal(findAllByText(tree, 'Approve once').length, 1, 'only the approval of this mission\'s run');
+    });
+
+    test('the queue: each button sends its decision; a deadline that passed offers none', async () => {
+      seed({ name: 'ai', lens: 'approvals' });
+      mod.state.ai.approvals = { items: [approval()], recent: [], loaded: true, loading: false, busy: null };
+      let tree = mod.SCREENS.ai();
+      assert.match(textOf(tree), /Delete or cancel something/);
+      assert.match(textOf(tree), /remove the old address/);
+      assert.equal(findByText(tree, 'Approvals').getAttribute('aria-selected'), 'true');
+      const sent = stubFetch({ '/v1/approvals': { approvals: [] } });
+      for (const [label, body] of [
+        ['Approve once', { decision: 'approve', scope: 'once' }],
+        ['Approve for this run', { decision: 'approve', scope: 'run' }],
+        ['Reject', { decision: 'reject' }],
+      ] as const) {
+        mod.state.ai.approvals = { items: [approval()], recent: [], loaded: true, loading: false, busy: null };
+        findByText(mod.SCREENS.ai(), label).click();
+        await settle();
+        const post = sent.filter((x) => x.method === 'POST').at(-1)!;
+        assert.equal(post.url, '/v1/approvals/ap-1/decision', label);
+        assert.deepEqual(post.body, body, label);
+      }
+      mod.state.ai.approvals = { items: [approval({ deadline: new Date(Date.now() - 1000).toISOString() })], recent: [], loaded: true, loading: false, busy: null };
+      tree = mod.SCREENS.ai();
+      assert.equal(findByText(tree, 'Approve once'), null, 'nothing to approve once the run has taken the safe default');
+      assert.match(textOf(tree), /Not decided in time/);
+    });
+
+    test('the loaders fill what the screens read: the queue from two reads, a mission by its id', async () => {
+      seed({ name: 'ai', lens: 'approvals' });
+      mod.state.ai.approvals = { items: [], recent: [], loaded: false, loading: false, busy: null };
+      const decided = approval({ id: 'ap-2', state: 'approved', decidedByEmail: 'qa@example.org', decidedAt: new Date().toISOString() });
+      (globalThis as any).fetch = async (url: string) => ({
+        ok: true, status: 200,
+        text: async () => JSON.stringify({ approvals: String(url).includes('state=pending') ? [approval()] : [approval(), decided] }),
+      });
+      await mod.loadApprovals();
+      assert.deepEqual(mod.state.ai.approvals.items.map((a: { id: string }) => a.id), ['ap-1']);
+      assert.deepEqual(mod.state.ai.approvals.recent.map((a: { id: string }) => a.id), ['ap-2'], 'decided ones only');
+      const badge = findByText(mod.SCREENS.ai(), 'Approvals');
+      assert.match(textOf(badge), /1/, 'the tab counts what is waiting');
+
+      (globalThis as any).fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ mission: mission({ state: 'passed' }) }) });
+      await mod.loadMission(MID);
+      assert.equal(mod.state.ai.mission.mission.id, MID);
+      (globalThis as any).fetch = async () => ({ ok: false, status: 404, text: async () => JSON.stringify({ error: { message: 'Mission not found.' } }) });
+      await mod.loadMission(MID);
+      assert.equal(mod.state.ai.mission.missing, true);
     });
   });
 

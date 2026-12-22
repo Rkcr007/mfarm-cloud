@@ -310,6 +310,11 @@ export const state = {
      */
     secrets: { items: [], loaded: false, loading: false },
     secretForm: { name: '', value: '', busy: false },
+    /** MFarm Arc (P1-2, P1-3): missions, the open one, the start form, and the approval queue. */
+    missions: { items: [], loaded: false, loading: false },
+    mission: null,
+    missionForm: { build: '', staging: false, busy: false },
+    approvals: { items: [], recent: [], loaded: false, loading: false, busy: null },
     save: { open: false, name: '', runOnUpload: false, busy: false },
     /** Failure diagnoses (C8), by session id: `{ items, loaded, loading, busy }`. */
     diag: {},
@@ -2164,7 +2169,7 @@ export function parseHash(hash = location.hash) {
    * `#/ai?status=failed&q=login` — see `aiListFilter`. None of these can be a run: a run's id is a uuid.
    */
   if (name === 'ai') {
-    if (id === 'new' || id === 'tests' || id === 'secrets') return { name: 'ai', id: null, lens: id, intent };
+    if (id === 'new' || id === 'tests' || id === 'secrets' || id === 'missions' || id === 'approvals') return { name: 'ai', id: null, lens: id, intent };
     if (id) return { name: 'airun', id, intent };
     return { name: 'ai', id: null, lens: 'runs', intent };
   }
@@ -12862,7 +12867,7 @@ function aiMoney(n) {
  * IN THE URL, like Infrastructure's sections — `#/ai`, `#/ai/new`, `#/ai/tests` — so each one can be
  * linked, bookmarked, and reached with the browser's own Back.
  */
-const AI_SECTIONS = [['runs', 'Runs'], ['new', 'New run'], ['tests', 'Saved tests'], ['secrets', 'Secrets']];
+const AI_SECTIONS = [['runs', 'Runs'], ['new', 'New run'], ['tests', 'Saved tests'], ['secrets', 'Secrets'], ['missions', 'Missions'], ['approvals', 'Approvals']];
 
 /** How many runs the list asks for. The search reads these, so the page says when it is only these. */
 const AI_LIST_LIMIT = 100;
@@ -12959,6 +12964,11 @@ function screenAi() {
   const section = AI_SECTIONS.some(([k]) => k === state.route.lens) ? state.route.lens : 'runs';
   // The form lists them too, so a person can write `{{PIN}}` without leaving it.
   if ((section === 'secrets' || section === 'new') && !ai.secrets.loaded && !ai.secrets.loading) void loadAiSecrets();
+  if (section === 'missions' && !ai.missions.loaded && !ai.missions.loading) void loadMissions();
+  // Every AI lens reads the queue: the Approvals tab counts what waits, and the mission page shows
+  // what waits on its own runs. A count read once and never again would show an expired approval.
+  if (!ai.approvals.loaded && !ai.approvals.loading) void loadApprovals();
+  if (section !== 'missions') closeMissionStream();
   const off = Boolean(ai.pricing && ai.pricing.configured === false);
   const moving = ai.runs.filter((r) => AI_ACTIVE.has(r.status)).length;
   const b = ai.pricing?.budget;
@@ -12977,11 +12987,13 @@ function screenAi() {
         // A count only where it answers a question: what is moving, and how many tests there are.
         key === 'runs' && moving ? h('span', { class: 'lens-n', title: 'In progress', text: String(moving) }) : null,
         key === 'tests' && ai.testsLoaded && ai.tests.length ? h('span', { class: 'lens-n', text: String(ai.tests.length) }) : null,
+        key === 'approvals' && ai.approvals.items.length ? h('span', { class: 'lens-n', title: 'Waiting for a person', text: String(ai.approvals.items.length) }) : null,
       ))),
     h('div', { class: 'split' },
       h('div', { class: 'content' },
         section === 'new' ? aiNewRun(off) : section === 'tests' ? aiTestsSection(off)
-          : section === 'secrets' ? aiSecretsSection() : aiRunsSection()),
+          : section === 'secrets' ? aiSecretsSection() : section === 'missions' ? aiMissionsSection()
+            : section === 'approvals' ? aiApprovalsSection() : aiRunsSection()),
       // The budget is the one side card that changes what somebody does next (proposal 19). "What
       // it is for" and the MCP pitch were the same paragraphs on every visit; they are under New run.
       h('div', { class: 'rail' }, b ? aiBudgetCard(b) : null)),
@@ -13064,6 +13076,283 @@ function aiSecretsSection() {
               }),
               btn('Remove', 'tiny ghost', () => askRemoveAiSecret(x)))))));
   return [form, list];
+}
+
+/* ---------------------------------------------------------------------------- missions (MFarm Arc) */
+
+/**
+ * MISSIONS (ADR-0056, ADR-0058, MFarm Arc P1-2). A build smoke test runs every saved test set to run
+ * on each new build, against one build, through eight stages. The page shows each stage as the farm
+ * recorded it — its state, who decided it and why — and nothing it did not record: no percentage, no
+ * guessed time left (the console's first rule). Live over SSE while it runs; the poll is the fallback.
+ */
+const MISSION_STAGES = [
+  ['intake', 'Intake'], ['understand', 'Understand'], ['plan', 'Plan'], ['prepare', 'Prepare'],
+  ['author', 'Author'], ['execute', 'Execute'], ['verify', 'Verify'], ['report', 'Report and learn'],
+];
+const MISSION_TONE = { passed: 'ok', failed: 'bad', error: 'warn', cancelled: '', running: '' };
+const STAGE_TONE = { done: 'ok', failed: 'bad', running: '', waiting: '', skipped: '', pending: '', cancelled: '' };
+const MISSION_WORDS = { passed: 'Passed', failed: 'Failed', error: 'No verdict', cancelled: 'Cancelled', running: 'Running' };
+
+/** The open mission's live stream. One at a time; closed when the page shows another, or none. */
+let missionStream = null;
+
+function closeMissionStream() {
+  if (missionStream) { try { missionStream.es.close(); } catch { /* already closed */ } }
+  missionStream = null;
+}
+
+function watchMission(id) {
+  if (missionStream?.id === id || typeof EventSource === 'undefined') return;
+  closeMissionStream();
+  const es = new EventSource(`/v1/missions/${encodeURIComponent(id)}/events`);
+  missionStream = { id, es };
+  // Any event means the rows moved: read them again rather than patch them, so the page shows what
+  // the farm has, never what a stream implied.
+  const moved = (e) => {
+    if (missionStream?.id !== id) return;
+    if (e.type === 'mission_finished' || e.type === 'mission_cancelled') closeMissionStream();
+    void loadMission(id);
+  };
+  for (const kind of ['stage_started', 'stage_waiting', 'stage_done', 'stage_skipped', 'stage_retry', 'stage_failed',
+    'mission_finished', 'mission_cancelled']) es.addEventListener(kind, moved);
+  es.onerror = () => { /* EventSource reconnects by itself; the poll covers the gap */ };
+}
+
+export async function loadMissions() {
+  const m = state.ai.missions;
+  if (m.loading) return;
+  state.ai.missions = { ...m, loading: true };
+  try {
+    const out = await api('/v1/missions?limit=50');
+    state.ai.missions = { ...state.ai.missions, items: out.missions || [], loaded: true, loading: false };
+  } catch {
+    state.ai.missions = { ...state.ai.missions, loaded: true, loading: false };
+  }
+  scheduleRender();
+}
+
+export async function loadMission(id) {
+  try {
+    const out = await api(`/v1/missions/${encodeURIComponent(id)}`);
+    state.ai.mission = { id, mission: out.mission, loaded: true, missing: false };
+    if (out.mission.state === 'running') watchMission(id);
+  } catch (e) {
+    state.ai.mission = { id, mission: null, loaded: true, missing: e.status === 404 };
+  }
+  scheduleRender();
+}
+
+export async function startMissionFromConsole() {
+  const f = state.ai.missionForm;
+  if (!f.build) return;
+  state.ai.missionForm = { ...f, busy: true };
+  render();
+  try {
+    const out = await api('/v1/missions', {
+      method: 'POST', body: { kind: 'build_smoke', build: f.build, ...(f.staging ? { environment: 'staging' } : {}) },
+    });
+    state.ai.missionForm = { build: '', staging: false, busy: false };
+    await loadMissions();
+    go(`#/ai/missions?m=${out.mission.id}`);
+  } catch (e) {
+    state.ai.missionForm = { ...state.ai.missionForm, busy: false };
+    toast('Could not start the mission', e.message, 'bad');
+  }
+}
+
+function cancelMissionFromConsole(m) {
+  confirmDialog({
+    title: 'Cancel this mission?',
+    lead: 'Its unfinished stages stop, and its AI runs are asked to stop: a queued run ends now, a running one at its next step.',
+    confirm: 'Cancel mission', cancel: 'Keep it running',
+    onConfirm: async () => {
+      await api(`/v1/missions/${encodeURIComponent(m.id)}/cancel`, { method: 'POST' });
+      closeOverlays();
+      await Promise.all([loadMission(m.id), loadMissions()]);
+    },
+  });
+}
+
+/** One build, as the picker names it. Android only: Arc tests Android (ADR-0055). */
+const missionBuilds = () => state.apps.filter((a) => (a.platform || 'android') === 'android');
+
+function missionStartCard() {
+  const f = state.ai.missionForm;
+  const builds = missionBuilds();
+  if (!builds.length) {
+    return card('Smoke-test a build', {},
+      h('p', { class: 'caption', text: 'Upload a build to the app library first. A mission runs the saved tests set to run on every new build of it.' }));
+  }
+  return card('Smoke-test a build', {},
+    h('p', { class: 'caption', text: 'Runs every saved test set to "run on every new build" of the app, against the build you pick. '
+      + 'No model decides anything outside those runs, and their actions go through the action policy.' }),
+    h('div', { class: 'row wrap mt-sm' },
+      h('select', {
+        class: 'field', id: 'mission-build', 'aria-label': 'Build',
+        onchange: (e) => { state.ai.missionForm = { ...state.ai.missionForm, build: e.target.value }; render(); },
+      },
+        h('option', { value: '', text: 'Choose a build…', selected: !f.build }),
+        ...builds.map((b) => h('option', { value: b.id, text: aiBuildLabel(b), selected: f.build === b.id }))),
+      h('label', { class: 'row tight caption' },
+        h('input', {
+          type: 'checkbox', id: 'mission-staging', checked: f.staging,
+          onchange: (e) => { state.ai.missionForm = { ...state.ai.missionForm, staging: e.target.checked }; render(); },
+        }),
+        'This is a staging build'),
+      btn(f.busy ? 'Starting…' : 'Start', 'primary', () => void startMissionFromConsole(), { disabled: !f.build || f.busy })),
+    f.staging ? h('p', { class: 'caption mt-xs', text: 'On a staging build a destructive or financial action waits for a person in Approvals. '
+      + 'Anywhere else it is refused.' }) : null);
+}
+
+function missionRow(m) {
+  return h('a', { class: 'mission-row', href: `#/ai/missions?m=${m.id}`, role: 'listitem' },
+    pill(MISSION_WORDS[m.state] || m.state, MISSION_TONE[m.state] ?? ''),
+    h('span', { class: 'mono', text: m.appPackage }),
+    h('span', { class: 'caption', text: m.summary?.headline || (m.state === 'running' ? 'in progress' : '') }),
+    h('span', { class: 'caption', text: ago(m.createdAt) }));
+}
+
+function aiMissionsSection() {
+  const open = state.route.intent?.m;
+  if (open) return aiMissionDetail(String(open));
+  closeMissionStream();
+  const ms = state.ai.missions;
+  return h('div', { class: 'stack' },
+    missionStartCard(),
+    card('Missions', {},
+      !ms.loaded ? h('p', { class: 'caption', text: 'Loading…' })
+        : !ms.items.length ? h('p', { class: 'caption', text: 'No missions yet. Start one above.' })
+          : h('div', { class: 'stack tight', role: 'list' }, ms.items.map(missionRow))));
+}
+
+function stageItem(s, words, waitingOn) {
+  const tone = STAGE_TONE[s.state] ?? '';
+  const facts = [
+    s.decidedBy ? `decided by ${s.decidedBy === 'rule' ? 'a rule' : s.decidedBy === 'model' ? 'a model' : 'a person'}` : null,
+    s.attempts > 1 ? `attempt ${s.attempts}` : null,
+    s.failureCategory ? s.failureCategory.replace(/_/g, ' ') : null,
+    s.state === 'pending' && s.failureCategory && s.nextAttemptAt ? `tries again ${when(s.nextAttemptAt)}` : null,
+  ].filter(Boolean);
+  return h('li', { class: `mission-stage ${s.state}` },
+    h('div', { class: 'row tight' }, pill(s.state, tone, { live: s.state === 'running' || s.state === 'waiting' }), h('strong', { text: words })),
+    s.reason ? h('p', { class: 'caption', text: s.reason }) : null,
+    facts.length ? h('p', { class: 'micro', text: facts.join(' · ') }) : null,
+    waitingOn);
+}
+
+function aiMissionDetail(id) {
+  const d = state.ai.mission;
+  if (!d || d.id !== id) { void loadMission(id); return h('p', { class: 'caption', text: 'Loading…' }); }
+  if (!d.mission) {
+    return h('div', { class: 'stack' }, h('p', { text: d.missing ? 'No such mission in this organisation.' : 'Could not load the mission.' }),
+      btn('← All missions', 'ghost tiny', () => go('#/ai/missions')));
+  }
+  const m = d.mission;
+  if (m.state !== 'running') closeMissionStream();
+  const runs = (m.stages.find((s) => s.stage === 'execute')?.output?.runs) || [];
+  const waiting = state.ai.approvals.items.filter((a) => a.state === 'pending' && runs.some((r) => r.aiRunId === a.runId));
+  const picks = m.stages.find((s) => s.stage === 'plan')?.output?.picks || [];
+  return h('div', { class: 'stack' },
+    h('div', { class: 'row tight' },
+      btn('← All missions', 'ghost tiny', () => go('#/ai/missions')),
+      m.state === 'running' ? btn('Cancel mission', 'ghost tiny', () => cancelMissionFromConsole(m)) : null),
+    card(`Smoke test of ${m.appPackage}`, {},
+      h('div', { class: 'row tight' }, pill(MISSION_WORDS[m.state] || m.state, MISSION_TONE[m.state] ?? '', { live: m.state === 'running' }),
+        m.environment === 'staging' ? pill('staging build', '') : null),
+      m.summary?.headline ? h('p', { class: 'mt-xs', text: m.summary.headline }) : null,
+      h('p', { class: 'micro', text: `Started ${when(m.createdAt)}${m.createdBy ? ` by ${m.createdBy}` : ''}${m.finishedAt ? ` · ended ${when(m.finishedAt)}` : ''}` })),
+    card('Stages', {},
+      h('ol', { class: 'mission-rail', 'aria-label': 'Stages' },
+        MISSION_STAGES.map(([key, words]) => {
+          const s = m.stages.find((x) => x.stage === key);
+          if (!s) return null;
+          const extra = key === 'plan' && picks.length
+            ? h('ul', { class: 'micro' }, picks.map((p) => h('li', { text: `${p.name} — ${p.reason}` })))
+            : key === 'execute' && runs.length
+              ? h('ul', { class: 'micro' }, runs.map((r) => h('li', {}, h('a', { href: `#/ai/${r.aiRunId}`, text: r.name }),
+                r.status ? ` — ${r.status}` : '')))
+              : null;
+          return stageItem(s, words, extra);
+        }))),
+    waiting.length ? card('Waiting for a person', {}, h('div', { class: 'stack tight' }, waiting.map(approvalCard))) : null);
+}
+
+/* ---------------------------------------------------------------------------- approvals (ADR-0060) */
+
+export async function loadApprovals() {
+  const a = state.ai.approvals;
+  if (a.loading) return;
+  state.ai.approvals = { ...a, loading: true };
+  try {
+    const [pending, recent] = await Promise.all([
+      api('/v1/approvals?state=pending&limit=100'), api('/v1/approvals?state=all&limit=20'),
+    ]);
+    state.ai.approvals = {
+      ...state.ai.approvals, items: pending.approvals || [],
+      recent: (recent.approvals || []).filter((x) => x.state !== 'pending'), loaded: true, loading: false,
+    };
+  } catch {
+    state.ai.approvals = { ...state.ai.approvals, loaded: true, loading: false };
+  }
+  scheduleRender();
+}
+
+export async function decideFromConsole(a, decision, scope) {
+  state.ai.approvals = { ...state.ai.approvals, busy: a.id };
+  render();
+  try {
+    await api(`/v1/approvals/${encodeURIComponent(a.id)}/decision`, {
+      method: 'POST', body: decision === 'approve' ? { decision, scope } : { decision },
+    });
+    toast(decision === 'approve' ? 'Approved' : 'Rejected',
+      decision === 'approve' ? (scope === 'run' ? `${a.actionClass.replace(/_/g, ' ')} actions may go ahead for the rest of this run.` : 'This one action may go ahead.')
+        : 'The action was not taken. The agent goes another way.', decision === 'approve' ? 'ok' : '');
+  } catch (e) {
+    toast('That decision did not go through', e.message, 'bad');
+  }
+  state.ai.approvals = { ...state.ai.approvals, busy: null };
+  await loadApprovals();
+}
+
+const CLASS_WORDS = {
+  permissions: 'Grant a permission', external_comms: 'Send something outside the app',
+  destructive: 'Delete or cancel something', financial: 'Spend or move money',
+};
+
+function approvalCard(a) {
+  const r = a.request || {};
+  const busy = state.ai.approvals.busy === a.id;
+  // A control is never offered on a false premise: once the deadline has passed, the run has taken
+  // the safe default and gone another way, so there is nothing left to approve.
+  const open = a.state === 'pending' && new Date(a.deadline).getTime() > Date.now();
+  return h('div', { class: 'card inset stack tight' },
+    h('div', { class: 'row tight' }, pill(CLASS_WORDS[a.actionClass] || a.actionClass, a.actionClass === 'destructive' || a.actionClass === 'financial' ? 'warn' : ''),
+      h('span', { class: 'micro mono', text: a.rule })),
+    r.why ? h('p', { text: `The agent: “${r.why}”` }) : null,
+    h('p', { class: 'caption mono', text: `${r.tool || 'action'}${r.words ? ` — ${r.words}` : ''}` }),
+    h('p', { class: 'micro', text: open ? `If nobody decides, it is not done ${when(a.deadline)}.` : `Not decided in time: it was not done.` }),
+    a.runId ? h('a', { class: 'micro', href: `#/ai/${a.runId}`, text: 'Open the run' }) : null,
+    open ? h('div', { class: 'row tight' },
+      btn('Approve once', 'primary tiny', () => void decideFromConsole(a, 'approve', 'once'), { disabled: busy }),
+      btn('Approve for this run', 'tiny', () => void decideFromConsole(a, 'approve', 'run'), { disabled: busy,
+        title: `Every ${a.actionClass.replace(/_/g, ' ')} action of this run goes ahead without asking again.` }),
+      btn('Reject', 'ghost tiny', () => void decideFromConsole(a, 'reject'), { disabled: busy })) : null);
+}
+
+function aiApprovalsSection() {
+  const a = state.ai.approvals;
+  const recent = (a.recent || []).slice(0, 10);
+  return h('div', { class: 'stack' },
+    card('Waiting for a person', {},
+      h('p', { class: 'caption', text: 'A mission\'s run asks before it grants a permission or sends something outside the app, and on a '
+        + 'staging build before it deletes or pays. Nobody answering means no.' }),
+      !a.loaded ? h('p', { class: 'caption', text: 'Loading…' })
+        : !a.items.length ? h('p', { class: 'caption mt-sm', text: 'Nothing is waiting.' })
+          : h('div', { class: 'stack tight mt-sm' }, a.items.map(approvalCard))),
+    recent.length ? card('Decided', {},
+      h('ul', { class: 'stack tight' }, recent.map((x) => h('li', { class: 'caption' },
+        `${x.state} — ${CLASS_WORDS[x.actionClass] || x.actionClass}${x.decidedByEmail ? ` by ${x.decidedByEmail}` : ''}, ${ago(x.decidedAt)}`)))) : null);
 }
 
 async function loadAiSecrets() {
@@ -15259,7 +15548,8 @@ export function documentTitle() {
     // Masked by the API before it ever gets here, so a PIN in a task never reaches a tab or history.
     title = run?.prompt ? `AI run · ${aiClip(run.prompt, 60)}` : 'AI run';
   } else if (r.name === 'ai') {
-    title = r.lens === 'new' ? 'New AI run' : r.lens === 'tests' ? 'Saved AI tests' : r.lens === 'secrets' ? 'AI secrets' : 'AI testing';
+    title = r.lens === 'new' ? 'New AI run' : r.lens === 'tests' ? 'Saved AI tests' : r.lens === 'secrets' ? 'AI secrets'
+      : r.lens === 'missions' ? 'Missions' : r.lens === 'approvals' ? 'Approvals' : 'AI testing';
   } else if (r.name === 'run') {
     title = `Run ${state.runDetail?.run?.runId || String(r.id || '').slice(0, 8)}`;
   } else if (r.name === 'cockpit') {
@@ -15502,6 +15792,13 @@ export async function pollOnce() {
     // Every tick while an AI screen is open: a provider limited until 19:23 re-enables Start at
     // 19:23 without anybody reloading, and a host that just stopped disables it within seconds.
     if (state.route.name === 'ai' || state.route.name === 'airun') await loadAiReadiness();
+    // Arc: the queue on any AI page (its tab counts it), and a running mission (the stream's fallback).
+    if (state.route.name === 'ai') await loadApprovals();
+    if (state.route.name === 'ai' && state.route.lens === 'missions') {
+      const open = state.route.intent?.m;
+      if (open && state.ai.mission?.id === open && state.ai.mission.mission?.state === 'running') await loadMission(String(open));
+      else if (!open && state.ai.missions.items.some((m) => m.state === 'running')) await loadMissions();
+    }
     if (state.route.name === 'airun' && state.ai.detail?.aiRun?.id === state.route.id
         && AI_ACTIVE.has(state.ai.detail.aiRun.status)) {
       await loadAiRun(state.route.id);
