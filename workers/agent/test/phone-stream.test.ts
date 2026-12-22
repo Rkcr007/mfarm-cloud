@@ -6,7 +6,7 @@
  * phone peer fed by a scripted capture. What it cannot stand in for is a browser's decoder and a real
  * phone's encoder; those are the hardware run.
  */
-import { test, describe } from 'node:test';
+import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { RTCPeerConnection, RTCRtpCodecParameters, consentResponseTimeoutMs, RtcpRrPacket, RtcpReceiverInfo } from 'werift';
 import type { RTCRtpSender } from 'werift';
@@ -84,6 +84,29 @@ describe('the picture size, read from the stream itself', () => {
 });
 
 /** A control socket that records what it is asked to send, and can be made to have died. */
+/** Bound UDP sockets in this process: the ICE transports. A socket mid-close throws from `address()`;
+ *  that one is going, so it does not count. */
+const boundUdp = () => (process as any)._getActiveHandles().filter((h: any) => {
+  try { return Boolean(typeof h.address === 'function' && h.address()?.port); } catch { return false; }
+}).length;
+
+/**
+ * #374: once in CI this file's last test passed and its process never exited, for sixteen minutes,
+ * and nothing said why. If it is still alive ten seconds after its last test, say what holds it. The
+ * timer is unref'd, so it cannot be the thing that keeps the process alive.
+ */
+after(() => {
+  setTimeout(() => {
+    const handles = (process as any)._getActiveHandles().map((h: any) => {
+      let where = '';
+      try { if (typeof h.address === 'function') where = JSON.stringify(h.address()); } catch { /* closing */ }
+      return `${h?.constructor?.name ?? typeof h}${where ? ` ${where}` : ''}`;
+    });
+    console.error(`[#374] phone-stream.test.ts is still alive 10 s after its last test. Held by: ${
+      JSON.stringify(process.getActiveResourcesInfo())}; handles: ${handles.join(', ')}`);
+  }, 10_000).unref();
+});
+
 function fakeControl() {
   const calls: unknown[][] = [];
   const c = {
@@ -323,10 +346,7 @@ describe('one capture per phone, however many viewers', () => {
  */
 describe('a viewer negotiates, receives the screen and sends a touch', () => {
   test('offer, answer, a keyframe on the wire, and a tap back', { timeout: 30_000 }, async (t) => {
-    /** Bound UDP sockets in this process — the ICE transports. */
-    // A socket mid-close throws from `address()`; that one is going, so it does not count.
-    const bound = (h: any) => { try { return Boolean(typeof h.address === 'function' && h.address()?.port); } catch { return false; } };
-    const udp = () => (process as any)._getActiveHandles().filter(bound).length;
+    const udp = boundUdp;
     const before = udp();
     const ctl = fakeControl();
     const cap = scriptedCapture(ctl);
@@ -999,6 +1019,7 @@ describe('a rate the encoder will actually hold (D77)', () => {
 
 describe('the round trip and the consent wait, from a real receiver\'s reports', () => {
   test('a werift viewer\'s reports reach the governor as a round trip, and the pair\'s wait follows it', { timeout: 30_000 }, async (t) => {
+    const sockets = boundUdp();
     const cap = scriptedCapture(fakeControl());
     const fanout = new H264Fanout(() => cap, { adapt: true });
     // Each report, beside what the agent's ICE pair carried at that instant. The handler stretches the
@@ -1022,7 +1043,9 @@ describe('the round trip and the consent wait, from a real receiver\'s reports',
     });
     let drain: ReturnType<typeof setInterval> | undefined;
     let feed: ReturnType<typeof setInterval> | undefined;
-    t.after(() => { clearInterval(drain); clearInterval(feed); peer.close(); void browser.close(); });
+    // Awaited (#374): a teardown that does not wait for the viewer's close cannot tell a slow close from
+    // a socket the agent's peer never released, and the file's process hung once after this test.
+    t.after(async () => { clearInterval(drain); clearInterval(feed); peer.close(); await browser.close(); });
     browser.onicecandidate = (ev) => { if (ev.candidate) peer.send({ type: 'ice-candidate', candidate: ev.candidate.toJSON() }); };
     const waitFor = async (ok: () => boolean, what: string, ms = 20_000) => {
       const end = Date.now() + ms;
@@ -1070,5 +1093,12 @@ describe('the round trip and the consent wait, from a real receiver\'s reports',
     assert.ok(queued && queued.rttMs! >= 390 && queued.rttMs! < 700,
       `a report echoing a 400 ms old sender report read as ${queued?.rttMs} ms`);
     assert.equal(queued!.pairRtt, queued!.rttMs! / 1_000);
+
+    // EVERY SOCKET GOES WITH THE VIEWER, with adaptation on and the consent wait stretched (#374).
+    clearInterval(feed);
+    clearInterval(drain);
+    peer.close();
+    await browser.close();
+    await waitFor(() => boundUdp() <= sockets, `the ICE sockets to close (still ${boundUdp()} bound, ${sockets} before)`, 5_000);
   });
 });
