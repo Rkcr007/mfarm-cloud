@@ -134,6 +134,15 @@ afterEach(async () => {
 
 after(async () => {
   globalThis.fetch = realFetch;
+  /**
+   * DELETED, not only retired. Each host here is UP with an open power interval, and nothing in this
+   * process ever marks it DOWN, so a retired one kept its interval open for good: 166 of them on one
+   * developer's database, which made every past day read as powered and left `infra-api`'s #343 test
+   * with nothing to judge. Deleting a host cascades to its devices and its power intervals (056).
+   */
+  await q('DELETE FROM hosts WHERE region = $1', [REGION]);
+  await q('DELETE FROM orgs WHERE id = $1', [orgId]);
+  await q('DELETE FROM regions WHERE code = $1', [REGION]);
   await closePools();
 });
 

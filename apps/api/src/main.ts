@@ -87,7 +87,7 @@ export async function start(cfg: Config): Promise<Service> {
   // line is for the logged object never to hold it.
   // Read at scrape time, not sampled here: the count changes whenever a laptop opens or closes,
   // and a number captured at startup would be a permanent zero.
-  setTunnelSource(() => app.tunnels.size);
+  setTunnelSource(app.tunnels);
 
   let metrics: MetricsServer | undefined;
   if (cfg.metricsEnabled) {

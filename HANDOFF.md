@@ -5916,3 +5916,12 @@ when the feature is broken. See issues 37 and 38.
     fired there, and STATUS's Observability row read Working. Recorded as open and the row corrected;
     starting the stack is the owner's (an Alertmanager receiver, memory on the control plane). The
     command is in D119.
+
+163. **A LAPTOP'S TUNNEL IS NOT THE FARM'S (D84, FIXED).** 2026-12-22. A worker's principal now says
+    whether its host is the farm's or one an org enrolled (`hosts.org_id`), and the tunnel registry
+    keeps it. `mfarm_tunnel_hosts_connected` counts the farm's tunnels only, so `verify-live.sh` reads
+    the same line and a stopped device host reads as stopped with a laptop connected. Laptops are
+    `mfarm_tunnel_enrolled_hosts_connected`. `MfarmLiveViewHasNoAgent` now reads
+    `mfarm_fleet_hosts_ready_without_tunnel`, per host, so it also catches one of two hosts losing its
+    tunnel. It had no promtool case; it has two now, and the old rule fails them. Nothing fires until
+    D119 is done.

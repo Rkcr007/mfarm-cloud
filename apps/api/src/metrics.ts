@@ -368,10 +368,33 @@ const hostStatsAge = g(
  */
 const tunnelHosts = g(
   'mfarm_tunnel_hosts_connected',
-  'Device hosts with a live agent tunnel to THIS control-plane instance. A host with no tunnel ' +
-    'can still register, beat, run automation and report devices READY — it just cannot serve a ' +
-    'live view.',
+  'The farm\'s own device hosts (fleet, not enrolled) with a live agent tunnel to THIS control-plane ' +
+    'instance. A host with no tunnel can still register, beat, run automation and report devices READY; ' +
+    'it just cannot serve a live view. An enrolled laptop is counted in ' +
+    'mfarm_tunnel_enrolled_hosts_connected instead (D84).',
 );
+const tunnelEnrolled = g(
+  'mfarm_tunnel_enrolled_hosts_connected',
+  'Hosts an org enrolled (ADR-0050), such as a laptop, with a live agent tunnel to this instance.',
+);
+/**
+ * THE CONDITION THE LIVE-VIEW ALERT IS ABOUT, per host (D84). "Devices READY and no tunnel" read
+ * across the whole farm could not fire while any laptop was connected, and could not see one of two
+ * hosts losing its tunnel while the other kept its own. This counts each fleet host that has a READY
+ * device and no tunnel: every live view on it is dead.
+ */
+const fleetReadyNoTunnel = g(
+  'mfarm_fleet_hosts_ready_without_tunnel',
+  'Fleet device hosts with at least one READY device and no agent tunnel to this instance: hosts whose ' +
+    'every live view is dead, however healthy they look.',
+);
+
+/** What the metrics read from the tunnel registry. `TunnelRegistry` is one. */
+export interface TunnelView {
+  readonly fleetSize: number;
+  readonly enrolledSize: number;
+  has(hostId: string): boolean;
+}
 
 /**
  * Where that count comes from, injected rather than imported.
@@ -380,11 +403,11 @@ const tunnelHosts = g(
  * direct import would either force a second module-global or make two servers in one test process
  * share a fleet. `main.ts` points this at the running app.
  */
-let tunnelSource: (() => number) | undefined;
+let tunnelSource: TunnelView | undefined;
 
 /** Called once at startup. Passing `undefined` detaches it, which is what tests want between cases. */
-export function setTunnelSource(fn: (() => number) | undefined): void {
-  tunnelSource = fn;
+export function setTunnelSource(src: TunnelView | undefined): void {
+  tunnelSource = src;
 }
 
 const hostHeartbeat = g(
@@ -649,6 +672,16 @@ const aiQueuedOldest = g(
     'this is long on a healthy day: read it with `mfarm_ai_runs_running`.');
 const aiRunning = g('mfarm_ai_runs_running', 'AI runs running now. Queued runs and none running is a queue that is not draining.');
 
+/** Fleet hosts with a READY device, each checked against the tunnels this instance holds (D84). */
+export async function collectTunnelGaps(): Promise<void> {
+  const hosts = await withSystem(async (client) => (await client.query<{ id: string }>(
+    `SELECT DISTINCT h.id FROM hosts h JOIN devices d ON d.host_id = h.id
+      WHERE h.org_id IS NULL AND h.retired_at IS NULL AND d.state = 'READY' AND ${inFleet('d')}`,
+  )).rows);
+  // With no registry wired (a test, or a process that holds no tunnels) there is nothing to compare.
+  fleetReadyNoTunnel.set({}, tunnelSource ? hosts.filter((h) => !tunnelSource!.has(h.id)).length : 0);
+}
+
 export async function collectMissions(): Promise<void> {
   const row = await withSystem(async (client) => (await client.query<{
     running: Record<string, number>; oldest: number; overdue: number; queued: number; ai_running: number;
@@ -814,7 +847,8 @@ export function collectRuntime(): void {
   // Zero when nothing is connected, never absent: `mfarm_tunnel_hosts_connected == 0` is the
   // interesting condition, and an alert on a series that disappears is silent exactly when it
   // matters. Same reasoning as DEVICE_STATES.
-  tunnelHosts.set({}, tunnelSource?.() ?? 0);
+  tunnelHosts.set({}, tunnelSource?.fleetSize ?? 0);
+  tunnelEnrolled.set({}, tunnelSource?.enrolledSize ?? 0);
 
   for (const [name, pool] of [['app', appPool], ['system', systemPool]] as const) {
     poolConns.set({ pool: name, state: 'total' }, pool.totalCount);
@@ -1042,6 +1076,7 @@ export async function scrape(): Promise<string> {
   try { await collectBackups(); } catch { scrapeErrors.inc(); }
   try { await collectAutodeploy(); } catch { scrapeErrors.inc(); }
   try { await collectMissions(); } catch { scrapeErrors.inc(); }
+  try { await collectTunnelGaps(); } catch { scrapeErrors.inc(); }
   scrapeDuration.observe({}, Number(process.hrtime.bigint() - t0) / 1e9);
   return registry.render();
 }

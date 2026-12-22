@@ -30,6 +30,7 @@ import {
   registry,
   scrape,
   setTunnelSource,
+  collectTunnelGaps,
 } from '../src/metrics.ts';
 import { startMetricsServer } from '../src/http/metrics-server.ts';
 import { withSystem, closePools } from '../src/db.ts';
@@ -644,14 +645,18 @@ describe('metrics listener', () => {
 describe('mfarm_tunnel_hosts_connected', () => {
   after(() => setTunnelSource(undefined));
 
+  /** A registry holding `fleet` of the farm's tunnels and `enrolled` laptops'. */
+  const view = (fleet: number, enrolled = 0, has: (id: string) => boolean = () => false) =>
+    ({ fleetSize: fleet, enrolledSize: enrolled, has });
+
   test('reports what the source says', () => {
-    setTunnelSource(() => 3);
+    setTunnelSource(view(3));
     collectRuntime();
     assert.equal(sample(registry.render(), 'mfarm_tunnel_hosts_connected'), 3);
   });
 
   test('is present as an explicit zero, not absent', () => {
-    setTunnelSource(() => 0);
+    setTunnelSource(view(0));
     collectRuntime();
     // The whole point of the gauge is the == 0 case. A series that disappears when it reaches zero
     // makes that condition unalertable, which is the failure DEVICE_STATES exists to avoid.
@@ -661,7 +666,7 @@ describe('mfarm_tunnel_hosts_connected', () => {
   test('reads at scrape time, so a tunnel opening or closing shows up', () => {
     // A laptop opens and closes its lid. A count captured once at startup would be a permanent zero.
     let live = 0;
-    setTunnelSource(() => live);
+    setTunnelSource({ get fleetSize() { return live; }, enrolledSize: 0, has: () => false });
     collectRuntime();
     assert.equal(sample(registry.render(), 'mfarm_tunnel_hosts_connected'), 0);
     live = 2;
@@ -673,5 +678,50 @@ describe('mfarm_tunnel_hosts_connected', () => {
     setTunnelSource(undefined);
     collectRuntime();
     assert.equal(sample(registry.render(), 'mfarm_tunnel_hosts_connected'), 0);
+  });
+
+  /**
+   * D84. An enrolled laptop's tunnel was counted as the farm's, so a stopped device host read as
+   * running and a device host with a dead tunnel read as connected.
+   */
+  test('a laptop an org enrolled is counted apart, never as one of the farm\'s tunnels', () => {
+    setTunnelSource(view(0, 1));
+    collectRuntime();
+    assert.equal(sample(registry.render(), 'mfarm_tunnel_hosts_connected'), 0, 'the laptop was counted as the farm\'s');
+    assert.equal(sample(registry.render(), 'mfarm_tunnel_enrolled_hosts_connected'), 1);
+  });
+
+  /**
+   * D84's alert side. "READY devices and no tunnel", read across the whole farm, could not fire while a
+   * laptop was connected and could not see one of two hosts losing its tunnel. Per host, it can.
+   */
+  test('a fleet host with a READY device and no tunnel is counted; a laptop and a host with nothing READY are not', async () => {
+    const ids = await withSystem(async (c) => {
+      const host = async (name: string, org: string | null) => (await c.query<{ id: string }>(
+        `INSERT INTO hosts (region,hostname,state,protocol_version,cores,memory_mb,last_heartbeat_at,org_id)
+         VALUES ($1,$2,'UP',2,8,16384, now(), $3) RETURNING id`, [REGION, name, org])).rows[0]!.id;
+      const device = (h: string, state: string) => c.query(
+        `INSERT INTO devices (host_id, region, platform, tier, model, os_version, state, local_id)
+         VALUES ($1,$2,'android','cuttlefish','cf_x86_64','17',$3,$4)`, [h, REGION, state, `metrics-${randomUUID()}`]);
+      const fleet = await host('metrics-gap-fleet', null);
+      const laptop = await host('metrics-gap-laptop', orgId);
+      const busy = await host('metrics-gap-busy', null);
+      await device(fleet, 'READY');
+      await device(laptop, 'READY');
+      await device(busy, 'CLEANING');
+      return { fleet, laptop, busy };
+    });
+    const ours = new Set(Object.values(ids));
+    const gap = async () => {
+      await collectTunnelGaps();
+      return sample(registry.render(), 'mfarm_fleet_hosts_ready_without_tunnel');
+    };
+    // Every other host on this database holds a tunnel; none of these three does.
+    setTunnelSource(view(1, 0, (id) => !ours.has(id)));
+    assert.equal(await gap(), 1, 'only the fleet host with a READY device is a dead live view');
+    setTunnelSource(view(1, 0, (id) => id === ids.fleet || !ours.has(id)));
+    assert.equal(await gap(), 0, 'its tunnel came back');
+    setTunnelSource(undefined);
+    assert.equal(await gap(), 0, 'no registry, nothing to compare against');
   });
 });

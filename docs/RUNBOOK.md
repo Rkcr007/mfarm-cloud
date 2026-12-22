@@ -1043,8 +1043,9 @@ rule has no entry here, or an entry names a rule that no longer exists. Commands
   backup-offsite has never succeeded (its log, and `deploy/README.md` for its two IAM commands), or
   `BACKUP_BUCKET` is `none` on purpose. In that case silence this alert explicitly, so the choice is
   visible.
-- **`MfarmLiveViewHasNoAgent`**: devices are READY, but no agent tunnel is connected, so every live
-  view is dead. On the device host run `journalctl -u mfarm-worker -n50 | grep tunnel`, and check
+- **`MfarmLiveViewHasNoAgent`**: a device host has READY devices but no agent tunnel, so every live
+  view on it is dead. It is judged per host, and an enrolled laptop never counts (D84); the
+  Infrastructure page marks the host tunnel-down. On the device host run `journalctl -u mfarm-worker -n50 | grep tunnel`, and check
   that the API is reachable from it at `CONTROL_PLANE_URL`.
 - **`MfarmMetricSeriesDropped`**: a metric hit its cap on label combinations, so it now reports an
   incomplete picture. Find the metric whose series keep growing in `/metrics`. It is almost always a

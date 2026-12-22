@@ -90,6 +90,8 @@ interface HostTunnel {
   agent: WebSocket;
   channels: Map<number, ChannelSink>;
   nextCh: number;
+  /** The farm's own host, not one an org enrolled, such as a laptop (ADR-0050, D84). */
+  fleet: boolean;
 }
 
 /** A channel this process holds itself, rather than one that terminates in a browser. */
@@ -152,6 +154,21 @@ export class TunnelRegistry {
   }
 
   /**
+   * Tunnels from the FARM's hosts only (D84). An enrolled laptop holds a tunnel too, and counting it
+   * made a stopped device host read as running and a dead device-host tunnel read as connected.
+   */
+  get fleetSize(): number {
+    let n = 0;
+    for (const t of this.hosts.values()) if (t.fleet) n++;
+    return n;
+  }
+
+  /** Tunnels from hosts an org enrolled (ADR-0050): somebody's laptop, not the farm. */
+  get enrolledSize(): number {
+    return this.hosts.size - this.fleetSize;
+  }
+
+  /**
    * A worker's tunnel arrived.
    *
    * A second connection for the same host REPLACES the first. An agent that restarted — or a
@@ -159,14 +176,14 @@ export class TunnelRegistry {
    * has forgotten about, and TCP will not tell us for minutes. The newest authenticated connection
    * is the truthful one; the old one and everything riding it is closed rather than left to race.
    */
-  attach(hostId: string, agent: WebSocket, log?: FastifyInstance['log']): void {
+  attach(hostId: string, agent: WebSocket, log?: FastifyInstance['log'], fleet = true): void {
     const existing = this.hosts.get(hostId);
     if (existing) {
       log?.warn({ hostId }, 'worker tunnel replaced by a newer connection');
       this.dropHost(hostId, 'replaced by a newer tunnel');
     }
 
-    const tunnel: HostTunnel = { agent, channels: new Map(), nextCh: TUNNEL_CH_CONTROL_PLANE_BASE };
+    const tunnel: HostTunnel = { agent, channels: new Map(), nextCh: TUNNEL_CH_CONTROL_PLANE_BASE, fleet };
     this.hosts.set(hostId, tunnel);
 
     agent.on('message', (raw) => this.onAgentFrame(tunnel, raw.toString()));
@@ -494,7 +511,7 @@ export function attachTunnel(
           // before it has been asked anything.
           answered.add(ws);
           ws.on('pong', () => answered.add(ws));
-          registry.attach(principal.hostId, ws, app.log);
+          registry.attach(principal.hostId, ws, app.log, principal.fleet);
         });
       }).catch(() => refuse(socket, '500 Internal Server Error'));
       return;
