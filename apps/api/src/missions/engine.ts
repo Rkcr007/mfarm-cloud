@@ -14,8 +14,13 @@
  * The stages themselves are in `smoke.ts`. A stage never decides pass or fail on anything a rule can
  * check, nor a retry: this module does (ADR-0056 §3).
  */
+import type { PoolClient, QueryResult } from 'pg';
 import { withSystem, withTenant } from '../db.ts';
 import type { ModelSlot } from '../ai/provider.ts';
+import { INR_PER_USD, modelPrice, providerPriceUsd } from '../ai/pricing.ts';
+import {
+  missionDuration, missionModelCost, missionsFinished, missionStageDuration, missionStageFailures, missionStages,
+} from '../metrics.ts';
 import { publish, recordMissionEvent, type MissionEvent } from './events.ts';
 
 export const STAGES = ['intake', 'understand', 'plan', 'prepare', 'author', 'execute', 'verify', 'report'] as const;
@@ -119,11 +124,12 @@ export async function startMission(orgId: string, input: StartInput): Promise<st
  */
 export async function cancelMission(orgId: string, id: string): Promise<'cancelled' | 'finished' | 'not_found'> {
   const r = await withTenant(orgId, async (c) => {
-    const m = await c.query<{ id: string }>(
-      `UPDATE missions SET state = 'cancelled', finished_at = now() WHERE id = $1 AND state = 'running' RETURNING id`, [id]);
+    const m = await c.query<{ id: string; kind: string; secs: number }>(
+      `UPDATE missions SET state = 'cancelled', finished_at = now() WHERE id = $1 AND state = 'running'
+        RETURNING id, kind, extract(epoch FROM finished_at - created_at)::float8 AS secs`, [id]);
     if (!m.rows[0]) {
       const exists = await c.query('SELECT 1 FROM missions WHERE id = $1', [id]);
-      return { outcome: exists.rows[0] ? 'finished' as const : 'not_found' as const, events: [] };
+      return { outcome: exists.rows[0] ? 'finished' as const : 'not_found' as const, events: [], ended: null };
     }
     await c.query(
       `UPDATE mission_stages SET state = 'cancelled', lease_until = NULL, finished_at = now()
@@ -136,9 +142,12 @@ export async function cancelMission(orgId: string, id: string): Promise<'cancell
           cancel_requested_at = COALESCE(cancel_requested_at, now())
         WHERE org_id = $1 AND mission_id = $2 AND status IN ('queued', 'running')`, [orgId, id]);
     const e = await recordMissionEvent(c, { orgId, missionId: id, kind: 'mission_cancelled' });
-    return { outcome: 'cancelled' as const, events: [e] };
+    // Its runs may take a step more before they stop; this is what they had cost when it ended.
+    const cost = await missionModelCostOn(c, id);
+    return { outcome: 'cancelled' as const, events: [e], ended: { kind: m.rows[0].kind, outcome: 'cancelled', secs: m.rows[0].secs, costInr: cost.inr } };
   });
   publish(r.events);
+  if (r.ended) countMission(r.ended);
   return r.outcome;
 }
 
@@ -184,6 +193,52 @@ export async function claimStages(batch: number): Promise<ClaimedStage[]> {
 const small = (o: Record<string, unknown> | undefined): Record<string, unknown> | undefined =>
   o && JSON.stringify(o).length <= 8_000 ? o : undefined;
 
+// ---------------------------------------------------------------- what it is measured by (P1-10)
+
+interface StageTally { stage: StageName; outcome: 'done' | 'skipped' | 'retry' | 'failed'; category?: FailureCategory; secs?: number }
+interface MissionTally { kind: string; outcome: string; secs: number; costInr: number }
+
+function countStage(t: StageTally): void {
+  missionStages.inc({ stage: t.stage, outcome: t.outcome });
+  if (t.category) missionStageFailures.inc({ category: t.category, outcome: t.outcome === 'retry' ? 'retried' : 'failed' });
+  if (t.secs !== undefined && (t.outcome === 'done' || t.outcome === 'failed')) missionStageDuration.observe({ stage: t.stage }, t.secs);
+}
+
+function countMission(t: MissionTally): void {
+  missionsFinished.inc({ kind: t.kind, outcome: t.outcome });
+  missionDuration.observe({ kind: t.kind, outcome: t.outcome }, t.secs);
+  missionModelCost.observe({ kind: t.kind }, t.costInr);
+}
+
+export interface MissionModelCost {
+  /** Rupees at the provider's price: the tokens its runs used, at list price, no margin (ADR-0061 §6). */
+  inr: number;
+  /** Model calls its runs made. A step taken by rule, or a second action from one call, is not a call. */
+  calls: number;
+  /** True when a model the price table does not know was priced as its stand-in. */
+  estimated: boolean;
+}
+
+/** On whichever client the caller holds: the settlement's own transaction, or a tenant's read. */
+export async function missionModelCostOn(c: PoolClient, missionId: string): Promise<MissionModelCost> {
+  const rows = (await c.query<{ model: string; input: string; output: string; cache_read: string; cache_write: string; calls: string }>(
+    `SELECT s.model, sum(s.input_tokens)::text AS input, sum(s.output_tokens)::text AS output,
+            sum(s.cache_read_tokens)::text AS cache_read, sum(s.cache_write_tokens)::text AS cache_write,
+            count(*) FILTER (WHERE s.input_tokens + s.output_tokens > 0)::text AS calls
+       FROM ai_steps s JOIN ai_runs r ON r.id = s.ai_run_id
+      WHERE r.mission_id = $1 AND s.model <> 'rule'
+      GROUP BY s.model`, [missionId])).rows;
+  let usd = 0;
+  let calls = 0;
+  let estimated = false;
+  for (const r of rows) {
+    usd += providerPriceUsd(r.model, { input: Number(r.input), output: Number(r.output), cacheRead: Number(r.cache_read), cacheWrite: Number(r.cache_write) });
+    calls += Number(r.calls);
+    if (!modelPrice(r.model).known) estimated = true;
+  }
+  return { inr: Math.round(usd * INR_PER_USD * 100) / 100, calls, estimated };
+}
+
 /**
  * Write a stage's result, and what it means for the mission, in one transaction. Fenced: only the
  * claim that is still current (same attempt, still running) writes. Returns false when it was not.
@@ -198,14 +253,21 @@ export async function settleStage(s: ClaimedStage, result: StageResult): Promise
 
     let finishMission: { state: 'passed' | 'failed' | 'error'; summary: Record<string, unknown> | null; reason: string } | null = null;
     let updated = 0;
+    // What the metrics count once this commits (P1-10). A waiting re-check counts nothing.
+    let counted: StageTally | null = null;
+    let ended: MissionTally | null = null;
+    const secsOf = (q: QueryResult<{ secs: number | null }>) => q.rows[0]?.secs ?? undefined;
 
     if (result.state === 'done' || result.state === 'skipped') {
-      updated = (await c.query(
+      const q = await c.query<{ secs: number | null }>(
         `UPDATE mission_stages SET state = $4, decided_by = $5, reason = $6, output = $7, failure_category = NULL,
-                lease_until = NULL, finished_at = now() WHERE ${fence}`,
+                lease_until = NULL, finished_at = now() WHERE ${fence}
+          RETURNING extract(epoch FROM finished_at - started_at)::float8 AS secs`,
         [...key, result.state, result.state === 'done' ? result.decidedBy : 'rule', result.reason ?? null,
-          result.state === 'done' && result.output ? JSON.stringify(result.output) : null])).rowCount ?? 0;
+          result.state === 'done' && result.output ? JSON.stringify(result.output) : null]);
+      updated = q.rowCount ?? 0;
       if (updated) {
+        counted = { stage: s.stage, outcome: result.state, secs: result.state === 'done' ? secsOf(q) : undefined };
         await ev(result.state === 'done' ? 'stage_done' : 'stage_skipped', result.state === 'done'
           ? { decidedBy: result.decidedBy, reason: result.reason ?? null, output: small(result.output) ?? null }
           : { reason: result.reason });
@@ -231,13 +293,19 @@ export async function settleStage(s: ClaimedStage, result: StageResult): Promise
           `UPDATE mission_stages SET state = 'pending', failure_category = $4, reason = $5, lease_until = NULL,
                   next_attempt_at = now() + make_interval(secs => $6::double precision / 1000) WHERE ${fence}`,
           [...key, result.category, result.reason.slice(0, 2000), wait])).rowCount ?? 0;
-        if (updated) await ev('stage_retry', { category: result.category, reason: result.reason, attempt: s.attempts, retryInMs: wait });
-      } else {
-        updated = (await c.query(
-          `UPDATE mission_stages SET state = 'failed', failure_category = $4, reason = $5, lease_until = NULL,
-                  finished_at = now() WHERE ${fence}`,
-          [...key, result.category, result.reason.slice(0, 2000)])).rowCount ?? 0;
         if (updated) {
+          counted = { stage: s.stage, outcome: 'retry', category: result.category };
+          await ev('stage_retry', { category: result.category, reason: result.reason, attempt: s.attempts, retryInMs: wait });
+        }
+      } else {
+        const q = await c.query<{ secs: number | null }>(
+          `UPDATE mission_stages SET state = 'failed', failure_category = $4, reason = $5, lease_until = NULL,
+                  finished_at = now() WHERE ${fence}
+            RETURNING extract(epoch FROM finished_at - started_at)::float8 AS secs`,
+          [...key, result.category, result.reason.slice(0, 2000)]);
+        updated = q.rowCount ?? 0;
+        if (updated) {
+          counted = { stage: s.stage, outcome: 'failed', category: result.category, secs: secsOf(q) };
           await ev('stage_failed', {
             category: result.category, reason: result.reason, attempt: s.attempts,
             retried: !NEVER_RETRIED.has(result.category) ? `gave up after ${s.attempts} attempts` : 'never retried: a finding, not bad luck',
@@ -253,14 +321,21 @@ export async function settleStage(s: ClaimedStage, result: StageResult): Promise
     }
 
     if (finishMission) {
-      const m = await c.query(
-        `UPDATE missions SET state = $2, summary = $3, finished_at = now() WHERE id = $1 AND state = 'running'`,
+      const m = await c.query<{ kind: string; secs: number }>(
+        `UPDATE missions SET state = $2, summary = $3, finished_at = now() WHERE id = $1 AND state = 'running'
+          RETURNING kind, extract(epoch FROM finished_at - created_at)::float8 AS secs`,
         [s.mission_id, finishMission.state, JSON.stringify(finishMission.summary)]);
-      if (m.rowCount) await ev('mission_finished', { state: finishMission.state, reason: finishMission.reason }, null);
+      if (m.rows[0]) {
+        await ev('mission_finished', { state: finishMission.state, reason: finishMission.reason }, null);
+        const cost = await missionModelCostOn(c, s.mission_id);
+        ended = { kind: m.rows[0].kind, outcome: finishMission.state, secs: m.rows[0].secs, costInr: cost.inr };
+      }
     }
-    return { updated, events };
+    return { updated, events, counted, ended };
   });
   publish(written.events);
+  if (written.counted) countStage(written.counted);
+  if (written.ended) countMission(written.ended);
   return written.updated > 0;
 }
 

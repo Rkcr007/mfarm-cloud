@@ -95,11 +95,20 @@ export function modelPrice(model: string, env: Env = process.env): { price: Mode
 
 export interface Usage { input: number; output: number; cacheRead: number; cacheWrite: number }
 
+/**
+ * Dollars the PROVIDER charges for one call: list price, no margin, not rounded. What MFarm Arc
+ * reports a mission's model cost in (ADR-0061 §6): Arc is not sold, so a marked-up price would read
+ * three times high and measure the price list, not the work.
+ */
+export function providerPriceUsd(model: string, usage: Usage, env: Env = process.env): number {
+  const p = modelPrice(model, env).price;
+  return (usage.input * p.input + usage.output * p.output
+    + usage.cacheRead * p.cacheRead + usage.cacheWrite * p.cacheWrite) / 1e6;
+}
+
 /** Rupees for one model call, from what it used — list price × `AI_MARGIN`, rounded UP to the paisa. */
 export function callPriceInr(model: string, usage: Usage, env: Env = process.env): number {
-  const p = modelPrice(model, env).price;
-  const usd = (usage.input * p.input + usage.output * p.output
-    + usage.cacheRead * p.cacheRead + usage.cacheWrite * p.cacheWrite) / 1e6;
+  const usd = providerPriceUsd(model, usage, env);
   // To the micro-rupee first: an exact ₹2.15 that floating point makes 215.00000000000003 paisa
   // must bill ₹2.15, not ₹2.16.
   return Math.ceil(Math.round(usd * INR_PER_USD * AI_MARGIN * 1e6) / 1e4) / 100;

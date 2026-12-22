@@ -3,7 +3,7 @@ import { withTenant } from '../../db.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { requireTenant } from '../server.ts';
 import { clientGone } from '../clientGone.ts';
-import { cancelMission, startMission } from '../../missions/engine.ts';
+import { cancelMission, missionModelCostOn, startMission } from '../../missions/engine.ts';
 import { missionEvents, subscribeMission, type MissionEvent } from '../../missions/events.ts';
 
 /**
@@ -51,7 +51,9 @@ async function readMission(orgId: string, id: string) {
     const stages = (await c.query<StageDbRow>(
       `SELECT stage, ord, state, decided_by, attempts, failure_category, reason, output, started_at, finished_at, next_attempt_at
          FROM mission_stages WHERE mission_id = $1 ORDER BY ord`, [id])).rows;
-    return { ...missionJson(m), stages: stages.map(stageJson) };
+    // At the provider's price, and said to be (ADR-0061 §6): never the AI line's marked-up one.
+    const cost = await missionModelCostOn(c, id);
+    return { ...missionJson(m), stages: stages.map(stageJson), modelCost: { ...cost, priced: 'provider' as const } };
   });
 }
 

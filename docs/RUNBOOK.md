@@ -719,6 +719,15 @@ stop.
 **Timers:** the loop claims stages every `missionIntervalMs` (2 s) on the API that runs the reaper.
 The execute stage looks at its runs every 15 s.
 
+**Metrics** (P1-10): `mfarm_missions_finished_total{kind,outcome}`, `mfarm_mission_duration_seconds`,
+`mfarm_mission_stages_total{stage,outcome}`, `mfarm_mission_stage_duration_seconds`,
+`mfarm_mission_stage_failures_total{category,outcome}` and `mfarm_mission_model_cost_inr`, which is the
+provider's price with no margin and no device time. They are counted once each settlement commits.
+Sampled at scrape: `mfarm_missions_running`, `mfarm_mission_overdue_seconds_max`,
+`mfarm_mission_running_seconds_max`, `mfarm_ai_runs_queued_oldest_seconds` and
+`mfarm_ai_runs_running`. A mission's page and `GET /v1/missions/$ID` show its `modelCost`. The
+alerts are under "Alerts and what to do".
+
 ## Decide a risky action: the approval queue (ADR-0060)
 
 An agent run with an action policy (an MFarm Arc mission) classifies every action before it reaches
@@ -934,6 +943,142 @@ reaper has stopped; check the API container's log for `[reaper]` lines (ADR-0024
 
 **A deploy fell back to building locally** — the box lost its registry credential. On that host:
 `docker login ghcr.io -u rkcr007` with a `read:packages` token.
+
+## Alerts and what to do
+
+Prometheus evaluates `deploy/observability/alerts.yml`, and each rule's description is the first
+thing to read. This section adds the first thing to do. `deploy/alerts-runbook.test.mjs` fails when a
+rule has no entry here, or an entry names a rule that no longer exists. Commands for logs are under
+"When something looks wrong".
+
+**Is anything there at all**
+
+- **`MfarmControlPlaneDown`** (critical): the API's metrics listener has not answered for two
+  minutes. Every other alert is unknown, not clear. Check `curl -s https://farm.mfarm.app/health`, then
+  the API's log. A container that died on a new image: deploy the last good sha by hand ("Deploying
+  by hand").
+- **`MfarmMetricsStale`**: the API answers scrapes, but its database query fails, so every fleet
+  gauge is a frozen copy. Read the API's log for the query error, and check that Postgres is up on
+  `mfarm-cp` (`docker ps`).
+- **`MfarmHostIdleAndBilling`**: every host has been on for two hours with nothing allocated, and is
+  billed all the while. Stop it from Infrastructure → Hosts, or drain it if you are keeping it. The idle
+  auto-stop should have stopped it after an hour ("A device host stops itself after an idle hour").
+
+**Devices**
+
+- **`MfarmDeviceResetStuck`** (critical): a device has been CLEANING for over five minutes. Its reset
+  failed, and it will not come back by itself. Read the worker's log for the restore, then follow the
+  fallback ladder in `docs/MVP_PLAN.md`: `powerwash_cvd`, then `stop_cvd --resume=false` and relaunch.
+  Never stop the worker to get at `cvd` (see "Never stop the worker to get at `cvd`").
+- **`MfarmDeviceQuarantined`** (critical): a device is drained and never scheduled. Open it in the
+  console: its reason and source say where to look, and **Release quarantine** allows one recovery
+  attempt (see "One handset is quarantined" under "When something looks wrong").
+- **`MfarmDeviceRecoveryStuck`** (critical): a device released from quarantine has outlived its
+  recovery timeout. The reaper is not running, so start with `MfarmReaperNotRunning`.
+- **`MfarmDeviceOffline`**: the host has not reported a device for five minutes. Usually its cvd
+  instance died, and sometimes the agent did. Read the worker's log on its host.
+- **`MfarmNoUsableDevice`** (critical): every device is offline, cleaning, quarantined or evicted, and
+  a CI gate pointed at the farm fails with exit 75. The device alerts above say which. A stopped
+  device host comes back with "Bringing the farm back after a stop".
+
+**Hosts**
+
+- **`MfarmHostSilent`**: a host has not sent a heartbeat for a minute, so its devices' states are
+  stale. Check that the VM is running (`gcloud compute instances list`), then read its worker's log.
+- **`MfarmHostDiskLow`**: under 10% free on the agent's working volume. A restore that runs out of
+  space shows up as a device stuck CLEANING. Prune the app cache and old artifacts.
+- **`MfarmHostDiskCritical`** (critical): under 5% free. Resets are about to fail across the fleet.
+  Prune now.
+- **`MfarmHostStatsStale`**: the host is beating but has sent no machine readings for fifteen minutes.
+  Its disk and load alerts are silent, not passing. Read the worker's log.
+- **`MfarmHostSaturated`**: load has been over four times the core count for fifteen minutes. Tenants
+  see slow frames and flaky timing, not failures. See who holds devices before adding any.
+
+**Deploys**
+
+- **`MfarmDeployBlocked`** (critical): a commit failed its health gate and was rolled back, and
+  nothing deploys until a person looks. The image rolled back; the schema did not. Read
+  `~/autodeploy.log` on `mfarm-cp`, then fix main, or clear `deploy/.state/autodeploy/failed-sha`.
+- **`MfarmDeployerNotRunning`**: the auto-deploy timer has not finished a tick in half an hour. Run
+  `systemctl status mfarm-autodeploy.timer`, and check that `deploy/.state/autodeploy` is writable by
+  the checkout's owner.
+- **`MfarmFarmBehindMain`**: the farm has run older code than main for half an hour. Read the verdict
+  in `~/autodeploy.log`. `paused` means the kill switch is set. `waiting` means no image for main's
+  sha; if Release did publish one, the box's registry login has expired (`docker login ghcr.io` with a
+  `read:packages` token).
+
+**Sessions and the reaper**
+
+- **`MfarmQueueWaitLong`**: a session has waited a quarter of an hour for a device. See who holds what
+  before adding hardware.
+- **`MfarmReaperNotRunning`** (critical): no reaper sweep in ten minutes while the API is up.
+  Abandoned sessions keep their devices and the queue is never promoted. The mission loop and the
+  integration sender are started with the reaper, so a process started without `REAPER_INTERVAL_MS`
+  runs none of the three. Read the API's log for `[reaper]` lines, and check `REAPER_INTERVAL_MS`.
+- **`MfarmReaperFailing`**: sweeps are running and throwing. Read the API's log for the `[reaper]`
+  error.
+
+**Integrity and backups**
+
+- **`MfarmMeteringRejected`**: a worker reported usage for a session that is not on it. Billing is
+  unaffected, but the agent believes something false about the fleet. Compare the host's devices in
+  the console with what its worker's log says it runs.
+- **`MfarmResetsRejected`**: reset confirmations keep being refused (a stale fence, or another host's
+  device), and those devices are not returning to the pool. Look for devices stuck CLEANING, and read
+  the worker's log.
+- **`MfarmPgPoolSaturated`**: requests are queueing for a database connection. The owner pool has five
+  connections, shared with the reaper. Look in the API's log for slow queries, and at
+  `pg_stat_activity`.
+- **`MfarmApiErrors`**: more than one 5xx every twenty seconds, for ten minutes. A 4xx never counts.
+  Find the failing route in the API's log.
+- **`MfarmBackupStale`** (critical): no new database dump for over thirteen hours. Run `docker compose
+  -f deploy/docker-compose.prod.yml logs backup`. Losing the database loses the fleet.
+- **`MfarmBackupUnreadable`**: the API cannot read `BACKUP_DIR`, so backup freshness is unmeasured.
+  Check the read-only bind mount on the api service.
+- **`MfarmBackupNotOffsite`** (critical): the newest dump has not been confirmed in the bucket for an
+  hour, so a lost disk is a lost farm. Run `docker compose -f deploy/docker-compose.prod.yml logs
+  backup-offsite`. Usually the bucket permission or the bucket name changed.
+- **`MfarmBackupOffsiteUnconfirmed`**: no backup has ever been confirmed off the machine. Either
+  backup-offsite has never succeeded (its log, and `deploy/README.md` for its two IAM commands), or
+  `BACKUP_BUCKET` is `none` on purpose. In that case silence this alert explicitly, so the choice is
+  visible.
+- **`MfarmLiveViewHasNoAgent`**: devices are READY, but no agent tunnel is connected, so every live
+  view is dead. On the device host run `journalctl -u mfarm-worker -n50 | grep tunnel`, and check
+  that the API is reachable from it at `CONTROL_PLANE_URL`.
+- **`MfarmMetricSeriesDropped`**: a metric hit its cap on label combinations, so it now reports an
+  incomplete picture. Find the metric whose series keep growing in `/metrics`. It is almost always a
+  label that took an id, a URL or an error message. Fix the label in `metrics.ts`.
+
+**Integrations** (see "Connect a tool")
+
+- **`MfarmIntegrationWriteDead`**: a write was given up on, and it will not appear in the tool.
+  `GET $FARM/v1/integrations/<id>/outbox` says why: `auth` means set the token again, and
+  `bad_payload` means the request itself was wrong.
+- **`MfarmIntegrationWritesFailing`**: a tool keeps refusing or not answering. The writes are being
+  retried, so nothing is lost yet. Check the tool's status page. A `rate_limit` category means the farm
+  is sending faster than the tool allows.
+- **`MfarmIntegrationDeliveriesRejected`**: webhook deliveries keep failing their signature or time
+  check. Either the secret in the tool and on the farm differ, so every real event is lost, or someone
+  is forging deliveries. Set the secret again on both sides.
+
+**Missions** (MFarm Arc; see "Run a build smoke mission")
+
+- **`MfarmMissionLoopStalled`**: a stage has been due for over two minutes and nobody took it. Every
+  running mission is frozen where it stands. Nothing is lost, and each resumes when the loop does. The
+  loop is started with the reaper, so if `MfarmReaperNotRunning` fires too, start there. Otherwise read
+  the API's log for `a mission stage threw` or `could not run the mission loop`.
+- **`MfarmMissionRunningLong`**: a mission has run for over four hours. Open it at AI → Missions: its
+  waiting stage says why. Runs waiting for a person show at AI → Approvals. Runs that cannot start
+  are `MfarmAiQueueNotDraining`. Cancel the mission if it is not worth finishing.
+- **`MfarmMissionStagesFailing`**: five or more stage failures in an hour for reasons that are the
+  farm's (infrastructure, driver, network, environment, model_error, timeout). The dashboard's
+  "Stage failures by category" says which. For `model_error`, check the AI page's readiness; for
+  `driver` or `environment`, check the devices; for `infrastructure`, read the API's log. An app crash
+  or a failed assertion never counts: those are findings.
+- **`MfarmAiQueueNotDraining`**: AI runs have waited over ten minutes and none is running. A long queue
+  that moves is normal, because a mission queues all its runs at once. The AI page's readiness says
+  whether a model or a device is missing. A run that waits on an unreachable model is given up after
+  the wait limit, with "Not started" and nothing billed.
 
 ## Bringing the farm back after a stop — two commands
 
