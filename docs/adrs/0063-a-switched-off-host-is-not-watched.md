@@ -81,7 +81,13 @@ the data now describes the farm as it runs.
 - `alerts.test.yml`, three tests. A quarantined device on a running host pages, a running farm with
   nothing usable pages (neither rule had a test before), and the series of a farm switched off from
   the console page nobody for three hours.
-- On the farm: recorded in `DEFECTS.md` under D122 once deployed.
+- On the farm, 2026-12-23, control plane at `093cd10`. The lab came up at 15:41:30 with 2 devices
+  READY, idled, and the idle auto-stop switched it off at 16:42. From then on Prometheus read
+  `mfarm_hosts{state="DOWN"} 1`, `mfarm_devices_on_stopped_hosts 2`, `mfarm_devices_total 0`, and
+  no heartbeat series. Over the next 2 h 8 min, none of MfarmHostSilent, MfarmHostStatsStale,
+  MfarmDeviceQuarantined or MfarmNoUsableDevice went even pending. The control was the same
+  morning: from 15:30 to 15:41 the lab, stopped with `gcloud`, was `QUARANTINED`, and all four
+  were firing.
 
 ## References
 

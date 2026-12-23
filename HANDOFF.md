@@ -5976,3 +5976,12 @@ when the feature is broken. See issues 37 and 38.
       by hand.
     - **Habit to change:** stop the lab from the console, not with `gcloud compute instances stop`.
       The control plane is not told about the second, so the host reads as dead and pages.
+167. **D122 WATCHED ON THE FARM; GRAFANA SERVES.** 2026-12-23. #386 deployed as `093cd10`.
+    - The lab came up at 15:41:30 and the idle auto-stop switched it off at 16:42. Since then
+      Prometheus reads the host as DOWN, with 2 devices on `mfarm_devices_on_stopped_hosts` and
+      none in `mfarm_devices_total`. For 2 h 8 min no host or device alert went even pending. Only
+      MfarmDeployerNotRunning fires, and it is true. The control was earlier that day, 15:30 to
+      15:41: the `gcloud`-stopped lab had all four firing.
+    - Grafana has the "MFARM — farm health" dashboard provisioned and its Prometheus datasource
+      healthy. The admin user is the default one. The stack added about 130 MB on `mfarm-cp`, which
+      still has 2.9 GB available.
