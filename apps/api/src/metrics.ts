@@ -421,6 +421,27 @@ const hostHeartbeat = g(
 const devicesTotal = g('mfarm_devices_total', 'Devices in the fleet, all states.');
 
 /**
+ * DEVICES ON A HOST THIS CONTROL PLANE SWITCHED OFF (D122) — counted here, and nowhere else.
+ *
+ * A host stopped from the console, or by the idle auto-stop (ADR-0054), is `DOWN`, and
+ * `mark_host_down` (058) quarantines its devices so nothing allocates them. Those devices used to
+ * be counted in `mfarm_devices` like any other quarantine, and the host's heartbeat kept ageing in
+ * `mfarm_host_last_heartbeat_timestamp_seconds`. So every night the farm was switched off on
+ * purpose it raised MfarmHostSilent, MfarmHostStatsStale, MfarmDeviceQuarantined and
+ * MfarmNoUsableDevice — two of them critical, repeating hourly — about a farm doing exactly what it
+ * was told. Unseen until 2026-12-23 only because no Prometheus had run on the rebuilt farm (D119).
+ *
+ * A stopped host is not capacity (ADR-0042), so its devices leave the fleet gauges and are counted
+ * here, where the dashboard can still show them. A host that goes silent WITHOUT being stopped is
+ * `UP` or `QUARANTINED`, never `DOWN`, and every one of those alerts still fires for it.
+ */
+const devicesOnStoppedHosts = g(
+  'mfarm_devices_on_stopped_hosts',
+  'Devices on a host the control plane switched off (state DOWN). Not in mfarm_devices: a stopped ' +
+    'host is not capacity, and its quarantine is the stop, not a fault.',
+);
+
+/**
  * WHAT A POWERED-ON HOST COSTS PER HOUR — the rate, as a series.
  *
  * A gauge rather than a dashboard annotation, so that an ALERT can say what an idle host is costing
@@ -928,7 +949,7 @@ export async function collectAutodeploy(): Promise<void> {
   }
 }
 
-interface DeviceRow { state: string; region: string; platform: string; tier: string; n: string }
+interface DeviceRow { state: string; region: string; platform: string; tier: string; stopped: boolean; n: string }
 interface SessionRow { state: string; n: string }
 interface HostRow {
   hostname: string; region: string; state: string; beat: string | null;
@@ -953,12 +974,15 @@ export async function collectFleet(): Promise<void> {
       // Devices on CURRENT hosts. A retired host's devices are left quarantined for the record
       // (056), and counting them kept mfarm_devices{state="QUARANTINED"} above zero for ever on a
       // farm that had retired one machine — an alert that could never clear.
-      `SELECT d.state::text AS state, d.region, d.platform, d.tier, count(*)::text AS n
+      `SELECT d.state::text AS state, d.region, d.platform, d.tier,
+              -- On a host this control plane switched off (D122): counted apart, below.
+              (h.state = 'DOWN') AS stopped,
+              count(*)::text AS n
          FROM devices d JOIN hosts h ON h.id = d.host_id
         WHERE h.retired_at IS NULL
           -- A forgotten device is gone (069). The same predicate every other count uses.
           AND ${inFleet('d')}
-        GROUP BY 1,2,3,4`,
+        GROUP BY 1,2,3,4,5`,
     );
     const s = await client.query<SessionRow>(
       `SELECT state::text AS state, count(*)::text AS n FROM sessions GROUP BY 1`,
@@ -1005,7 +1029,8 @@ export async function collectFleet(): Promise<void> {
   for (const m of [hostDiskFree, hostDiskTotal, hostLoad1, hostCores,
                    hostMemAvailable, hostMemTotal, hostStatsAge]) m.reset();
 
-  // Every placement gets all eight states, zeros included — see DEVICE_STATES.
+  // Every placement gets all eight states, zeros included — see DEVICE_STATES. A placement whose
+  // only host is switched off keeps its zeros too: "no READY device" must still be a series.
   const placements = new Map<string, { region: string; platform: string; tier: string }>();
   for (const r of deviceRows) {
     placements.set(`${r.region}\0${r.platform}\0${r.tier}`, { region: r.region, platform: r.platform, tier: r.tier });
@@ -1014,12 +1039,16 @@ export async function collectFleet(): Promise<void> {
     for (const state of DEVICE_STATES) devices.set({ state, ...p }, 0);
   }
   let total = 0;
+  let onStopped = 0;
   for (const r of deviceRows) {
     const n = Number(r.n);
+    // D122: a switched-off host's devices are not the fleet's — see `devicesOnStoppedHosts`.
+    if (r.stopped) { onStopped += n; continue; }
     total += n;
     devices.set({ state: r.state, region: r.region, platform: r.platform, tier: r.tier }, n);
   }
   devicesTotal.set({}, total);
+  devicesOnStoppedHosts.set({}, onStopped);
 
   for (const state of SESSION_STATES) sessions.set({ state }, 0);
   for (const r of sessionRows) sessions.set({ state: r.state }, Number(r.n));
@@ -1027,6 +1056,11 @@ export async function collectFleet(): Promise<void> {
   const hostCounts = new Map<string, number>(HOST_STATES.map((s) => [s, 0]));
   for (const r of hostRows) {
     hostCounts.set(r.state, (hostCounts.get(r.state) ?? 0) + 1);
+    // SWITCHED OFF IS NOT SILENT (D122). A DOWN host is counted in mfarm_hosts{state="DOWN"} and
+    // publishes nothing else: its heartbeat ages because it was stopped, and its last disk and load
+    // readings describe a machine that is not running. Only `mark_host_down` writes DOWN, so a host
+    // that dies on its own is never here and still pages.
+    if (r.state === 'DOWN') continue;
     const at = { hostname: r.hostname, region: r.region };
     hostHeartbeat.set(at, r.beat === null ? 0 : Number(r.beat));
 

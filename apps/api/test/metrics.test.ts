@@ -545,6 +545,68 @@ describe('fleet collectors', () => {
     assert.equal(await quarantined(), before + 1);
   });
 
+  /**
+   * D122. A host stopped from the console, or by the idle auto-stop, is DOWN, and `mark_host_down`
+   * quarantines its devices. Exported like any other host, that raised MfarmHostSilent,
+   * MfarmHostStatsStale, MfarmDeviceQuarantined and MfarmNoUsableDevice every night the farm was
+   * switched off on purpose — two of them critical.
+   */
+  test('a host switched off from the console is not silent, and its devices are not quarantined capacity', async () => {
+    const read = async () => {
+      await collectFleet();
+      const out = registry.render();
+      return {
+        quarantined: sample(out, 'mfarm_devices', `state="QUARANTINED",region="${REGION}"`) ?? 0,
+        total: sample(out, 'mfarm_devices_total') ?? 0,
+        stopped: sample(out, 'mfarm_devices_on_stopped_hosts') ?? 0,
+        down: sample(out, 'mfarm_hosts', 'state="DOWN"') ?? 0,
+        beat: sample(out, 'mfarm_host_last_heartbeat_timestamp_seconds', 'hostname="metrics-stopped-host"'),
+        disk: sample(out, 'mfarm_host_disk_free_bytes', 'hostname="metrics-stopped-host"'),
+      };
+    };
+    // Last heard from three hours ago: what a stopped machine looks like, and also what a dead one does.
+    const host = (await withSystem((c) => c.query(
+      `INSERT INTO hosts (region,hostname,state,protocol_version,cores,memory_mb,last_heartbeat_at,
+                          disk_free_bytes,disk_total_bytes,stats_at)
+       VALUES ($1,'metrics-stopped-host','UP',2,8,16384, now() - interval '3 hours',
+               10000000000, 50000000000, now() - interval '3 hours') RETURNING id`, [REGION]))).rows[0].id;
+    try {
+      for (let i = 0; i < 2; i++) {
+        await withSystem((c) => c.query(
+          `INSERT INTO devices (host_id, region, platform, tier, model, os_version, state, local_id)
+           VALUES ($1,$2,'android','cuttlefish','cf_x86_64','17','READY',$3)`,
+          [host, REGION, `metrics-${randomUUID()}`]));
+      }
+      // The control: a host that went quiet WITHOUT being stopped still publishes its heartbeat, so
+      // a machine that dies on its own still pages.
+      const on = await read();
+      assert.ok(on.beat && on.beat > 1_600_000_000, 'a silent host that was not stopped stopped paging');
+      assert.equal(typeof on.disk, 'number');
+
+      // Where the console's Stop and the idle auto-stop both end (operations.ts, `markDown`).
+      await withSystem((c) => c.query(`SELECT mark_host_down($1, 'stopped from the console')`, [host]));
+      const off = await read();
+      assert.equal(off.down, on.down + 1, 'the stopped host is still counted, as DOWN');
+      assert.equal(off.beat, undefined, 'a stopped host\'s heartbeat is exported — what MfarmHostSilent fires on');
+      assert.equal(off.disk, undefined, 'a stopped host\'s last disk reading is exported as if it were current');
+      assert.equal(off.quarantined, on.quarantined, 'the stop\'s quarantine is counted as a fault — MfarmDeviceQuarantined');
+      assert.equal(off.total, on.total - 2, 'a stopped host\'s devices are counted as the fleet\'s — MfarmNoUsableDevice');
+      assert.equal(off.stopped, on.stopped + 2, 'and they must still be counted where the dashboard can show them');
+
+      // Started again: its first beat lifts the stop (`lift_host_down`) and it is the fleet's again.
+      await withSystem((c) => c.query('SELECT lift_host_down($1)', [host]));
+      const back = await read();
+      assert.equal(back.total, on.total);
+      assert.equal(back.stopped, on.stopped);
+      assert.ok(back.beat);
+    } finally {
+      await withSystem(async (c) => {
+        await c.query('DELETE FROM devices WHERE host_id = $1', [host]);
+        await c.query('DELETE FROM hosts WHERE id = $1', [host]);
+      });
+    }
+  });
+
   /** Migration 069. A device somebody forgot is gone, and a gauge that still counts it says it is not. */
   test('a forgotten device is not exported as part of the fleet', async () => {
     const offline = async () => {
