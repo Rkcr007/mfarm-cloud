@@ -6024,3 +6024,18 @@ when the feature is broken. See issues 37 and 38.
     - Trap: `docker images` dates that image 15:38:20, hours before the commit existed. A docs-only
       commit reuses every cached layer, and the image's creation time comes from the cache. Prove
       the image with the digest, or with `builtAt`, not with its creation time.
+171. **AN AUDIT OF WHAT IS OPEN; EACH OWNER STEP HAS AN ISSUE.** 2026-12-24. Read from `gh`, `gcloud`
+    and npm; nothing on either machine.
+    - Four steps that only the owner can take lived only in STATUS §4. Each now has an issue:
+      #391, the Slack webhook (D119's open half); #392, `@mfarm/cli` 0.2.0 (npm still serves 0.1.0);
+      #393, no snapshot of `mfarm-cp`, and its backups in a bucket inside the same project (the shape
+      that lost the first farm); #394, the trial's end, around 2027-03-04, with no date recorded.
+    - #320 is closed. Its body still described the old project's closed billing, and Arc's Phase 0
+      tasks read as blocked by it after the farm was serving. The body now says what was done and
+      where the rest went.
+    - STATUS §4: rows 5, 7 and 14 were about machines in the closed project and are struck. Row 13
+      (D84) was fixed by #383 and is struck. Row 12 is restated for the rebuilt host: the live view
+      and the hub contract were run there, video and an app install were not.
+    - Corrections to carry: the CPU quota is **16**, not 12, so a second 8-vCPU device host (18)
+      still does not fit. `gcloud compute snapshots list` is empty, and no disk has a snapshot
+      schedule.
