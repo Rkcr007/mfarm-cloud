@@ -6012,3 +6012,15 @@ when the feature is broken. See issues 37 and 38.
     - RUNBOOK, `deploy/README.md`, STATUS and the two scripts' messages now say the package is
       public, and that `denied` on this farm first means it went private again. D85 stays open: a
       refused registry is still silent while the farm is on main.
+170. **THE CONTROL PLANE DEPLOYED A MERGE BY ITSELF, FROM CI'S IMAGE.** 2026-12-23. The test #389 set.
+    - #389 merged as `a07f5e0`. Release finished at 22:40:51 UTC. The 22:40:31 tick had read
+      `released=no verdict=waiting`. At 22:45:42 the next tick read `released=yes verdict=deploy`,
+      fast-forwarded the checkout, and ran `mfarm-deploy.sh`, which said **"pulled from the
+      registry"**. It logged "deployed and healthy: a07f5e0" at 22:46:20, and the 22:51:42 tick read
+      `verdict=current`.
+    - The running image's digest, `sha256:aeaa97bc…`, is the one ghcr.io serves anonymously for
+      `a07f5e0`. `/v1/version` reports `builtAt` 22:39:55, which is Release's build. This is the first
+      deploy on `mfarm-cloud` of an image CI built; every earlier one was built on the box (D95).
+    - Trap: `docker images` dates that image 15:38:20, hours before the commit existed. A docs-only
+      commit reuses every cached layer, and the image's creation time comes from the cache. Prove
+      the image with the digest, or with `builtAt`, not with its creation time.
