@@ -338,7 +338,8 @@ rather than one per restart. In production it additionally refuses:
 | `APP_DATABASE_URL` | local dev | `mfarm_app`; every request handler |
 | `SESSION_SIGNING_KEY` / `SESSION_PUBLIC_KEY` | ephemeral (dev only) | |
 | `REAPER_INTERVAL_MS` | `30000` | |
-| `RATE_LIMIT_MAX` | `120` | per org per minute, per instance |
+| `RATE_LIMIT_MAX` | `120` | per org per minute, per instance: the org's API keys share it |
+| `RATE_LIMIT_PERSON_MAX` | `600`, or `RATE_LIMIT_MAX` if higher | per signed-in person per minute, apart from the org's keys (ADR-0062) |
 | `LOG_LEVEL` | `info` | validated here because pino throws on an unknown level |
 | `SHUTDOWN_GRACE_MS` | `15000` | fits inside Kubernetes' default 30s grace |
 | `DATA_PLANE_PUBLIC_BASE` | unset | where a BROWSER opens the live-view socket, e.g. `wss://console.example/dp`. Distinct from the worker's registered endpoint, which is a private address no browser can reach. **Leave it unset** in any deployment whose ingress proxies `/dp/*` — the API then hands the browser the same-origin path `/dp/<hostId>`, which needs no configuration, keeps `connect-src 'self'`, and exposes no second port. Set it only to reach a worker DIRECTLY on its own host and port, which widens the console CSP by exactly that origin (ADR-0007) |

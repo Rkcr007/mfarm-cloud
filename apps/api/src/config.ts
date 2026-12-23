@@ -60,6 +60,8 @@ export interface Config {
   signingKeySource: 'environment' | 'ephemeral';
   reaperIntervalMs: number;
   rateLimitMax: number;
+  /** Requests per minute for ONE signed-in person, apart from the org's automation (ADR-0062, D81). */
+  rateLimitPersonMax: number;
   logLevel: string;
   shutdownGraceMs: number;
   /** Whether to bind the second listener that serves `/metrics`. */
@@ -604,6 +606,11 @@ export function parseConfig(env: Env): Config {
   }
 
   const rateLimitMax = intVar(env.RATE_LIMIT_MAX, 'RATE_LIMIT_MAX', 120, 1, 1_000_000, problems);
+  // A person's consoles have their own budget (ADR-0062, D81). One idle console tab asks for about
+  // 48 a minute, so three tabs fit in 600; and a person is never given less than the org's
+  // automation, which keeps every test file that raises RATE_LIMIT_MAX unaffected.
+  const rateLimitPersonMax = intVar(env.RATE_LIMIT_PERSON_MAX, 'RATE_LIMIT_PERSON_MAX',
+    Math.max(600, rateLimitMax), 1, 1_000_000, problems);
 
   const logLevel = env.LOG_LEVEL?.trim() || 'info';
   if (!LOG_LEVELS.has(logLevel)) {
@@ -920,6 +927,7 @@ export function parseConfig(env: Env): Config {
     signingKeySource,
     reaperIntervalMs,
     rateLimitMax,
+    rateLimitPersonMax,
     logLevel,
     shutdownGraceMs,
     metricsEnabled,
@@ -1002,6 +1010,7 @@ export function describeConfig(c: Config): Record<string, string | number | bool
     signingKeySource: c.signingKeySource,
     reaperIntervalMs: c.reaperIntervalMs,
     rateLimitMax: c.rateLimitMax,
+    rateLimitPersonMax: c.rateLimitPersonMax,
     logLevel: c.logLevel,
     shutdownGraceMs: c.shutdownGraceMs,
     metrics: c.metricsEnabled ? `${c.metricsHost}:${c.metricsPort}` : 'disabled',

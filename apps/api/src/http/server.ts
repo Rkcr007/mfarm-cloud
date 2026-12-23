@@ -273,6 +273,18 @@ function createReadinessProbe(ttlMs: number): () => Promise<Readiness> {
   };
 }
 
+/**
+ * The bucket a request is counted in (ADR-0062). Automation shares its org's; a signed-in person
+ * has one of their own, inside their org; a device host has its own; anything unauthenticated is
+ * counted by address, which is what stops key guessing.
+ */
+export function rateLimitKey(p: Principal | undefined, ip: string): string {
+  if (p?.kind === 'tenant') return `org:${p.orgId}`;
+  if (p?.kind === 'worker') return `host:${p.hostId}`;
+  if (p?.kind === 'user') return `person:${p.orgId}:${p.userId}`;
+  return `ip:${ip}`;
+}
+
 export interface ServerOptions {
   logger?: boolean;
   /**
@@ -280,6 +292,12 @@ export interface ServerOptions {
    * the one config parsed; falls back to `RATE_LIMIT_MAX` for callers that do not.
    */
   rateLimitMax?: number;
+  /**
+   * Requests per minute for one signed-in person, counted apart from the org's automation
+   * (ADR-0062). Falls back to `RATE_LIMIT_PERSON_MAX`, then to 600 or `rateLimitMax`, whichever is
+   * higher.
+   */
+  rateLimitPersonMax?: number;
   /** Readiness cache window. 0 disables caching, which only a test wants. */
   readyCacheMs?: number;
   /** Per-IP requests per minute for `/ready`. */
@@ -509,22 +527,26 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
   });
 
   // --- rate limiting ---------------------------------------------------------------------------
-  // Per-org, not per-IP: a CI fleet behind one NAT is one customer, and an agent workload is many
-  // short bursts from many addresses.
+  // Automation is limited per org, not per IP: a CI fleet behind one NAT is one customer, and an
+  // agent workload is many short bursts from many addresses.
+  //
+  // A SIGNED-IN PERSON HAS A BUDGET OF THEIR OWN (ADR-0062, D81). They shared the org's until
+  // 2026-12-23, and one console tab polls about 48 times a minute, so the org's CI suite, a script
+  // on its key or a colleague's three tabs could spend the 120 and leave everyone's console refused
+  // for the rest of the minute. Reproduced on the farm: a device was READY at 06:20:54 and its
+  // Fleet row still said "Resetting", with no Start button, at 06:21:07. The other way round, a
+  // person's open tabs no longer eat into the budget their CI runs on.
   //
   // NOTE: this store is in-memory, so limits are per API instance. Correct for Phase 1 (single
   // instance); moving to Redis is required before running more than one.
+  const orgMax = opts.rateLimitMax ?? Number(process.env.RATE_LIMIT_MAX ?? 120);
+  const personMax = opts.rateLimitPersonMax
+    ?? (process.env.RATE_LIMIT_PERSON_MAX ? Number(process.env.RATE_LIMIT_PERSON_MAX) : Math.max(600, orgMax));
   await app.register(rateLimit, {
     global: true,
-    max: opts.rateLimitMax ?? Number(process.env.RATE_LIMIT_MAX ?? 120),
+    max: (_req, key) => (key.startsWith('person:') ? personMax : orgMax),
     timeWindow: '1 minute',
-    keyGenerator: (req) => {
-      const p = (req as FastifyRequest).principal;
-      if (p?.kind === 'tenant') return `org:${p.orgId}`;
-      if (p?.kind === 'worker') return `host:${p.hostId}`;
-      if (p?.kind === 'user') return `org:${p.orgId}`;
-      return `ip:${req.ip}`;
-    },
+    keyGenerator: (req) => rateLimitKey((req as FastifyRequest).principal, req.ip),
     // Must return an ERROR, not a response body: the plugin `throw`s whatever this returns, so a
     // plain object arrives at the error handler as an unrecognised throwable and comes back as a
     // 500. That is not theoretical — it is what this endpoint did until a test asked for a 429 and

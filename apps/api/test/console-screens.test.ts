@@ -1713,6 +1713,206 @@ describe('a cockpit never dials with a token that has expired', () => {
 });
 
 /**
+ * D80. Found 2026-10-09 on the OnePlus: after a failed live view, the first Try again was refused
+ * with "Session token rejected" and the second press connected. Seen twice: after a deploy dropped
+ * the agent's tunnel, and after D79 closed the view.
+ *
+ * The mechanism: `reconnectLive` renders before it fetches, and that render's `ensureLive` dialled
+ * with the token already in memory. The poll keeps that token fresh only while the tab is visible
+ * and the API is answering, and both runs were on a Chrome window behind the terminal or a
+ * control plane mid-deploy. So the first press dialled with an expired token, and the fresh one a
+ * moment later found a connection for the same session and kept it, because `ensureLive` is
+ * idempotent. The second press found the first press's fresh token. #339's `tokenStillGood`
+ * closes it: the stale token is declined, and the fresh read opens the connection.
+ *
+ * Driven through the real Try again button, against a socket that records each `hello`.
+ */
+describe('Try again after a failed live view dials with a token the worker accepts (D80)', () => {
+  const dataPlane = (token: string) => ({ browserEndpoint: '/dp/host-1', token, expiresInSeconds: 120 });
+
+  async function pressTryAgain(heldForMs: number): Promise<string[]> {
+    const g = globalThis as Record<string, unknown>;
+    const originalWs = g.WebSocket;
+    const originalFetch = globalThis.fetch;
+    const hellos: string[] = [];
+    g.WebSocket = class {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      constructor() { queueMicrotask(() => this.onopen?.()); }
+      send(data: string) { const m = JSON.parse(data); if (m.t === 'hello') hellos.push(m.token); }
+      close() {}
+      addEventListener() {}
+    };
+    try {
+      seed({ name: 'cockpit', id: 'sess-1' });
+      const session = mod.state.sessions[0];
+      // The detail the failed connection was opened with, held for `heldForMs` while nothing
+      // refreshed it.
+      mod.state.detail = { ...session, dataPlane: dataPlane('tok-held'), ice: null, fetchedAt: Date.now() - heldForMs };
+      mod.state.live = { sessionId: 'sess-1', close() {}, stats: null };
+      mod.state.liveState = 'failed';
+      mod.state.liveDetail = 'The connection to the device closed.';
+      // What `GET /v1/sessions/sess-1` answers now: the same session with a token minted just now.
+      globalThis.fetch = (async (url: string) => {
+        const body = String(url).split('?')[0] === '/v1/sessions/sess-1'
+          ? { session, dataPlane: dataPlane('tok-fresh'), ice: null }
+          : undefined;
+        return {
+          ok: body !== undefined, status: body === undefined ? 404 : 200,
+          headers: { get: () => 'application/json' },
+          json: async () => body ?? { error: { message: 'not stubbed' } },
+          text: async () => JSON.stringify(body ?? {}),
+        };
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      }) as any;
+
+      findByText(mod.SCREENS.cockpit(), 'Try again').click();
+      for (let i = 0; i < 20 && mod.state.detail?.dataPlane?.token !== 'tok-fresh'; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      assert.equal(mod.state.detail?.dataPlane?.token, 'tok-fresh', 'the press never fetched the session again');
+      // The `.then` after the fetch, and the socket's open.
+      for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+      return hellos;
+    } finally {
+      clearInterval(mod.state.liveStatsTimer);
+      mod.state.liveStatsTimer = null;
+      mod.state.live?.close?.();
+      mod.state.live = null;
+      g.WebSocket = originalWs;
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  test('a token held past its life is not sent; the one fetched by the press is', async () => {
+    assert.deepEqual(await pressTryAgain(3 * 60_000), ['tok-fresh'],
+      'the first press dialled with the held token, which the worker refuses as expired');
+  });
+
+  test('a token still inside its life is used at once, and the press does not dial twice', async () => {
+    assert.deepEqual(await pressTryAgain(5_000), ['tok-held']);
+  });
+});
+
+/**
+ * D81, D120, D121 — a console the farm turns away, found on the farm 2026-12-23 with a second
+ * client of the same org asking for the device list several times a second. The API half of D81
+ * (a person's own budget, ADR-0062) is in http.test.ts; these are what the console did with a 429.
+ */
+describe('a console the farm turns away for a moment (D81, D120, D121)', () => {
+  type Answer = { status?: number; body?: unknown; retryAfter?: number; throws?: boolean };
+  /** Answer each path from a queue of answers, the last one repeating. */
+  function serve(byPath: Record<string, Answer[]>) {
+    const real = (globalThis as any).fetch;
+    const calls: string[] = [];
+    (globalThis as any).fetch = async (url: string) => {
+      const path = String(url).split('?')[0];
+      calls.push(path);
+      const queue = byPath[path] || [{ body: {} }];
+      const a = queue.length > 1 ? queue.shift()! : queue[0];
+      if (a.throws) throw new TypeError('Failed to fetch');
+      const status = a.status ?? 200;
+      const body = status === 429 ? { error: { code: 'rate_limited', message: `Rate limit exceeded. Retry after ${a.retryAfter ?? 18}s.` } } : (a.body ?? {});
+      return {
+        ok: status < 400, status,
+        headers: { get: (n: string) => (n.toLowerCase() === 'retry-after' && status === 429 ? String(a.retryAfter ?? 18) : null) },
+        text: async () => JSON.stringify(body),
+      };
+    };
+    return { calls, restore: () => { (globalThis as any).fetch = real; } };
+  }
+  const main = () => (globalThis as any).document.getElementById('main');
+  const toasts = () => (globalThis as any).document.getElementById('toasts');
+
+  /** The Fleet drawn with the device mid-reset, then one turn of the poll in which the device is back. */
+  async function pollWhileRefused(refused: Answer) {
+    seed({ name: 'fleet' });
+    toasts().replaceChildren();
+    mod.state.devices[0].state = 'CLEANING';
+    mod.state.lastGoodAt = Date.now() - 12_000;
+    mod.render();
+    assert.match(textOf(main()), /Resetting/, 'the fixture did not draw the reset');
+    const ready = { ...mod.state.devices[0], state: 'READY' };
+    const net = serve({
+      '/v1/devices': [{ body: { devices: [ready], forgotten: [], available: 1 } }],
+      // Not `/v1/hosts`: `refreshHosts` keeps its own failures. This is the one that threw on the farm.
+      '/v1/app-actions': [refused],
+    });
+    try { await mod.pollOnce(); } finally { net.restore(); }
+  }
+
+  test('a device list that arrived is drawn though another request of the same turn was refused', async () => {
+    await pollWhileRefused({ status: 429, retryAfter: 18 });
+    const text = textOf(main());
+    assert.doesNotMatch(text, /Resetting/, 'the Fleet kept the reset on screen after the device list said READY');
+    assert.match(textOf(findByClass(main(), 'rowactions')), /^\s*Start /, 'no Start button for a device that is free');
+  });
+
+  test('a refusal is said as one, with when it ends, not as a lost connection', async () => {
+    await pollWhileRefused({ status: 429, retryAfter: 18 });
+    const said = textOf(toasts());
+    assert.match(said, /The farm is limiting this console/);
+    assert.match(said, /Asking again in 18s/);
+    assert.doesNotMatch(said, /Lost the connection/, 'told the person their connection was gone while the farm answered');
+  });
+
+  test('no answer at all is still a lost connection', async () => {
+    await pollWhileRefused({ throws: true });
+    assert.match(textOf(toasts()), /Lost the connection to the farm/);
+  });
+
+  /** A bring-up of an ACTIVE session whose live view has settled, so the next good tick hands over. */
+  async function bringUp(byPath: Record<string, Answer[]>) {
+    seed({ name: 'launching', id: 'sess-1' });
+    (globalThis as any).location.hash = '#/launch/sess-1';
+    mod.state.bringup = null;
+    // Arriving from the Fleet: nothing of this session in memory, so a refused first read has nothing to keep.
+    mod.state.detail = null;
+    mod.state.live = null;
+    mod.state.liveState = 'streaming';
+    const session = { ...mod.state.sessions[0], state: 'ACTIVE' };
+    const net = serve({
+      '/v1/sessions/sess-1': [{ body: { session, dataPlane: null, ice: null } }],
+      '/v1/app-actions': [{ body: { actions: [] } }],
+      ...byPath,
+    });
+    try {
+      await Promise.race([
+        mod.watchBringup('sess-1'),
+        new Promise((_r, reject) => setTimeout(() => reject(new Error('the bring-up never finished')), 10_000)),
+      ]);
+    } finally { net.restore(); }
+    return { hash: (globalThis as any).location.hash, error: mod.state.bringup?.error ?? null };
+  }
+
+  test('one refused request does not end the bring-up: the next tick hands over the cockpit', async () => {
+    const out = await bringUp({ '/v1/app-actions': [{ status: 429 }, { body: { actions: [] } }] });
+    assert.deepEqual(out, { hash: '#/sessions/sess-1', error: null });
+  });
+
+  test('a session read that was refused is not a session that is gone', async () => {
+    const session = { ...mod.state.sessions[0], state: 'ACTIVE' };
+    const out = await bringUp({ '/v1/sessions/sess-1': [{ status: 429 }, { body: { session, dataPlane: null, ice: null } }] });
+    assert.deepEqual(out, { hash: '#/sessions/sess-1', error: null }, 'said "That session is not visible" for a refusal');
+  });
+
+  test('a session that really is not there still ends the bring-up, with the reason', async () => {
+    const out = await bringUp({ '/v1/sessions/sess-1': [{ status: 404, body: { error: { message: 'Session not found' } } }] });
+    assert.equal(out.hash, '#/launch/sess-1');
+    assert.ok(out.error, 'a missing session must end the wait, not loop on it');
+  });
+
+  test('which failures are worth trying again', () => {
+    assert.equal(mod.transientFailure({ status: 429 }), true);
+    assert.equal(mod.transientFailure({ status: 503 }), true);
+    assert.equal(mod.transientFailure(new TypeError('Failed to fetch')), true);
+    assert.equal(mod.transientFailure({ status: 404 }), false);
+    assert.equal(mod.transientFailure({ status: 403 }), false);
+  });
+});
+
+/**
  * #341. Found in the exploratory test: press Release & reset and stay on the page. It said "No log
  * was captured for this session" and "The device was reset … and is back in the pool" at once, and
  * neither changed while the page stayed open — although the worker stored a 4.6 MB logcat and a
