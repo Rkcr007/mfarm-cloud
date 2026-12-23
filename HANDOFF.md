@@ -5999,3 +5999,16 @@ when the feature is broken. See issues 37 and 38.
       MfarmFarmBehindMain warns half an hour after a merge.
     - The `denied` message now says "no working login (never set up, expired or revoked)" rather
       than "expired". Its comment no longer claims the unit shows FAILED (D85).
+169. **`mfarm-api` IS PUBLIC; THE CONTROL PLANE READS IT WITH NO LOGIN.** 2026-12-23.
+    - The owner made the ghcr package public. The registry first gave an anonymous pull token at
+      22:22:50 UTC (a control image got one throughout, so the check was sound). From this Mac, main's
+      `d2f3821` manifest answers 200 with no credential, and the package lists 318 tags.
+    - On `mfarm-cp`, which has no `~/.docker/config.json`, `docker manifest inspect` for `d2f3821`
+      now succeeds. The deployer's 22:25:02 tick read `released=yes verdict=current`; every tick
+      before it read `released=denied`.
+    - The farm still ran the image built on the box at 19:58. `docker pull` always asks the registry,
+      so the next deploy replaces it with CI's. This PR's merge is that test: the timer should deploy
+      it by itself and say "pulled from the registry".
+    - RUNBOOK, `deploy/README.md`, STATUS and the two scripts' messages now say the package is
+      public, and that `denied` on this farm first means it went private again. D85 stays open: a
+      refused registry is still silent while the farm is on main.

@@ -186,11 +186,12 @@ case "$VERDICT" in
   # `Result=success` with `ExecMainStatus=1` (D85). The visible signal is MfarmFarmBehindMain, which
   # fires once `pending-since` is half an hour old.
   #
-  # NOT "expired": on `mfarm-cloud` there was never a login (D95), and a message that says expired
-  # sends the reader looking for a token that does not exist.
-  denied)  log "REGISTRY REFUSED this box: $IMAGE_REPO answered 'denied'. This box has no working docker"
-           log "  login for ghcr.io (never set up, expired or revoked), so NOTHING can deploy until it has one,"
-           log "  or until the package is public. On this box, as"
+  # NOT "expired": on `mfarm-cloud` there was never a login (D95), and since 2026-12-23 the package
+  # is public and needs none. A message that says expired sends the reader looking for a token that
+  # does not exist, when the likelier cause is the package's visibility.
+  denied)  log "REGISTRY REFUSED this box: $IMAGE_REPO answered 'denied', so NOTHING can deploy. The package"
+           log "  has been public since 2026-12-23 and needs no login: first check on GitHub that it still is."
+           log "  If it must be private, this box needs a working docker login for ghcr.io. On this box, as"
            log "  $(id -un): echo <token with read:packages> | docker login ghcr.io -u <github user> --password-stdin"
            exit 1 ;;
 esac
