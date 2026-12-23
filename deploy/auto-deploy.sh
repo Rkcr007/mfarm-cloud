@@ -182,9 +182,15 @@ case "$VERDICT" in
   unknown) log "could not read origin/main; doing nothing"; exit 1 ;;
   waiting) log "no image for ${WANT:0:7} yet — Release runs after CI; will retry"; exit 0 ;;
   blocked) log "REFUSING ${WANT:0:7}: its last deploy failed the health gate. A human must look."; exit 1 ;;
-  # Non-zero, so the unit shows FAILED in `systemctl` and the gap is visible without reading this log.
-  denied)  log "REGISTRY REFUSED this box: $IMAGE_REPO answered 'denied'. The docker login for ghcr.io"
-           log "  has expired or been revoked, so NOTHING can deploy until it is renewed. On this box, as"
+  # Non-zero, but NOT visible in `systemctl`: the unit sets `SuccessExitStatus=0 1`, so it reads
+  # `Result=success` with `ExecMainStatus=1` (D85). The visible signal is MfarmFarmBehindMain, which
+  # fires once `pending-since` is half an hour old.
+  #
+  # NOT "expired": on `mfarm-cloud` there was never a login (D95), and a message that says expired
+  # sends the reader looking for a token that does not exist.
+  denied)  log "REGISTRY REFUSED this box: $IMAGE_REPO answered 'denied'. This box has no working docker"
+           log "  login for ghcr.io (never set up, expired or revoked), so NOTHING can deploy until it has one,"
+           log "  or until the package is public. On this box, as"
            log "  $(id -un): echo <token with read:packages> | docker login ghcr.io -u <github user> --password-stdin"
            exit 1 ;;
 esac
