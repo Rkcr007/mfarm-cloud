@@ -5925,3 +5925,23 @@ when the feature is broken. See issues 37 and 38.
     `mfarm_fleet_hosts_ready_without_tunnel`, per host, so it also catches one of two hosts losing its
     tunnel. It had no promtool case; it has two now, and the old rule fails them. Nothing fires until
     D119 is done.
+
+164. **D80 AND D81 REPRODUCED ON THE FARM; A PERSON HAS THEIR OWN RATE LIMIT (ADR-0062).** 2026-12-23.
+    The device host was started for it and driven in Chrome, about 95 minutes in two runs.
+    - **D80 was already fixed**, by #339 on 2026-12-05. Try again dialled with the session token in
+      memory, which the poll stops refreshing while a tab is hidden; the fresh token the same press
+      fetched was never used. On the farm, a press after two hidden minutes sent one token, minted at
+      the press, and streamed. The worker refuses a stale token as `expired`: "Session token
+      rejected.", October's words. A new console test fails without #339's check.
+    - **D81 was the rate limiter.** A signed-in person shared the org's 120 a minute with every API
+      key, one console tab asks for 48, and October's curl was polling with the org's key. With a
+      second same-org client at 20 a second, a reset finished at 06:20:54 and the Fleet row said
+      "Resetting", with no Start, until 06:21:07. ADR-0062 gives a person their own bucket
+      (`person:<org>:<user>`, `RATE_LIMIT_PERSON_MAX`, default 600 or the org's limit if higher).
+    - **Found with it:** D120, the console called a refusal "Lost the connection to the farm"; D121,
+      one refused request ended the bring-up screen for good, all steps ticked over a streaming device.
+      A poll turn now draws what did arrive when one of its requests was refused.
+    - **Measuring trap:** my first sampler polled 120 a minute itself and spent the budget it was
+      measuring. Two `console-screens` runs from 2026-12-05 had hung for 17 days; a filtered run of
+      that file needs `--test-force-exit`.
+

@@ -355,6 +355,9 @@ services:
       # nowhere — the defaults below are the ones `config.ts` already applies, so naming them here
       # changes no behaviour and makes the .env file tell the truth.
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-120}
+      # One signed-in person's budget, apart from the org's (ADR-0062). Empty: 600, or
+      # RATE_LIMIT_MAX if that is higher.
+      RATE_LIMIT_PERSON_MAX: ${RATE_LIMIT_PERSON_MAX:-}
       SHUTDOWN_GRACE_MS: ${SHUTDOWN_GRACE_MS:-15000}
       METRICS_ENABLED: ${METRICS_ENABLED:-true}
       PG_POOL_MAX: ${PG_POOL_MAX:-20}

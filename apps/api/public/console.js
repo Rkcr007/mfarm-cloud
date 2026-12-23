@@ -628,6 +628,9 @@ async function api(path, { method = 'GET', body, raw } = {}) {
     // reading `err.status` off an error that never had one — a branch that could not fire.
     const err = new Error(data?.error?.message || `Request failed (${res.status})`);
     err.status = res.status;
+    // How long a refusal lasts, when the farm said (D120): the poll's notice tells the person.
+    const retryAfter = Number(res.headers?.get?.('retry-after'));
+    if (res.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) err.retryAfter = retryAfter;
     throw err;
   }
   return data;
@@ -5183,7 +5186,7 @@ async function startLaunch() {
  * again. It exits when the session is usable, when something fails, or when the person navigates
  * away.
  */
-async function watchBringup(sessionId) {
+export async function watchBringup(sessionId) {
   if (!state.bringup || state.bringup.sessionId !== sessionId) {
     // A reload, or a link someone was sent. Rejoin rather than allocate: the session already exists.
     state.bringup = { sessionId, appId: null, launchAfter: false, install: null, launch: null, error: null, startedAt: Date.now() };
@@ -5192,40 +5195,49 @@ async function watchBringup(sessionId) {
 
   const deadline = Date.now() + 15 * 60_000;
   while (state.route.name === 'launching' && state.route.id === sessionId && Date.now() < deadline) {
-    await loadSessionDetail(sessionId);
-    const sess = state.detail;
-    if (!sess || sess.missing) { b.error = sess?.message || 'That session is not visible.'; render(); return; }
+    /**
+     * ONE REFUSED REQUEST ENDED THE BRING-UP FOR GOOD (D121). `refreshActions` below throws on a
+     * 429, nothing caught it, and the loop died: on the farm the page sat on "Bringing up" with all
+     * four steps ticked over a device that was streaming, until somebody pressed Open cockpit. A
+     * tick that fails is skipped; the next one tries again.
+     */
+    try {
+      await loadSessionDetail(sessionId);
+      const sess = state.detail;
+      if (sess?.transient) { await new Promise((r) => setTimeout(r, 1500)); continue; }
+      if (!sess || sess.missing) { b.error = sess?.message || 'That session is not visible.'; render(); return; }
 
-    if (!LIVE_SESSION_STATES.has(sess.state) && sess.state !== 'QUEUED') {
-      b.error = `The session ended before it was usable (${(sess.endReason || sess.state).toLowerCase()}).`;
-      render();
-      return;
-    }
-
-    if (sess.deviceId && LIVE_SESSION_STATES.has(sess.state)) {
-      ensureLive(sess);
-      // Re-read the queued actions from the shared list EVERY tick, not just when they are queued.
-      // Without this the checklist held whatever the POST returned — PENDING, forever — while the
-      // worker had long since finished. `state.actions` is the same list the cockpit and the Apps
-      // screen read, refreshed by the ordinary poll: one source, not a private poll per screen.
-      await refreshActions();
-      for (const kind of ['install', 'launch']) {
-        if (b[kind]?.id) b[kind] = state.actions.find((a) => a.id === b[kind].id) || b[kind];
+      if (!LIVE_SESSION_STATES.has(sess.state) && sess.state !== 'QUEUED') {
+        b.error = `The session ended before it was usable (${(sess.endReason || sess.state).toLowerCase()}).`;
+        render();
+        return;
       }
 
-      // Queued once, on the first tick where a device exists. Queuing earlier means queuing against
-      // a session with no device, which the API refuses.
-      if (b.appId && !b.install) await queueBringupAction(b, 'install');
-      else if (b.appId && b.install?.state === 'DONE' && b.launchAfter && !b.launch) await queueBringupAction(b, 'launch');
-    }
+      if (sess.deviceId && LIVE_SESSION_STATES.has(sess.state)) {
+        ensureLive(sess);
+        // Re-read the queued actions from the shared list EVERY tick, not just when they are queued.
+        // Without this the checklist held whatever the POST returned — PENDING, forever — while the
+        // worker had long since finished. `state.actions` is the same list the cockpit and the Apps
+        // screen read, refreshed by the ordinary poll: one source, not a private poll per screen.
+        await refreshActions();
+        for (const kind of ['install', 'launch']) {
+          if (b[kind]?.id) b[kind] = state.actions.find((a) => a.id === b[kind].id) || b[kind];
+        }
 
-    render();
-    if (bringupDone(sess)) {
-      // Straight into the cockpit. The socket opened above is not torn down on the way — the first
-      // frame is already on screen by the time the cockpit renders.
-      go(`#/sessions/${sessionId}`);
-      return;
-    }
+        // Queued once, on the first tick where a device exists. Queuing earlier means queuing against
+        // a session with no device, which the API refuses.
+        if (b.appId && !b.install) await queueBringupAction(b, 'install');
+        else if (b.appId && b.install?.state === 'DONE' && b.launchAfter && !b.launch) await queueBringupAction(b, 'launch');
+      }
+
+      render();
+      if (bringupDone(sess)) {
+        // Straight into the cockpit. The socket opened above is not torn down on the way — the first
+        // frame is already on screen by the time the cockpit renders.
+        go(`#/sessions/${sessionId}`);
+        return;
+      }
+    } catch { /* D121: a refused or failed tick; the next one tries again */ }
     await new Promise((r) => setTimeout(r, 1500));
   }
 }
@@ -5632,8 +5644,24 @@ async function loadSessionDetail(id) {
       fetchedAt: Date.now(),
     };
   } catch (err) {
+    /**
+     * A REFUSAL IS NOT A MISSING SESSION (D121). A 429, an outage or a dropped connection says
+     * nothing about the session, and this used to record it as "not visible", which the bring-up
+     * screen reads as the end. Keep what we had and let the next read try again; with nothing to
+     * keep, say it could not be read, marked `transient` so nothing treats it as final.
+     */
+    if (transientFailure(err)) {
+      if (state.detail?.id === id && !state.detail.missing) return;
+      state.detail = { id, missing: true, transient: true, message: err.message };
+      return;
+    }
     state.detail = { id, missing: true, message: err.message };
   }
+}
+
+/** A failure worth trying again: refused for now (429), the farm failing (5xx), or no answer at all. */
+export function transientFailure(err) {
+  return err?.status === 429 || err?.status >= 500 || err?.status === undefined;
 }
 
 /* ------------------------------------------------------------------ the device panel */
@@ -15774,7 +15802,17 @@ export async function pollOnce() {
     const before = pollSignature();
     // `refreshHosts` rides the poll so the cost segment keeps counting up while somebody watches
     // it, which is the entire point of a number that is supposed to make them act.
-    await Promise.all([refreshDevices(), refreshSessions(), refreshActions(), refreshHosts()]);
+    /**
+     * WHAT ARRIVED IS DRAWN EVEN WHEN SOMETHING ELSE WAS REFUSED (D81). This was `Promise.all`, so
+     * one refused request of the four threw before `render()`, and a device list that HAD landed
+     * stayed off the screen until a whole turn got through.
+     */
+    const firstFour = await Promise.allSettled([refreshDevices(), refreshSessions(), refreshActions(), refreshHosts()]);
+    const refused = firstFour.find((r) => r.status === 'rejected');
+    if (refused) {
+      if (pollSignature() !== before) render();
+      throw refused.reason;
+    }
     if (state.route.name === 'apps') await refreshApps();
     /**
      * The operations payload, ONLY while somebody is looking at it.
@@ -15852,6 +15890,21 @@ export async function pollOnce() {
      */
     state.error = err.message;
     const stale = state.lastGoodAt ? ago(new Date(state.lastGoodAt).toISOString()) : null;
+    /**
+     * A REFUSAL IS NOT A LOST CONNECTION (D120). The farm answered, and said to wait: this console
+     * (with any others open as the same person) asked too often this minute. "Lost the connection"
+     * sent people looking at their network while the farm was up, for up to a minute at a time.
+     */
+    if (err.status === 429) {
+      toast(
+        'The farm is limiting this console',
+        `Too many requests this minute from your open consoles. Showing what we last knew${stale ? `, from ${stale}` : ''}.`
+          + (err.retryAfter ? ` Asking again in ${err.retryAfter}s.` : ' Retrying.'),
+        'warn',
+        { key: 'api-down' },
+      );
+      return;
+    }
     toast(
       'Lost the connection to the farm',
       stale

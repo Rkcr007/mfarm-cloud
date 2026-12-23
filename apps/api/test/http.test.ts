@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { hashPassword } from '../src/users.ts';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { buildServer } from '../src/http/server.ts';
+import { buildServer, rateLimitKey } from '../src/http/server.ts';
 import { withSystem, closePools } from '../src/db.ts';
 import { createApiKey, generateApiKey } from '../src/auth.ts';
 import { verifySessionToken } from '../src/tokens.ts';
@@ -816,6 +816,71 @@ describe('rate limiting', () => {
     });
     assert.equal(tooBig.statusCode, 413);
     assert.equal(tooBig.json().error.code, 'payload_too_large');
+  });
+
+  /**
+   * D81, ADR-0062. A signed-in person shared their org's 120 a minute with every API key, so a CI
+   * suite, a script or a colleague's tabs could spend it and leave the console refused for the
+   * rest of the minute. On the farm a device was READY at 06:20:54 and its Fleet row still said
+   * "Resetting", with no Start button, at 06:21:07.
+   */
+  describe('a person is not rationed by their org’s automation (D81)', () => {
+    async function person(server: Awaited<ReturnType<typeof buildServer>>) {
+      const email = `ratelimit-${randomUUID()}@example.test`;
+      const password = 'a-long-enough-password';
+      await withSystem(async (c) => {
+        const u = (await c.query('INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id',
+          [email, await hashPassword(password)])).rows[0].id;
+        await c.query(`INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgA, u]);
+      });
+      const login = await server.inject({ method: 'POST', url: '/v1/auth/login', payload: { email, password } });
+      assert.equal(login.statusCode, 200, login.body);
+      return { cookie: String(login.headers['set-cookie']).split(';')[0] };
+    }
+    const asKey = (s: Awaited<ReturnType<typeof buildServer>>) =>
+      s.inject({ method: 'GET', url: '/v1/devices', headers: auth(keyA) }).then((r) => r.statusCode);
+    const asPerson = (s: Awaited<ReturnType<typeof buildServer>>, p: { cookie: string }) =>
+      s.inject({ method: 'GET', url: '/v1/devices', headers: { cookie: p.cookie } }).then((r) => r.statusCode);
+
+    test('the org’s key spending its budget leaves a signed-in member answered', async () => {
+      const strict = await buildServer({ logger: false, rateLimitMax: 3, rateLimitPersonMax: 5, loginRateLimitMax: 100 });
+      try {
+        const member = await person(strict);
+        const keyCodes = [];
+        for (let i = 0; i < 4; i++) keyCodes.push(await asKey(strict));
+        assert.deepEqual(keyCodes, [200, 200, 200, 429], 'the org’s automation is still limited');
+        assert.equal(await asPerson(strict, member), 200,
+          'the console was refused because the org’s key had spent the org’s budget');
+      } finally { await strict.close(); }
+    });
+
+    test('a member’s console does not spend the budget the org’s automation runs on', async () => {
+      const strict = await buildServer({ logger: false, rateLimitMax: 3, rateLimitPersonMax: 5, loginRateLimitMax: 100 });
+      try {
+        const member = await person(strict);
+        for (let i = 0; i < 5; i++) assert.equal(await asPerson(strict, member), 200);
+        assert.equal(await asKey(strict), 200, 'a console tab spent the CI suite’s budget');
+      } finally { await strict.close(); }
+    });
+
+    test('a person is still limited, by their own budget, and one person does not spend another’s', async () => {
+      const strict = await buildServer({ logger: false, rateLimitMax: 3, rateLimitPersonMax: 5, loginRateLimitMax: 100 });
+      try {
+        const one = await person(strict);
+        const two = await person(strict);
+        const codes = [];
+        for (let i = 0; i < 6; i++) codes.push(await asPerson(strict, one));
+        assert.deepEqual(codes, [200, 200, 200, 200, 200, 429]);
+        assert.equal(await asPerson(strict, two), 200, 'a colleague’s tabs spent this person’s budget');
+      } finally { await strict.close(); }
+    });
+
+    test('the buckets are named for what they count', () => {
+      assert.equal(rateLimitKey({ kind: 'tenant', orgId: 'o1', keyId: 'k1', scope: 'full' }, '10.0.0.1'), 'org:o1');
+      assert.equal(rateLimitKey({ kind: 'user', userId: 'u1', orgId: 'o1', role: 'admin', sessionId: 's', csrf: 'c', operator: false }, '10.0.0.1'), 'person:o1:u1');
+      assert.equal(rateLimitKey({ kind: 'worker', hostId: 'h1', region: 'r', fleet: true }, '10.0.0.1'), 'host:h1');
+      assert.equal(rateLimitKey(undefined, '10.0.0.1'), 'ip:10.0.0.1');
+    });
   });
 
   test('a 429 stays in the error shape clients already parse', async () => {

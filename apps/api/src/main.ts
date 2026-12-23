@@ -56,6 +56,7 @@ export async function start(cfg: Config): Promise<Service> {
   const app = await buildServer({
     reaperIntervalMs: cfg.reaperIntervalMs,
     rateLimitMax: cfg.rateLimitMax,
+    rateLimitPersonMax: cfg.rateLimitPersonMax,
     // Configured, never derived from the request: behind a reverse proxy this process sees plain
     // HTTP even when the browser is on TLS, and this farm serves plain HTTP in production.
     secureCookies: cfg.sessionCookieSecure,
