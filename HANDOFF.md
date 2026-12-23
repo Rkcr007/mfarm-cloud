@@ -5945,3 +5945,16 @@ when the feature is broken. See issues 37 and 38.
       measuring. Two `console-screens` runs from 2026-12-05 had hung for 17 days; a filtered run of
       that file needs `--test-force-exit`.
 
+165. **ADR-0062 DEPLOYED AND WATCHED ON THE FARM.** 2026-12-23. #384 merged as `c1504b1`, deployed to
+    `mfarm-cp` by hand, and the device host started for twelve minutes to check it.
+    - **D81:** a signed-in console reads `x-ratelimit-limit: 600`, an org API key `120`. A temporary
+      `automation` key (labelled as such, revoked after, now 401) held the org's bucket spent at 20 a
+      second; a released device finished its reset at 13:35:06.044 and its Fleet row said Available
+      at 13:35:06.288, with none of the console's requests refused. The same load left it 13 s stale
+      in the morning.
+    - **D120 and D121:** with the console's own bucket spent during a bring-up, the toast said "The
+      farm is limiting this console" and counted down to the reset; the bring-up asked every 1.5 s
+      for 37 s and opened the cockpit 1.2 s after the minute reset, streaming at 49.5 fps.
+    - **Trap:** the cockpit's "ReleaseR" only opens a confirm; the release is "Release & reset".
+      And navigating to `/#/fleet` from `/` is a hash change, so the old console.js kept running
+      until a real reload: check the build badge after a deploy.

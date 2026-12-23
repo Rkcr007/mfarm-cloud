@@ -82,7 +82,16 @@ for.
   person back in `org:<id>` fails all four.
 - `console-screens.test.ts`, "a console the farm turns away for a moment": each of the console's four
   changes, removed on its own, fails one test.
-- On the farm: recorded in `DEFECTS.md` under D81 once deployed.
+- On the farm, 2026-12-23, control plane at `c1504b1`: a signed-in console's requests carry
+  `x-ratelimit-limit: 600`, and a temporary `automation` key's carry `120`. With the key at 20 requests
+  a second (refused 1,898 times over two minutes), a release reset MFARM X1, the server recorded the
+  reset finished at 13:35:06.044, and the Fleet row said Available at 13:35:06.288. The console's
+  48 requests in that window were all answered. Before the change the same load left the row
+  13 seconds stale. The key was revoked afterwards and answers 401.
+- On the farm, the console's own bucket spent: the session was created, the bring-up was refused
+  for 37 seconds and asked again every 1.5 seconds under "The farm is limiting this console …
+  Asking again in 36s", and it opened the cockpit 1.2 seconds after the minute reset, streaming at
+  49.5 fps.
 
 ## References
 
