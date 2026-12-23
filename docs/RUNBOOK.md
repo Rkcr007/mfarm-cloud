@@ -819,10 +819,13 @@ next tick picks it up; or clear the memory by hand with
 `rm ~/mfarm/deploy/.state/autodeploy/failed-sha`.
 
 **When the registry refuses.** `denied` means `docker manifest inspect` on the box was told `denied`
-by ghcr.io: the box has no working `docker login` (never set up, expired or revoked), and nothing can
-deploy until it has one or the `mfarm-api` package is public. On `mfarm-cloud` there was never a login
-(D95): the timer was installed on 2026-12-23 and said `denied` from its first tick. Until 2026-09-24 this read as `waiting` and exited 0, which froze the farm on `5fa7034` for
-ten days while every tick reported success. Renew it as the repo owner, with a token that has
+by ghcr.io, and nothing can deploy until that changes. **Since 2026-12-23 at 22:22 UTC `mfarm-api` is
+public**, and `mfarm-cloud`'s control plane has no login and needs none. So on this farm, `denied`
+first means the package went private again: open its settings on GitHub and read its visibility
+before looking for a token. Before that, there was never a login on `mfarm-cloud` (D95), and the
+timer said `denied` from its first tick, earlier that day. Until 2026-09-24 this read as `waiting`
+and exited 0, which froze the farm on `5fa7034` for ten days while every tick reported success. A box
+that must read a private package needs a login as the repo owner, with a token that has
 `read:packages`:
 
 ```sh
@@ -942,8 +945,10 @@ check, and only a passing check puts it back in the pool. A failure returns it t
 the new reason, which is the sentence to act on. If it sits in `PREPARING` past ten minutes the
 reaper has stopped; check the API container's log for `[reaper]` lines (ADR-0024).
 
-**A deploy fell back to building locally** — the box lost its registry credential. On that host:
-`docker login ghcr.io -u rkcr007` with a `read:packages` token.
+**A deploy fell back to building locally** — the box could not pull `mfarm-api`. On that host,
+`docker manifest inspect ghcr.io/rkcr007/mfarm-api:latest`. The package is public, so `unauthorized`
+means it was made private again: make it public, or `docker login ghcr.io -u rkcr007` with a
+`read:packages` token.
 
 ## Alerts and what to do
 
@@ -1007,9 +1012,9 @@ rule has no entry here, or an entry names a rule that no longer exists. Commands
   `systemctl status mfarm-autodeploy.timer`, and check that `deploy/.state/autodeploy` is writable by
   the checkout's owner.
 - **`MfarmFarmBehindMain`**: the farm has run older code than main for half an hour. Read the verdict
-  in `~/autodeploy.log`. `paused` means the kill switch is set. `waiting` means no image for main's
-  sha; if Release did publish one, the box's registry login has expired (`docker login ghcr.io` with a
-  `read:packages` token).
+  in `~/autodeploy.log`. `paused` means the kill switch is set. `waiting` means Release has not
+  published main's image yet. `denied` means ghcr.io refused the box: check that `mfarm-api` is still
+  public (see "When the registry refuses").
 
 **Sessions and the reaper**
 

@@ -78,7 +78,8 @@ if docker pull "$IMAGE_REPO:$VERSION" >/dev/null 2>&1; then
 else
   [ "$VERSION" = latest ] && die "cannot build 'latest' — it names no commit. Pass a sha, or run: docker login ghcr.io"
   note "registry pull failed — building $VERSION here instead (NOT the image CI tested)"
-  note "if you expected a pull: docker login ghcr.io -u rkcr007   (a read:packages token)"
+  note "if you expected a pull: check the mfarm-api package is still public on GitHub (it is since"
+  note "  2026-12-23), or log in: docker login ghcr.io -u rkcr007   (a read:packages token)"
   # A detached checkout, deliberately: the working tree becomes exactly the commit being deployed,
   # so what is built cannot include a stray local edit.
   git -C "$REPO_ROOT" checkout --quiet --detach "$VERSION"

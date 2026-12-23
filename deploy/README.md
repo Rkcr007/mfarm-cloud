@@ -252,8 +252,11 @@ contents.
 
 ### Registry credentials
 
-The image is private, like the repository. Until the box has a credential, `mfarm-deploy.sh` falls
-back to building locally — correct, but not the artifact CI tested. To close that gap, create a
+The image is public, like the repository: since 2026-12-23 any box pulls
+`ghcr.io/rkcr007/mfarm-api` without a login. It holds `apps/api` and `packages/protocol`, built by CI
+from a clean checkout, and `.dockerignore` keeps `deploy/.env`, `deploy/secrets` and `deploy/.state`
+out of any local build (D95). If the package is ever made private again, `mfarm-deploy.sh` falls back
+to building locally — correct, but not the artifact CI tested — until the box has a credential: a
 GitHub token with `read:packages` and, once per box:
 
 ```bash
