@@ -455,6 +455,12 @@ a second source of truth is a second thing to keep honest.
 | `MfarmQueueWaitLong` | oldest queued session > 15 min | at two devices contention is the dominant UX problem, and queueing is the designed answer — so the alert is on the wait, not on the queue existing |
 | `MfarmMetricsStale` | the fleet query fails | the API keeps answering scrapes with the last good gauges rather than 500ing, because a 500 reads as "target down" and hides the counters that say why. The graphs stay plausible and stop being current |
 
+**A host switched off on purpose is not a failure (ADR-0063).** A host stopped from the console, or
+by the idle auto-stop, is `DOWN`. It publishes only its count in `mfarm_hosts{state="DOWN"}`, and its
+devices are counted in `mfarm_devices_on_stopped_hosts` instead of `mfarm_devices`. So a farm that is
+off pages nobody. A host stopped with `gcloud` is not `DOWN`: the control plane sees a silent machine,
+and it pages.
+
 Two shapes recur in that file and both are deliberate:
 
 - **Zero-filled gauges.** `mfarm_devices` publishes all eight device states for every placement, with

@@ -5958,3 +5958,21 @@ when the feature is broken. See issues 37 and 38.
     - **Trap:** the cockpit's "ReleaseR" only opens a confirm; the release is "Release & reset".
       And navigating to `/#/fleet` from `/` is a hash change, so the old console.js kept running
       until a real reload: check the build badge after a deploy.
+166. **D119'S STACK STARTED ON THE FARM; A SWITCHED-OFF FARM NO LONGER PAGES (D122, ADR-0063).**
+    2026-12-23.
+    - **Started** on `mfarm-cp` with `docker compose -f deploy/docker-compose.prod.yml -f
+      deploy/docker-compose.obs.yml --env-file deploy/.env up -d --no-deps prometheus alertmanager
+      grafana`. `--no-deps` leaves the API and the database alone. Both targets are up, with 938 API
+      series, and 36 rules are healthy. The secrets' ownership was already right. It uses about
+      0.5 GB of the e2-medium's 4 GB, on loopback only.
+    - **D119 stays open:** `deploy/secrets/slack_webhook_url` is empty, so nothing is delivered.
+      The webhook is the owner's.
+    - **D122:** five alerts went pending in the first minute, with the lab switched off. Four were
+      the farm being off. A `DOWN` host (console Stop, idle auto-stop) kept its ageing heartbeat,
+      and its devices counted as quarantined and unusable: two critical pages an hour, every night.
+      ADR-0063 takes a `DOWN` host and its devices out of the alerting gauges, into
+      `mfarm_devices_on_stopped_hosts`. The fifth, MfarmDeployerNotRunning, is true: the
+      auto-deployer was never installed on `mfarm-cloud`, so every deploy since the rebuild has been
+      by hand.
+    - **Habit to change:** stop the lab from the console, not with `gcloud compute instances stop`.
+      The control plane is not told about the second, so the host reads as dead and pages.

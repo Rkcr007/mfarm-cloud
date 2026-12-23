@@ -864,3 +864,116 @@ tests:
       - eval_time: 30m
         alertname: MfarmLiveViewHasNoAgent
         exp_alerts: []
+
+  # -------------------------------------------------------------------------------------------
+  # A FARM SWITCHED OFF ON PURPOSE PAGES NOBODY (D122).
+  #
+  # A host stopped from the console, or by the idle auto-stop (ADR-0054), is DOWN, and
+  # `mark_host_down` quarantines its devices. Until D122 the exporter counted those devices in
+  # `mfarm_devices` and kept publishing the host's ageing heartbeat, so every night the lab was
+  # switched off MfarmDeviceQuarantined and MfarmNoUsableDevice paged (critical, hourly) beside
+  # MfarmHostSilent and MfarmHostStatsStale. Never seen, because no Prometheus ran on the rebuilt
+  # farm (D119); found the hour it was started.
+  #
+  # The series below are what `collectFleet` publishes for that farm now: the host only as a count
+  # in mfarm_hosts{state="DOWN"}, its placement zero-filled, its devices in
+  # mfarm_devices_on_stopped_hosts. The first two tests are the other direction, which this file
+  # had never asserted for either rule: the same two devices, on a host that is still running.
+  # -------------------------------------------------------------------------------------------
+  - interval: 1m
+    name: a quarantined device on a running host pages
+    input_series:
+      - series: 'mfarm_hosts{state="UP"}'
+        values: '1x20'
+      - series: 'mfarm_devices{state="READY",region="lab",platform="android",tier="cuttlefish"}'
+        values: '1x20'
+      - series: 'mfarm_devices{state="QUARANTINED",region="lab",platform="android",tier="cuttlefish"}'
+        values: '1x20'
+      - series: 'mfarm_devices_total'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: MfarmDeviceQuarantined
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: A device is quarantined
+              description: >-
+                A quarantined device is drained and never scheduled. At two devices this is half the farm, and it does not recover by itself. Open the device in the console: it now carries the reason and the source, and "Release quarantine" authorises ONE recovery attempt — a reset plus a health check — rather than putting it back in the pool (ADR-0024).
+      # One of two is still usable, so the farm can serve a session.
+      - eval_time: 15m
+        alertname: MfarmNoUsableDevice
+        exp_alerts: []
+
+  - interval: 1m
+    name: a running farm with nothing usable pages
+    input_series:
+      - series: 'mfarm_hosts{state="UP"}'
+        values: '1x20'
+      - series: 'mfarm_devices{state="READY",region="lab",platform="android",tier="cuttlefish"}'
+        values: '0x20'
+      - series: 'mfarm_devices{state="RESERVED",region="lab",platform="android",tier="cuttlefish"}'
+        values: '0x20'
+      - series: 'mfarm_devices{state="SESSION_ACTIVE",region="lab",platform="android",tier="cuttlefish"}'
+        values: '0x20'
+      - series: 'mfarm_devices{state="OFFLINE",region="lab",platform="android",tier="cuttlefish"}'
+        values: '2x20'
+      - series: 'mfarm_devices_total'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MfarmNoUsableDevice
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: MfarmNoUsableDevice
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: No device in the fleet is usable
+              description: >-
+                Every device is offline, cleaning, quarantined or evicted. The farm cannot serve a session, and a CI merge gate pointed at it is now failing with exit 75.
+
+  - interval: 1m
+    name: a farm switched off from the console pages nobody
+    input_series:
+      - series: 'mfarm_hosts{state="UP"}'
+        values: '0x240'
+      - series: 'mfarm_hosts{state="DOWN"}'
+        values: '1x240'
+      - series: 'mfarm_hosts{state="QUARANTINED"}'
+        values: '0x240'
+      - series: 'mfarm_devices{state="READY",region="lab",platform="android",tier="cuttlefish"}'
+        values: '0x240'
+      - series: 'mfarm_devices{state="RESERVED",region="lab",platform="android",tier="cuttlefish"}'
+        values: '0x240'
+      - series: 'mfarm_devices{state="SESSION_ACTIVE",region="lab",platform="android",tier="cuttlefish"}'
+        values: '0x240'
+      - series: 'mfarm_devices{state="QUARANTINED",region="lab",platform="android",tier="cuttlefish"}'
+        values: '0x240'
+      - series: 'mfarm_devices{state="OFFLINE",region="lab",platform="android",tier="cuttlefish"}'
+        values: '0x240'
+      - series: 'mfarm_devices_total'
+        values: '0x240'
+      - series: 'mfarm_devices_on_stopped_hosts'
+        values: '2x240'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: MfarmDeviceQuarantined
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: MfarmNoUsableDevice
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: MfarmDeviceOffline
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: MfarmHostSilent
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: MfarmHostStatsStale
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: MfarmHostIdleAndBilling
+        exp_alerts: []

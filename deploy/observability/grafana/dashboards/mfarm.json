@@ -198,7 +198,8 @@
       "datasource": { "type": "prometheus", "uid": "mfarm-prometheus" },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
       "targets": [
-        { "refId": "A", "expr": "sum by (state) (mfarm_devices)", "legendFormat": "{{state}}" }
+        { "refId": "A", "expr": "sum by (state) (mfarm_devices)", "legendFormat": "{{state}}" },
+        { "refId": "B", "expr": "mfarm_devices_on_stopped_hosts", "legendFormat": "on a stopped host" }
       ],
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": [] },
