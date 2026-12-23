@@ -819,8 +819,9 @@ next tick picks it up; or clear the memory by hand with
 `rm ~/mfarm/deploy/.state/autodeploy/failed-sha`.
 
 **When the registry refuses.** `denied` means `docker manifest inspect` on the box was told `denied`
-by ghcr.io: the box's `docker login` has expired or been revoked, and nothing can deploy until it is
-renewed. Until 2026-09-24 this read as `waiting` and exited 0, which froze the farm on `5fa7034` for
+by ghcr.io: the box has no working `docker login` (never set up, expired or revoked), and nothing can
+deploy until it has one or the `mfarm-api` package is public. On `mfarm-cloud` there was never a login
+(D95): the timer was installed on 2026-12-23 and said `denied` from its first tick. Until 2026-09-24 this read as `waiting` and exited 0, which froze the farm on `5fa7034` for
 ten days while every tick reported success. Renew it as the repo owner, with a token that has
 `read:packages`:
 

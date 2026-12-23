@@ -5985,3 +5985,17 @@ when the feature is broken. See issues 37 and 38.
     - Grafana has the "MFARM — farm health" dashboard provisioned and its Prometheus datasource
       healthy. The admin user is the default one. The stack added about 130 MB on `mfarm-cp`, which
       still has 2.9 GB available.
+168. **THE AUTO-DEPLOYER IS INSTALLED ON `mfarm-cloud`, AND CANNOT YET DEPLOY.** 2026-12-23.
+    - Installed with `./deploy/install-autodeploy-service.sh --enable` on `mfarm-cp`. Its guards
+      passed: no `/dev/kvm`, `deploy/.state/api_key` present. It made the root-owned
+      `deploy/.state/autodeploy` the deploy user's. The timer ticks every 5 minutes;
+      MfarmDeployerNotRunning cleared.
+    - **First tick: `want=563d1ff running=093cd10 released=denied verdict=denied`.** `mfarm-api` on
+      ghcr.io is private and the box has never had a `docker login` (D95). Every deploy on this farm,
+      #384 and #386 included, was BUILT ON THE BOX by `mfarm-deploy.sh`'s fallback, not pulled. The
+      note saying so was below the `tail` of every deploy command. It needs the package made public
+      (the repo already is, and the image holds only `apps/api` and `packages/protocol`), or a
+      `read:packages` token logged in on the box. Either is the owner's. Until then,
+      MfarmFarmBehindMain warns half an hour after a merge.
+    - The `denied` message now says "no working login (never set up, expired or revoked)" rather
+      than "expired". Its comment no longer claims the unit shows FAILED (D85).
