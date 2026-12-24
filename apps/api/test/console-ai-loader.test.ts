@@ -97,6 +97,28 @@ after(async () => {
 });
 
 describe('the AI testing loaders', () => {
+  test('the Personas lens asks for the personas, and shows the library and the org\u2019s own in the server\u2019s words (E2.2)', async () => {
+    stubFetch();
+    fresh({ name: 'ai' });
+    mod.state.route = { name: 'ai', id: null, lens: 'personas' };
+    mod.state.ai.personas = { items: [], loaded: false, loading: false };
+    assert.match(textOf(mod.SCREENS.ai()), /Loading…/);
+    take('/v1/ai/personas').answer({ aiPersonas: [
+      { id: 'builtin:layla', name: 'Layla', about: 'Pharmacist, 39. Reads Arabic.', goal: 'Do the main task end to end.',
+        settings: { locale: 'ar-EG' }, settingsText: 'app language ar-EG', builtIn: true },
+      { id: 'b1e2', name: 'Priya', about: 'Accountant, 52.', goal: 'Pay a bill.', settings: { fontScale: 1.3 },
+        settingsText: 'font 130%', colourFilter: 'tritanopia', builtIn: false },
+    ] });
+    await settle();
+    const text = textOf(mod.SCREENS.ai());
+    assert.match(text, /Layla/);
+    assert.match(text, /Phone: app language ar-EG/);
+    assert.match(text, /Your own/);
+    assert.match(text, /Priya/);
+    assert.match(text, /Phone: font 130%; sees as blue-yellow colour blind \(tritanopia\)/);
+    assert.doesNotMatch(text, /Loading…/);
+  });
+
   test('the run list survives the prices answering after it — it said "Loading…" for good', async () => {
     stubFetch();
     fresh({ name: 'ai' });
