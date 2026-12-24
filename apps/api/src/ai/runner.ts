@@ -11,6 +11,7 @@ import { aiParallelTools, aiProviderConfig, aiStrongModelId, configuredSlots, en
 import { aiRunNames, redact, secretsIn } from './secrets.ts';
 import { runAgent, type ActionGuard, type AgentOutcome, type AgentTiming, type Device, type DeviceKey, type Model, type Sink, type StopReason } from './agent.ts';
 import type { CheckResult } from './checks.ts';
+import { setupJson, setupWords, type RunSetup } from './setup.ts';
 import { policyGuard } from './guard.ts';
 import { SEVERITIES, defaultExplorePrompt, isBrief, type Severity } from './explore.ts';
 import { COLOUR_FILTERS, type ColourFilter } from './personas.ts';
@@ -98,6 +99,8 @@ export interface ClaimedRun {
   brief?: string | null;
   /** A crawl's (E3.3, migration 082): forms its robot may hand to the model. */
   stall_calls?: number | null;
+  /** An exploration's setup (E4.5, migration 084): what is done to the phone before its first step. */
+  setup?: RunSetup | null;
   /** The phone a saved test runs on, as the persona it was kept from set it (E4.1, migration 083). */
   device_settings?: Record<string, unknown> | null;
   /** The persona as it was when the run was queued (`personaJson`). */
@@ -269,7 +272,7 @@ async function claimNext(may: Claimable = 'all'): Promise<ClaimedRun | null> {
                        ${only}
                      ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
         RETURNING id, org_id, prompt, profile, platform, region, app_ref, step_cap, ai_test_id, mission_id,
-                  mode, brief, persona, stall_calls, device_settings`,
+                  mode, brief, persona, stall_calls, device_settings, setup`,
     );
     return rows[0] ?? null;
   });
@@ -480,6 +483,110 @@ async function finishRun(
   ));
 }
 
+/** A setup that could not be applied (E4.5): the run ends with it, before the persona's first step. */
+class SetupStopped extends Error {
+  readonly outcome: AgentOutcome;
+  constructor(outcome: AgentOutcome) { super('setup stopped'); this.outcome = outcome; }
+}
+
+/** A sink whose steps are numbered after `offset` steps already recorded. */
+function offsetSink(sink: Sink, offset: number): Sink {
+  if (!offset) return sink;
+  return {
+    beforeStep: (k) => sink.beforeStep(offset + k),
+    record: (st) => sink.record({ ...st, n: offset + st.n }),
+  };
+}
+
+/**
+ * THE PHONE SET UP BEFORE THE PERSONA'S FIRST STEP (E4.5, `setup.ts`): permissions, files, the sign-in
+ * replayed with no model, a deep link — in that order, each a step of its own (`setup`, by rule). The
+ * first that does not work ends the run there, on one screenshot of where it stood: a persona dropped
+ * on the wrong screen spends its turns finding its way, and reports the way as the app's problem.
+ */
+async function applySetup(o: {
+  orgId: string; run: ClaimedRun; setup: RunSetup; appId: string; call: ReturnType<typeof hubCaller>; sessionId: string;
+  device: Device; sink: Sink; signingKey: string; density: number | null;
+}): Promise<{ steps: number; failed: AgentOutcome | null }> {
+  const s = `/session/${encodeURIComponent(o.sessionId)}`;
+  let n = 0;
+  const step = async (input: Record<string, unknown>, thought: string, result: string, shot: boolean) => {
+    n++;
+    let screenshotB64: string | null = null;
+    if (shot) screenshotB64 = await o.device.screenshot().catch(() => null);
+    await o.sink.record({
+      n, phase: 'plan', thought, action: { tool: 'setup', input, target: null }, result, screenshotB64, elementCount: 0,
+      signals: null, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, model: 'rule', billed: false,
+      startedAt: new Date(), durationMs: 0,
+    });
+  };
+  const stop = (message: string): { steps: number; failed: AgentOutcome } =>
+    ({ steps: n, failed: { status: 'error', reason: 'setup_failed', message: message.slice(0, 500), steps: n } });
+  const tried = async (input: Record<string, unknown>, words: string, act: () => Promise<unknown>) => {
+    try {
+      await act();
+      await step(input, words, 'done', false);
+      return null;
+    } catch (err) {
+      const why = (err as Error).message.slice(0, 300);
+      await step(input, words, `failed: ${why}`, true);
+      return stop(`The setup could not be applied — ${words.toLowerCase()}: ${why}`);
+    }
+  };
+
+  if (o.setup.permissions.length) {
+    const f = await tried({ permissions: o.setup.permissions }, setupWords.permissions(o.setup.permissions),
+      () => o.call('POST', `${s}/execute/sync`, { script: 'mobile: changePermissions',
+        args: [{ permissions: o.setup.permissions, appPackage: o.appId, action: 'grant' }] }));
+    if (f) return f;
+  }
+  for (const file of o.setup.files) {
+    const f = await tried({ file: file.name, sizeBytes: file.sizeBytes }, setupWords.file(file),
+      () => o.call('POST', `${s}/appium/device/push_file`, { path: `/sdcard/Download/${file.name}`, data: file.data ?? '' }));
+    if (f) return f;
+  }
+  // The bytes are on the phone: the run keeps their names and sizes only.
+  if (o.setup.files.length) {
+    await withTenant(o.orgId, (c) => c.query('UPDATE ai_runs SET setup = $3::jsonb WHERE org_id = $1 AND id = $2',
+      [o.orgId, o.run.id, JSON.stringify(setupJson(o.setup))]));
+  }
+  if (o.setup.test) {
+    const t = await withTenant(o.orgId, async (c) => (await c.query<{ id: string; name: string; prompt: string }>(
+      'SELECT id, name, prompt FROM ai_tests WHERE org_id = $1 AND id = $2', [o.orgId, o.setup.test])).rows[0]);
+    const plan = t ? await latestPlan(o.orgId, t.id, t.prompt, o.run.platform) : null;
+    if (!t || !plan) {
+      await step({ test: o.setup.test }, 'The sign-in setup', 'failed: the saved test or its route is gone', true);
+      return stop('The setup test, or its saved route, no longer exists.');
+    }
+    // Replayed with NO model: a setup that needs the AI to get through is not a setup. Its own secrets.
+    const secrets = await loadRunSecrets(o.orgId, t.prompt, o.signingKey);
+    let last = 0;
+    let stoppedWords: string | null = null;
+    const out = await runAgent({
+      task: t.prompt, profile: 'flash', device: o.device, model: NO_MODEL, modelId: 'replay', plan, secrets,
+      sink: { beforeStep: (k) => o.sink.beforeStep(n + k), async record(st) {
+        last = Math.max(last, st.n);
+        if (st.action?.tool === 'replay_stopped') stoppedWords = st.thought;
+        await o.sink.record({ ...st, n: n + st.n, phase: 'plan' });
+      } },
+      timing: agentTiming(), appId: o.appId, density: o.density ?? undefined,
+    });
+    n += last;
+    const words = setupWords.test(t.name);
+    if (out.status !== 'passed') {
+      await step({ test: t.id }, words, `failed: ${stoppedWords ?? ('message' in out ? out.message : out.summary)}`.slice(0, 1000), false);
+      return stop(`The sign-in setup “${t.name}” did not get through${stoppedWords ? `: ${stoppedWords}` : '.'}`);
+    }
+    await step({ test: t.id }, words, 'done', false);
+  }
+  if (o.setup.deepLink) {
+    const f = await tried({ deepLink: o.setup.deepLink }, setupWords.deepLink(o.setup.deepLink),
+      () => o.call('POST', `${s}/execute/sync`, { script: 'mobile: deepLink', args: [{ url: o.setup.deepLink, package: o.appId }] }));
+    if (f) return f;
+  }
+  return { steps: n, failed: null };
+}
+
 /**
  * A FARM WITH NO MODEL, replaying a saved route (E4.1): where the route goes stale there is nothing to
  * take over, and the run ends saying so — never with a verdict nobody judged.
@@ -666,6 +773,12 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
         device, sink, appId, stepCap: run.step_cap, timing: agentTiming(), density, help, stallCalls: run.stall_calls ?? 0,
       });
     } else {
+      // The phone set up before the persona's first step (E4.5): its steps come first, numbered 1…k.
+      const prepared = explore && run.setup && appId
+        ? await applySetup({ orgId, run, setup: run.setup, appId, call, sessionId, device, sink, signingKey: app.signingKey.privateKeyPem, density })
+        : { steps: 0, failed: null };
+      if (prepared.failed) throw new SetupStopped(prepared.failed);
+      const after = offsetSink(sink, prepared.steps);
       // Coverage steering (E3.4): where the build's other runs have been and no persona has. Best effort.
       const unreached = explore && build
         ? await mapOfBuild(orgId, build.id)
@@ -691,7 +804,7 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
         secrets,
         profile,
         device,
-        sink,
+        sink: after,
         model: ctx.model ?? NO_MODEL,
         modelId: ctx.modelId,
         stepCap: run.step_cap,
@@ -704,9 +817,13 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     }
   } catch (err) {
     const e = err as Error;
-    // Before a session exists this is allocation — no capacity, an unknown build, a region with no
-    // devices — and the hub's message says which. After, the device went away under the run.
-    outcome = { status: 'error', reason: sessionId ? 'device_lost' : 'no_device', message: e.message.slice(0, 500), steps: 0 };
+    if (err instanceof SetupStopped) {
+      outcome = err.outcome;
+    } else {
+      // Before a session exists this is allocation — no capacity, an unknown build, a region with no
+      // devices — and the hub's message says which. After, the device went away under the run.
+      outcome = { status: 'error', reason: sessionId ? 'device_lost' : 'no_device', message: e.message.slice(0, 500), steps: 0 };
+    }
   }
 
   // Report the verdict on the session, so it reads like any test's in Runs, flake history and shares.

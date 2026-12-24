@@ -8,6 +8,7 @@ import { latestPlan } from './plan-store.ts';
 import { fleetRegions } from './fleet.ts';
 import { EXPLORE_BUDGET, exploreBudget, type Brief } from './explore.ts';
 import { CRAWL_BUDGET, CRAWL_MAX_STEPS } from './crawl.ts';
+import type { RunSetup } from './setup.ts';
 
 /**
  * PUTTING AN AI RUN IN THE QUEUE — the one writer, whoever asks (ADR-0043).
@@ -36,6 +37,8 @@ export interface QueueInput {
   explore?: { persona: Record<string, unknown>; brief: Brief } | null;
   /** A crawl (E3.3, migration 082): a robot maps the app; `stallCalls` forms it may hand to the model. */
   crawl?: { stallCalls: number } | null;
+  /** An exploration's setup (E4.5, migration 084), applied before the persona's first step. */
+  setup?: RunSetup | null;
 }
 
 /**
@@ -143,15 +146,16 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
   return withTenant(orgId, async (c) => {
     const { rows } = await c.query<{ id: string }>(
       `INSERT INTO ai_runs (org_id, created_by, prompt, profile, platform, region, app_ref, step_cap,
-                            ai_test_id, trigger, mission_id, mode, brief, persona, stall_calls, device_settings)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,
+                            ai_test_id, trigger, mission_id, mode, brief, persona, stall_calls, setup, device_settings)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16::jsonb,
                -- A test's phone, as the persona it was kept from set it (E4.1): copied, so an edit later
                -- does not rewrite a run that already happened.
                (SELECT t.device_settings FROM ai_tests t WHERE t.id = $9)) RETURNING id`,
       [orgId, input.createdBy ?? null, input.prompt.trim(), profile, platform,
        region, input.appRef ?? null, stepCap, input.aiTestId ?? null, input.trigger ?? 'manual', input.missionId ?? null,
        input.crawl ? 'crawl' : input.explore ? 'explore' : 'task', input.explore?.brief ?? null,
-       input.explore ? JSON.stringify(input.explore.persona) : null, input.crawl ? input.crawl.stallCalls : null],
+       input.explore ? JSON.stringify(input.explore.persona) : null, input.crawl ? input.crawl.stallCalls : null,
+       input.setup ? JSON.stringify(input.setup) : null],
     );
     return rows[0]!.id;
   });

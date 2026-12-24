@@ -6311,4 +6311,15 @@ when the feature is broken. See issues 37 and 38.
     - A `not_visible` check is watched for the whole expect window: a loading screen never reads `fixed`.
     - Farm check owed: a planted bug ends `bug`, the fixed build `fixed` — needs a persona finding,
       so a model (#397). The no-model path can be checked on the farm once a route exists.
+188. **E4.5: AN EXPLORATION STARTS SET UP.** 2026-12-24. #417. Migration 084.
+    - `setup` on an explore run (`ai/setup.ts`): permissions, files (≤256 KB, bytes dropped once
+      pushed), a saved sign-in test replayed with NO model, a deep link — in that order, each a
+      `setup` step by rule, with no shell (driver commands only).
+    - The persona's steps are numbered after the setup's, and its context holds none of it.
+    - The first part that fails ends the run `setup_failed` on that screen, before any model call.
+    - On the farm (1761144, a lab Cuttlefish, plain WebDriver session through the hub): `push_file`
+      round-trips (pulled back intact); `mobile: deepLink` reaches `am start` (an unhandled URL is an
+      error, so a setup stops on it); E4.4's `is_keyboard_shown` answers `false`. `changePermissions`
+      answers success EVEN for a permission the app never declared — Appium's silence proves nothing.
+    - Farm check owed: the benchmark explored from behind its sign-in (needs a model for the persona, #397).
 

@@ -12776,6 +12776,8 @@ function aiStopText(r) {
     step_cap: r.status === 'explored' ? `Ended when its ${r.stepCap} AI turns ran out.` : `Stopped after ${r.stepCap} AI turns without reaching a verdict.`,
     no_action: 'The agent stopped choosing actions.',
     looped: 'Stopped: twelve turns in a row showed nothing this run had not already seen.',
+    // E4.5: the phone could not be set up, so the persona never started. The summary says which part.
+    setup_failed: r.summary || 'The setup could not be applied, so the persona never started.',
     model_refused: 'The model declined this task.',
     model_error: 'The model could not be reached.',
     device_lost: 'The device stopped answering during the run.',
@@ -12880,6 +12882,9 @@ function aiActionText(action, failed = false) {
     case 'report_issue': return said(`Reported${i.severity ? ` (${i.severity})` : ''}: “${String(i.title ?? '').slice(0, 120)}”`,
       `Tried to report “${String(i.title ?? '').slice(0, 120)}”`);
     case 'end_exploration': return `Ended the exploration${Number.isInteger(i.score) ? ` — ${i.score}/10` : ''}`;
+    // What was done to the phone before the first step (E4.5).
+    case 'setup': return i.permissions ? `Set up: granted ${i.permissions.map((p) => String(p).replace('android.permission.', '')).join(', ')}`
+      : i.file ? `Set up: put ${i.file} in Download` : i.deepLink ? `Set up: opened ${i.deepLink}` : i.test ? 'Set up: signed in with a saved test, no AI' : 'Set up';
     case 'replay_stopped': return `Replay stopped${Number.isInteger(i.step) ? ` at step ${i.step}` : ' at the end'}: ${AI_REPLAY_STOP[i.kind] || i.kind}`
       + (i.renamed ? ` — “${i.renamed.was}” is now “${i.renamed.now}”` : '');
     default: return action.tool;
@@ -13523,6 +13528,45 @@ async function loadAiFindings(build) {
   scheduleRender();
 }
 
+/**
+ * THE SETUP (E4.5): what the phone gets before the persona's first step — a saved sign-in replayed with
+ * no AI, a deep link to start on, runtime permissions. Null when none is asked for.
+ */
+export function aiSetupBody(f) {
+  const permissions = String(f.permissions || '').split(/[\s,]+/).filter(Boolean)
+    .map((p) => (p.includes('.') ? p : `android.permission.${p.toUpperCase()}`));
+  const s = {
+    ...(f.setupTest ? { test: f.setupTest } : {}),
+    ...(String(f.deepLink || '').trim() ? { deepLink: String(f.deepLink).trim() } : {}),
+    ...(permissions.length ? { permissions } : {}),
+  };
+  return Object.keys(s).length ? s : null;
+}
+
+/** The setup's fields: only saved tests with a route can sign in, since a setup never calls the AI. */
+function aiSetupFields(f, off, set) {
+  const ai = state.ai;
+  if (!ai.testsLoaded && !ai.testsLoading) void loadAiTests();
+  const routed = (ai.tests || []).filter((t) => t.routeVersion && t.replay !== false && (t.platform || 'android') === 'android');
+  return h('details', { class: 'mt-sm', open: Boolean(f.setupTest || f.deepLink || f.permissions) },
+    h('summary', { class: 'micro', text: 'Start set up (optional)' }),
+    h('p', { class: 'caption', text: 'Done to the phone before the first step, with no AI: the persona starts there, with none of it in mind. '
+      + 'If any of it does not work, the run stops on that screen.' }),
+    h('div', { class: 'stack tight mt-sm' },
+      h('span', { class: 'micro', text: 'Signed in by' }),
+      h('select', { class: 'field', 'aria-label': 'Sign-in setup', disabled: off, onchange: (e) => set({ setupTest: e.target.value }) },
+        h('option', { value: '', selected: !f.setupTest, text: routed.length ? 'Nobody — start signed out' : 'No saved test with a route yet' }),
+        routed.map((t) => h('option', { value: t.id, selected: f.setupTest === t.id, text: t.name })))),
+    h('div', { class: 'stack tight mt-sm' },
+      h('span', { class: 'micro', text: 'Start at (deep link)' }),
+      h('input', { class: 'field', 'aria-label': 'Deep link', disabled: off, value: f.deepLink || '', placeholder: 'yourapp://screen',
+        oninput: (e) => { state.ai.explore.form = { ...state.ai.explore.form, deepLink: e.target.value }; } })),
+    h('div', { class: 'stack tight mt-sm' },
+      h('span', { class: 'micro', text: 'Grant permissions' }),
+      h('input', { class: 'field', 'aria-label': 'Permissions', disabled: off, value: f.permissions || '', placeholder: 'CAMERA, POST_NOTIFICATIONS',
+        oninput: (e) => { state.ai.explore.form = { ...state.ai.explore.form, permissions: e.target.value }; } })));
+}
+
 export async function startExploration() {
   const f = state.ai.explore.form;
   if (!f.build || !f.personas.length || f.busy) return;
@@ -13537,7 +13581,8 @@ export async function startExploration() {
     try {
       const out = await api('/v1/ai/runs', {
         method: 'POST',
-        body: { mode: 'explore', persona, brief: f.brief, appId: f.build, platform: 'android', ...(f.focus.trim() ? { prompt: f.focus.trim() } : {}) },
+        body: { mode: 'explore', persona, brief: f.brief, appId: f.build, platform: 'android', ...(f.focus.trim() ? { prompt: f.focus.trim() } : {}),
+          ...(aiSetupBody(f) ? { setup: aiSetupBody(f) } : {}) },
       });
       started.push(out.aiRun.id);
     } catch (e) {
@@ -13598,6 +13643,7 @@ function aiExploreStart(off) {
         placeholder: f.brief === 'reproduce' ? 'Paste the report: what someone did, and what went wrong.' : f.brief === 'feature' ? 'Which feature, in a few words.' : '',
         oninput: (e) => { state.ai.explore.form = { ...state.ai.explore.form, focus: e.target.value }; },
       })),
+    aiSetupFields(f, off, set),
     h('div', { class: 'row between mt-md' },
       h('p', { class: 'caption', text: why || `${f.personas.length} run${f.personas.length === 1 ? '' : 's'}, up to ${turns} AI turns each, billed at what each turn uses.` }),
       h('button', { type: 'button', class: 'btn primary', disabled: Boolean(why) || f.busy, onclick: () => void startExploration() },
