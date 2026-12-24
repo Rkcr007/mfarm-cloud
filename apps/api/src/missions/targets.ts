@@ -93,8 +93,8 @@ export function replayCounts(lastRuns: readonly (readonly boolean[])[]): { tests
 /** The weeks asked about, oldest first, as `[start, end)` in UTC, the last one still going. */
 const WEEKS_SQL = `
   SELECT start, start + interval '1 week' AS stop
-    FROM generate_series(date_trunc('week', now(), 'UTC') - ($2::int - 1) * interval '1 week',
-                         date_trunc('week', now(), 'UTC'), interval '1 week') AS start`;
+    FROM generate_series(date_trunc('week', $3::timestamptz, 'UTC') - ($2::int - 1) * interval '1 week',
+                         date_trunc('week', $3::timestamptz, 'UTC'), interval '1 week') AS start`;
 
 /** A run of a saved test passed "without a model": it passed (or met its known bug), and no step was the model's. */
 const PASSED_WITHOUT_MODEL = `(r.status IN ('passed', 'bug', 'fixed')
@@ -114,7 +114,7 @@ async function readTargets(c: PoolClient, orgId: string, weeks: number, now: Dat
        LEFT JOIN bug_drafts d ON d.org_id = $1 AND d.first_seen_at >= w.start AND d.first_seen_at < w.stop
        LEFT JOIN LATERAL (SELECT state FROM approvals
                            WHERE bug_draft_id = d.id ORDER BY asked_at DESC, id DESC LIMIT 1) a ON true
-      GROUP BY w.start ORDER BY w.start`, [orgId, weeks])).rows;
+      GROUP BY w.start ORDER BY w.start`, [orgId, weeks, now])).rows;
 
   // Each saved test that ran in the week and had a route by then, with its last three finished runs.
   const replays = (await c.query<{ start: Date; last: boolean[] }>(
@@ -129,7 +129,7 @@ async function readTargets(c: PoolClient, orgId: string, weeks: number, now: Dat
       WHERE EXISTS (SELECT 1 FROM ai_runs r WHERE r.org_id = $1 AND r.ai_test_id = t.id AND r.status <> 'cancelled'
                        AND r.ended_at >= w.start AND r.ended_at < w.stop)
         AND EXISTS (SELECT 1 FROM ai_test_plans p WHERE p.org_id = $1 AND p.ai_test_id = t.id AND p.created_at < w.stop)`,
-    [orgId, weeks])).rows;
+    [orgId, weeks, now])).rows;
 
   // Every mission that finished in the window: its kind, how long it took, and its runs' device time.
   const missions = (await c.query<{ id: string; start: Date; kind: string; secs: number; device_secs: number }>(
@@ -139,7 +139,7 @@ async function readTargets(c: PoolClient, orgId: string, weeks: number, now: Dat
                         FROM ai_runs r WHERE r.org_id = $1 AND r.mission_id = m.id
                          AND r.started_at IS NOT NULL AND r.ended_at IS NOT NULL), 0)::float8 AS device_secs
        FROM w JOIN missions m ON m.org_id = $1 AND m.finished_at >= w.start AND m.finished_at < w.stop`,
-    [orgId, weeks])).rows;
+    [orgId, weeks, now])).rows;
 
   // Model cost per mission, priced the way a mission's own settlement prices it (engine.ts).
   const ids = missions.map((m) => m.id);
@@ -225,6 +225,7 @@ async function readTargets(c: PoolClient, orgId: string, weeks: number, now: Dat
   };
 }
 
-export async function missionTargets(orgId: string, weeks: number, env: NodeJS.ProcessEnv = process.env): Promise<TargetsReport> {
-  return withTenant(orgId, (c) => readTargets(c, orgId, weeks, new Date(), env));
+/** The report as of `now`: its weeks are the ones `now` falls in and before it. */
+export async function missionTargets(orgId: string, weeks: number, env: NodeJS.ProcessEnv = process.env, now = new Date()): Promise<TargetsReport> {
+  return withTenant(orgId, (c) => readTargets(c, orgId, weeks, now, env));
 }

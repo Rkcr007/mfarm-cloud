@@ -135,7 +135,7 @@ before(async () => {
     Object.assign(who, await signIn(email));
     who.key = (await createApiKey(who.id, 'test fixture — targets', { scope: 'full' })).plaintext;
   }
-  weekStart = (await withSystem((c) => c.query<{ s: Date }>(`SELECT date_trunc('week', now(), 'UTC') AS s`))).rows[0]!.s;
+  weekStart = (await withSystem((c) => c.query<{ s: Date }>(`SELECT date_trunc('week', $1::timestamptz, 'UTC') AS s`, [new Date()]))).rows[0]!.s;
   const W1 = new Date(weekStart.getTime() - 14 * 86_400_000);
   const W2 = new Date(weekStart.getTime() - 7 * 86_400_000);
   w1 = at(W1, 3 * 24 * 60);

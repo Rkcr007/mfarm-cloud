@@ -12,6 +12,7 @@
  */
 import { withSystem, withTenant } from '../db.ts';
 import { startMission, type ExploreMissionSpec } from './engine.ts';
+import { queueWeeklyReports } from './weekly.ts';
 
 export const dayOf = (now: Date): string => now.toISOString().slice(0, 10);
 
@@ -68,8 +69,12 @@ export function startScheduleLoop(intervalMs: number, log?: { warn: (o: unknown,
   const t = setInterval(() => {
     if (busy) return;
     busy = true;
-    void startDueSchedules(new Date(), log)
+    const now = new Date();
+    void startDueSchedules(now, log)
       .catch((err: Error) => log?.warn({ err }, 'could not run the exploration schedules'))
+      // The weekly shadow-mode report (Arc P2-1): a week once, whichever tick or process gets there.
+      .then(() => queueWeeklyReports(now))
+      .catch((err: Error) => log?.warn({ err }, 'could not queue the weekly reports'))
       .finally(() => { busy = false; });
   }, intervalMs);
   t.unref?.();

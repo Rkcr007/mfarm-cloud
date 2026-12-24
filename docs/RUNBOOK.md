@@ -828,6 +828,19 @@ curl -s -X POST https://farm.mfarm.app/v1/approvals/$ID/decision -H "cookie: $SE
   (`PATCH /v1/ai/bug-drafts/:id {"alreadyKnown":true|false|null}`, a person only, at any time). The
   budget per mission is `MFARM_MISSION_BUDGET_INR` on the API. Until someone agrees one, cost reads
   "no budget agreed". The 14-day soak is P2-6, not measured here.
+- **Post the weekly report in Slack** (#310). An owner or admin, signed in, or a `full` key:
+  1. In Slack, make an app with a bot token (`xoxb-…`) and the scopes `chat:write` and
+     `channels:history` (`groups:history` too for a private channel). Invite the bot to the channel and
+     note its id (`C…`, from the channel's details).
+  2. `POST /v1/integrations {"provider":"slack","label":"Reports"}` → the connection's `id`.
+  3. `PUT /v1/integrations/<id>/credentials/token {"value":"<the bot token>"}`.
+  4. `PATCH /v1/integrations/<id> {"reports":{"channel":"C…"}}`; `{"reports":{"channel":null}}` stops it.
+  Once a week has ended, and the hour has come (`MFARM_WEEKLY_REPORT_HOUR_UTC`, default 3, on
+  Monday), the schedule loop queues that week's targets for each such connection. Each week is queued
+  once, keyed `targets-week:<Monday>`. A connection made mid-week gets the last complete week at once.
+  The message carries Slack's message metadata with that key. A retry after a lost answer reads the
+  channel's recent history for the key first, so nothing posts twice. An `invalid_auth` is dead at
+  once: set the token again. Only `slack.com` is ever called. These are not the Slack buttons (P1-4).
 
 ## Ship a change
 

@@ -6434,3 +6434,19 @@ when the feature is broken. See issues 37 and 38.
     - Not built: the weekly Slack post (no Slack sender yet; P1-4 #302 and D119), and unattended days
       (P2-6, #315).
 
+201. **THE WEEKLY REPORT GOES TO SLACK.** 2026-12-24. MFarm Arc P2-1 (#310). No migration.
+    - The outbox's second sender, `integrations/slack.ts`, does one thing: `post_message`
+      (`chat.postMessage`, bot token as a bearer). It carries Slack's message metadata
+      `{event_type: "mfarm_message", event_payload: {key}}`. `find` reads `conversations.history` for
+      the last 2 days, looking for that key. `ok: false` errors are mapped: auth errors, then
+      `ratelimited`, then Slack's outage errors; anything else is a bad payload.
+    - `missions/weekly.ts`: `weekDue(now, hour)` gives the complete week due, and `weeklyText` its
+      words. `queueWeeklyReports(now)` runs on the schedule loop's tick. A Slack connection with
+      `config.reportsChannel` (`PATCH /v1/integrations/:id {"reports":{"channel"}}`, Slack only, a channel
+      id) and a token gets one row per week. The numbers are `missionTargets` as of `now`. Its weeks are
+      now computed from the passed `now`, not the database's clock.
+    - Test: `slack-weekly.test.ts` (6) against a fake Slack: posted once with the key, a lost answer
+      found rather than reposted, and `invalid_auth` stopped. Making `find` never find fails it.
+    - Owed: the owner's Slack app, token and channel (RUNBOOK "Post the weekly report in Slack"). This
+      is not D119 (Alertmanager's webhook) and not the Slack buttons (P1-4, #302).
+
