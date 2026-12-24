@@ -13251,11 +13251,23 @@ export async function loadMissions() {
   if (m.loading) return;
   state.ai.missions = { ...m, loading: true };
   try {
-    const out = await api('/v1/missions?limit=50');
-    state.ai.missions = { ...state.ai.missions, items: out.missions || [], loaded: true, loading: false };
+    const [out, t] = await Promise.all([
+      api('/v1/missions?limit=50'),
+      // Shadow mode's targets (Arc P2-1): a report that fails to load leaves the list alone.
+      api('/v1/missions/targets').catch(() => ({ targets: null })),
+    ]);
+    state.ai.missions = { ...state.ai.missions, items: out.missions || [], targets: t.targets, loaded: true, loading: false };
   } catch {
     state.ai.missions = { ...state.ai.missions, loaded: true, loading: false };
   }
+  scheduleRender();
+}
+
+export async function loadMissionTargets() {
+  try {
+    const t = await api('/v1/missions/targets');
+    state.ai.missions = { ...state.ai.missions, targets: t.targets };
+  } catch { /* the last report stays */ }
   scheduleRender();
 }
 
@@ -13351,7 +13363,58 @@ function aiMissionsSection() {
     card('Missions', {},
       !ms.loaded ? h('p', { class: 'caption', text: 'Loading…' })
         : !ms.items.length ? h('p', { class: 'caption', text: 'No missions yet. Start one above.' })
-          : h('div', { class: 'stack tight', role: 'list' }, ms.items.map(missionRow))));
+          : h('div', { class: 'stack tight', role: 'list' }, ms.items.map(missionRow))),
+    ms.targets ? targetsCard(ms.targets) : null);
+}
+
+/**
+ * SHADOW MODE'S TARGETS (Arc P2-1, #310; `missions/targets.ts`): each week, against the plan's §8.
+ * The numbers and the statuses are the server's; this only says them.
+ */
+export const TARGET_STATUS_WORDS = {
+  met: 'met', missed: 'missed', no_data: 'nothing to measure', no_budget: 'no budget agreed',
+  in_progress: 'month not over', not_measured: 'not measured here',
+};
+const TARGET_TONE = { met: 'ok', missed: 'bad', no_budget: 'warn', in_progress: 'warn' };
+const pct = (n) => `${Math.round(n * 100)}%`;
+const weekLabel = (w) => (w.partial ? 'This week'
+  : new Date(`${w.week}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }));
+
+function targetCell(status, text) {
+  return h('td', { class: 'caption' }, status === 'no_data' ? h('span', { text: '—', title: TARGET_STATUS_WORDS.no_data })
+    : pill(text ? `${text} · ${TARGET_STATUS_WORDS[status]}` : TARGET_STATUS_WORDS[status], TARGET_TONE[status] || ''));
+}
+
+function targetsCard(t) {
+  const T = t.targets;
+  const rows = [
+    [`Drafted bugs approved (at least ${pct(T.bugPrecision)})`, (w) => targetCell(w.bugs.status,
+      w.bugs.precision === null ? '' : `${pct(w.bugs.precision)}, ${w.bugs.approved} of ${w.bugs.approved + w.bugs.rejected}`)],
+    [`Saved tests passing ${T.replayRuns} of ${T.replayRuns} with no model (at least ${pct(T.replayStability)})`, (w) => targetCell(w.replays.status,
+      w.replays.ratio === null ? '' : `${w.replays.stable} of ${w.replays.tests - w.replays.tooFewRuns}`)],
+    [`A ticket mission finishes in under ${T.ticketMinutes} minutes`, (w) => {
+      const k = w.missions.find((m) => m.kind === 'ticket');
+      return targetCell(w.ticketTime.status, k ? `p50 ${k.p50Minutes}, p90 ${k.p90Minutes} min` : '');
+    }],
+    [T.missionBudgetInr === null ? 'Model cost per mission' : `Model cost per mission (at most ${aiMoney(T.missionBudgetInr)})`,
+      (w) => targetCell(w.cost.status, w.cost.modelInrPerMission === null ? ''
+        : `${aiMoney(w.cost.modelInrPerMission)}, ${w.cost.deviceMinutesPerMission} device min`)],
+  ];
+  const v = t.realValue;
+  return card('Shadow mode targets', {},
+    h('p', { class: 'caption', text: `Missions test and report, and gate nothing. Autonomy waits for ${T.weeksBeforeAutonomy} complete weeks `
+      + `of results in a row; this organisation has ${t.weeksOfResults}.` }),
+    h('div', { class: 'tablewrap' }, h('table', { class: 'table targets' },
+      h('thead', null, h('tr', null, h('th', { text: 'Target' }), t.weeks.map((w) => h('th', { text: weekLabel(w) })))),
+      h('tbody', null, rows.map(([words, cell]) => h('tr', null, h('td', { text: words }), t.weeks.map(cell)))))),
+    h('p', { class: 'row tight mt-sm' },
+      h('span', { class: 'caption', text: v.since
+        ? `Bugs people missed, in the first ${T.realValueDays} days of drafts: ${v.foundByMfarm} of at least ${T.realValueBugs}`
+          + ` (${v.approved} approved, ${v.alreadyKnown} ${v.alreadyKnown === 1 ? 'was' : 'were'} already known)`
+        : `Bugs people missed, in the first ${T.realValueDays} days of drafts: none drafted yet` }),
+      pill(TARGET_STATUS_WORDS[v.status], TARGET_TONE[v.status] || '')),
+    h('p', { class: 'caption', text: t.unattended.words }),
+    T.missionBudgetInr === null ? h('p', { class: 'micro', text: 'No budget per mission is agreed yet: an operator sets MFARM_MISSION_BUDGET_INR.' }) : null);
 }
 
 function stageItem(s, words, waitingOn) {
@@ -13606,7 +13669,31 @@ function aiApprovalsSection() {
         `${x.state} — ${x.kind === 'bug' ? `bug: ${(a.drafts || {})[x.bugDraftId]?.title || x.request?.title || 'a drafted bug'}`
           : CLASS_WORDS[x.actionClass] || x.actionClass}${x.decidedByEmail ? ` by ${x.decidedByEmail}` : ''}`
           + `${x.reason && x.kind === 'bug' ? ` (“${x.reason}”)` : ''}, ${ago(x.decidedAt)}`,
-        x.kind === 'bug' && x.state === 'approved' ? filedLink(bugDetailOf(x.bugDraftId)?.filed) : null)))) : null);
+        x.kind === 'bug' && x.state === 'approved' ? filedLink(bugDetailOf(x.bugDraftId)?.filed) : null,
+        x.kind === 'bug' && x.state === 'approved' ? knownControl((a.drafts || {})[x.bugDraftId]) : null)))) : null);
+}
+
+/**
+ * Did people already know this bug (088, Arc P2-1)? Only a person can say, at any time. Shadow mode's
+ * "real bugs people missed" counts an approved bug as found by MFARM unless someone says they knew.
+ */
+export const KNOWN_WORDS = 'people already knew this one';
+function knownControl(d) {
+  if (!d) return null;
+  return d.alreadyKnown === true
+    ? h('span', {}, ` · ${KNOWN_WORDS} `, btn('No, it was new', 'ghost tiny', () => void markKnownFromConsole(d.id, false)))
+    : h('span', {}, ' ', btn('We already knew this', 'ghost tiny', () => void markKnownFromConsole(d.id, true)));
+}
+
+export async function markKnownFromConsole(draftId, known) {
+  try {
+    await api(`/v1/ai/bug-drafts/${encodeURIComponent(draftId)}`, { method: 'PATCH', body: { alreadyKnown: known } });
+    await loadApprovals();
+    // The Missions screen's real-value line counts this answer.
+    if (state.ai.missions.targets) await loadMissionTargets();
+  } catch (e) {
+    toast('Could not save that', e.message || 'The farm refused it.', 'bad');
+  }
 }
 
 /** Where an approved bug went: its Linear issue, still on its way, or stopped (with why). */

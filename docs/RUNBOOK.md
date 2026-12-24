@@ -818,6 +818,16 @@ curl -s -X POST https://farm.mfarm.app/v1/approvals/$ID/decision -H "cookie: $SE
   retry after a lost answer searches for the marker first, so nothing files twice. The draft's
   `filed` and the console's decided list show the issue's link, or why it was not filed (an `auth`
   failure is dead at once: set the token again). Only `api.linear.app` is ever called.
+- **Shadow mode's targets** (MFarm Arc P2-1, #310). `GET /v1/missions/targets?weeks=5` (1 to 12, any
+  principal) and the Missions screen's "Shadow mode targets" card: each week (Monday, UTC; the last
+  still going) against the plan's targets. Drafted bugs approved over judged (an expired one is shown
+  beside the ratio, not in it). Saved tests with a route that passed their last 3 runs with no model
+  step. Mission minutes per kind, p50 and p90, where only a ticket mission has a target. Model cost per
+  mission, with device minutes beside it. Also bugs people missed in the first 30 days of drafts:
+  approved, unless a person said "We already knew this" in the Decided list
+  (`PATCH /v1/ai/bug-drafts/:id {"alreadyKnown":true|false|null}`, a person only, at any time). The
+  budget per mission is `MFARM_MISSION_BUDGET_INR` on the API. Until someone agrees one, cost reads
+  "no budget agreed". The 14-day soak is P2-6, not measured here.
 
 ## Ship a change
 

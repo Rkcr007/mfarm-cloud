@@ -2832,6 +2832,11 @@ button.shot { padding: 0; background: none; cursor: zoom-in; }
   vertical-align: top;
 }
 .table.testrows tr:last-child td { border-bottom: none; }
+/* Shadow mode's targets (Arc P2-1): a row per target, a column per week; the target's words wrap,
+   the weeks do not, and the wrapper scrolls on a phone. */
+.table.targets td { vertical-align: top; }
+.table.targets td:first-child { min-width: 14rem; }
+.table.targets th:not(:first-child), .table.targets td:not(:first-child) { white-space: nowrap; }
 /* The name, at body size rather than display size: a list of forty is a list, not forty headings. */
 .table.testrows .fleet-name { font: var(--ty-strong); color: var(--t-primary, #F1F1F1); }
 .table.testrows td:first-child { width: 1%; white-space: nowrap; }

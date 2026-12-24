@@ -1,13 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { requireTenant } from '../server.ts';
-import { listDrafts, readDraft, retitleDraft } from '../../ai/drafts.ts';
+import { listDrafts, markKnown, readDraft, retitleDraft } from '../../ai/drafts.ts';
 
 /**
  * BUG DRAFTS (AI Explore E5.2, migration 087, `ai/drafts.ts`). What an exploration found, one draft per
  * problem, each waiting in the approval queue (`/v1/approvals`, kind `bug`), where it is decided.
  *
- * Any principal of the org reads them. Only a person edits a title, as only a person decides.
+ * Any principal of the org reads them. Only a person edits a title, as only a person decides, and only a
+ * person says whether the bug was already known (088, Arc P2-1): a title until it is decided, that at any time.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -29,11 +30,14 @@ export async function draftRoutes(app: FastifyInstance): Promise<void> {
     return { bugDraft };
   });
 
-  app.patch<{ Params: { id: string }; Body: { title: string } }>('/ai/bug-drafts/:id', {
+  app.patch<{ Params: { id: string }; Body: { title?: string; alreadyKnown?: boolean | null } }>('/ai/bug-drafts/:id', {
     schema: {
       body: {
-        type: 'object', required: ['title'], additionalProperties: false,
-        properties: { title: { type: 'string', minLength: 1, maxLength: 200 } },
+        type: 'object', minProperties: 1, additionalProperties: false,
+        properties: {
+          title: { type: 'string', minLength: 1, maxLength: 200 },
+          alreadyKnown: { type: ['boolean', 'null'] },
+        },
       },
     },
   }, async (req) => {
@@ -42,11 +46,16 @@ export async function draftRoutes(app: FastifyInstance): Promise<void> {
       throw forbidden('Only a person signed in to the console edits a drafted bug, as only a person decides it.');
     }
     if (!UUID.test(req.params.id)) throw notFound('Bug draft');
-    const title = req.body.title.trim();
-    if (!title) throw badRequest('A title has words in it.');
-    const r = await retitleDraft(orgId, req.params.id, title);
-    if (r === 'not_found') throw notFound('Bug draft');
-    if (r === 'decided') throw conflict('draft_decided', 'This draft has been decided; its title is what was decided on.');
+    if (req.body.title !== undefined) {
+      const title = req.body.title.trim();
+      if (!title) throw badRequest('A title has words in it.');
+      const r = await retitleDraft(orgId, req.params.id, title);
+      if (r === 'not_found') throw notFound('Bug draft');
+      if (r === 'decided') throw conflict('draft_decided', 'This draft has been decided; its title is what was decided on.');
+    }
+    if (req.body.alreadyKnown !== undefined) {
+      if (await markKnown(orgId, req.params.id, req.body.alreadyKnown) === 'not_found') throw notFound('Bug draft');
+    }
     return { bugDraft: await readDraft(orgId, req.params.id) };
   });
 }

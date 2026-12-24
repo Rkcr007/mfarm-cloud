@@ -8957,6 +8957,66 @@ describe('the AI testing screen', () => {
       await mod.loadMission(MID);
       assert.equal(mod.state.ai.mission.missing, true);
     });
+
+    test('shadow mode targets (Arc P2-1): the server\'s report in words, and a person says a bug was known', async () => {
+      const week = (over: Record<string, unknown>) => ({
+        week: '2026-12-14', partial: false,
+        bugs: { drafted: 3, approved: 2, rejected: 1, expired: 0, waiting: 0, precision: 0.667, status: 'missed' },
+        replays: { tests: 1, stable: 1, tooFewRuns: 0, ratio: 1, status: 'met' },
+        missions: [{ kind: 'ticket', finished: 1, p50Minutes: 20, p90Minutes: 25 }], ticketTime: { status: 'met' },
+        cost: { missions: 3, modelInr: 30, modelInrPerMission: 10, deviceMinutesPerMission: 1.7, status: 'no_budget' }, ...over,
+      });
+      const none = { drafted: 0, approved: 0, rejected: 0, expired: 0, waiting: 0, precision: null, status: 'no_data' };
+      const report = {
+        targets: { bugPrecision: 0.7, realValueBugs: 3, realValueDays: 30, replayStability: 0.9, replayRuns: 3, ticketMinutes: 30, weeksBeforeAutonomy: 4, missionBudgetInr: null },
+        weeks: [week({}), week({ week: '2026-12-21', partial: true, bugs: none,
+          replays: { tests: 0, stable: 0, tooFewRuns: 0, ratio: null, status: 'no_data' }, missions: [], ticketTime: { status: 'no_data' },
+          cost: { missions: 0, modelInr: 0, modelInrPerMission: null, deviceMinutesPerMission: null, status: 'no_data' } })],
+        realValue: { since: '2026-12-10T00:00:00.000Z', until: '2027-01-09T00:00:00.000Z', approved: 4, alreadyKnown: 1, foundByMfarm: 3, status: 'met' },
+        unattended: { status: 'not_measured', words: 'Fourteen days with no manual fix to the farm is the soak (P2-6, #315), not measured here.' },
+        weeksOfResults: 1,
+      };
+      seed({ name: 'ai', lens: 'missions' });
+      const sent = stubFetch({ '/v1/missions/targets': { targets: report }, '/v1/missions': { missions: [] } });
+      mod.state.ai.missions = { items: [], loaded: false, loading: false };
+      await mod.loadMissions();
+      assert.ok(sent.some((x) => x.url === '/v1/missions/targets'), 'the loader reads the report');
+      let text = textOf(mod.SCREENS.ai());
+      assert.match(text, /Shadow mode targets/);
+      assert.match(text, /Autonomy waits for 4 complete weeks of results in a row; this organisation has 1\./);
+      assert.match(text, /Drafted bugs approved \(at least 70%\)/);
+      assert.match(text, /67%, 2 of 3 · missed/);
+      assert.match(text, /1 of 1 · met/);
+      assert.match(text, /p50 20, p90 25 min · met/);
+      assert.match(text, /no budget agreed/);
+      assert.match(text, /This week/);
+      assert.match(text, /Bugs people missed, in the first 30 days of drafts: 3 of at least 3 \(4 approved, 1 was already known\)/);
+      assert.match(text, /the soak \(P2-6, #315\)/);
+      assert.match(text, /MFARM_MISSION_BUDGET_INR/);
+      assert.doesNotMatch(text, /undefined|NaN|null/);
+
+      // An approved bug in the Decided list: "We already knew this" sends the answer, and the report is read again.
+      seed({ name: 'ai', lens: 'approvals' });
+      const bug = approval({ id: 'ap-k', kind: 'bug', runId: null, bugDraftId: 'dr-k', actionClass: null, rule: 'finding:text_found',
+        request: { title: 'Total ignores the coupon' }, state: 'approved', scope: 'once', decidedByEmail: 'qa@example.org', decidedAt: new Date().toISOString() });
+      const decided = (alreadyKnown: boolean | null) => ({ items: [], recent: [bug], loaded: true, loading: false, busy: null,
+        drafts: { 'dr-k': { id: 'dr-k', title: 'Total ignores the coupon', alreadyKnown } } });
+      mod.state.ai.approvals = decided(null);
+      mod.state.ai.missions = { ...mod.state.ai.missions, targets: report };
+      const after = stubFetch({ '/v1/approvals': { approvals: [bug] }, '/v1/ai/bug-drafts?': { bugDrafts: [{ id: 'dr-k', title: 'Total ignores the coupon', alreadyKnown: true }] },
+        '/v1/ai/bug-drafts/dr-k': { bugDraft: { id: 'dr-k', kept: null, filed: null } }, '/v1/missions/targets': { targets: report } });
+      findByText(mod.SCREENS.ai(), 'We already knew this').click();
+      await settle();
+      const patch = after.find((x) => x.method === 'PATCH')!;
+      assert.equal(patch.url, '/v1/ai/bug-drafts/dr-k');
+      assert.deepEqual(patch.body, { alreadyKnown: true });
+      assert.ok(after.some((x) => x.url === '/v1/missions/targets'), 'the real-value count is read again');
+      text = textOf(mod.SCREENS.ai());
+      assert.match(text, new RegExp(mod.KNOWN_WORDS));
+      findByText(mod.SCREENS.ai(), 'No, it was new').click();
+      await settle();
+      assert.deepEqual(after.filter((x) => x.method === 'PATCH').at(-1)!.body, { alreadyKnown: false });
+    });
   });
 
   test('a run with no recording says why in words true on every farm — a passed run is not kept by default', () => {
