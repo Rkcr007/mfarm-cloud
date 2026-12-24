@@ -1954,6 +1954,10 @@ describe('an exploration as a mission, and every night (AI Explore E5.1)', () =>
     assert.equal(summary.meanScore, 6);
     assert.match(summary.headline, /2 personas explored this build: \d+ findings?, a mean score of 6\/10/);
     assert.equal(summary.previousBuild, null, 'the first build of the app has none before it');
+    // What it drafted (E5.2): a first night's findings are all new, and each waits for a person.
+    const drafts = (summary as unknown as { drafts: { new: number; repeats: number; waiting: number } }).drafts;
+    assert.ok(drafts.new >= 1 && drafts.repeats === 0 && drafts.waiting === drafts.new, JSON.stringify(drafts));
+    assert.match(summary.headline, new RegExp(`${drafts.new} new bug drafts?; ${drafts.waiting} waits? for a person in Approvals\\.$`));
   });
 
   test('a schedule starts one mission a night at its hour, on the newest build, and not again for the same build', async () => {

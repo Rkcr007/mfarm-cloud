@@ -78,3 +78,12 @@ test('what would be filed reads as an issue: title, evidence, steps, expected, a
     '_Drafted by an MFARM exploration and approved by a person._',
   ].join('\n'));
 });
+
+test('a nightly mission says what it drafted, and says nothing when it drafted nothing', async () => {
+  const { draftWords } = await import('../src/missions/explore.ts');
+  assert.equal(draftWords({ new: 0, repeats: 0, waiting: 0 }), '');
+  assert.equal(draftWords(undefined), '', 'a mission from before E5.2 has no count');
+  assert.equal(draftWords({ new: 1, repeats: 0, waiting: 1 }), ' 1 new bug draft; 1 waits for a person in Approvals.');
+  assert.equal(draftWords({ new: 2, repeats: 3, waiting: 2 }), ' 2 new bug drafts, 3 found again; 2 wait for a person in Approvals.');
+  assert.equal(draftWords({ new: 0, repeats: 2, waiting: 0 }), ' 2 found again; none waits for a person.');
+});
