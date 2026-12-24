@@ -9,4 +9,6 @@
   <item type="id" name="help" /><item type="id" name="new_item_title" /><item type="id" name="item_input" />
   <item type="id" name="save" /><item type="id" name="settings_title" /><item type="id" name="sort_az" />
   <item type="id" name="help_title" /><item type="id" name="help_body" />
+  <item type="id" name="card_title" /><item type="id" name="card_number" /><item type="id" name="receipt_title" />
+  <item type="id" name="receipt_card" />
 </resources>

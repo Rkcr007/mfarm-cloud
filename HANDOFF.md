@@ -6582,3 +6582,28 @@ when the feature is broken. See issues 37 and 38.
       drawn, and withholding the image would blind most diagnoses to protect a few.
     - Test: a card number in the log reaches the model as `•••• 4242`; without the mask the test fails.
 
+210. **A RELEASE BUILD KEEPS ITS SENSITIVE SCREENS FROM CAPTURE.** 2026-12-25. ADR-0068, Arc P1-9 (#307).
+     Migration 093.
+    - `secure_screens`: each app's sensitive screens, a deep link each, as configuration
+      (`PUT /v1/ai/secure-screens/:package`, or AI settings → Release check).
+    - `POST /v1/ai/release-checks { appId }` queues a `capture` run on that build. No model, no cost,
+      and an automation key may start it.
+    - `ai/capture-check.ts`: each screen is opened by its deep link and judged by rule.
+      - It is refused if the device errors, or if every box where the element tree says text is drawn
+        is one colour.
+      - It is captured if any of those boxes has more than one colour.
+      - It is not reached if the screen's words are missing.
+      - Any capture fails the run. No picture is kept.
+    - The benchmark app gained `pantry://card` (FLAG_SECURE) and `pantry://receipt` (no flag), for the
+      hardware run.
+    - Tests:
+      - `ai-capture.test.ts` (4, pure);
+      - a run in `ai-runs.test.ts` through the hub: one screen refused, one leaked, one landing on a
+        sign-in wall, then a refused screenshot;
+      - a console test that presses Save and Run.
+    - Mutations caught: every pixel counted as one colour; an error counted as refused before the tree
+      was checked.
+    - Not yet watched on Cuttlefish: which way the farm's devices refuse (an error, or a blanked
+      window). Starting the lab needs a signed-in operator (the API key cannot), so it waits for the
+      owner.
+

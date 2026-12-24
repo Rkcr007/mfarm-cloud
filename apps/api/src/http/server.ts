@@ -44,6 +44,7 @@ import { makeProxyRouter } from './proxy-router.ts';
 import { aiRoutes, aiTestRoutes } from './routes/ai.ts';
 import { aiSecretRoutes } from './routes/ai-secrets.ts';
 import { testAccountRoutes } from './routes/test-accounts.ts';
+import { releaseCheckRoutes } from './routes/release-checks.ts';
 import { aiPersonaRoutes } from './routes/ai-personas.ts';
 import { aiScreenMapRoutes } from './routes/ai-screen-map.ts';
 import { integrationRoutes } from './routes/integrations.ts';
@@ -746,6 +747,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
   await app.register(aiTestRoutes, { prefix: '/v1', aiModel: opts.aiModel });
   await app.register(aiSecretRoutes, { prefix: '/v1' });
   await app.register(testAccountRoutes, { prefix: '/v1' });
+  await app.register(releaseCheckRoutes, { prefix: '/v1', aiModel: opts.aiModel, aiModelId: opts.aiModelId });
   await app.register(aiPersonaRoutes, { prefix: '/v1' });
   await app.register(aiScreenMapRoutes, { prefix: '/v1' });
   await app.register(integrationRoutes, { prefix: '/v1' });

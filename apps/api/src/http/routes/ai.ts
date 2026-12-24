@@ -87,7 +87,7 @@ const RUN_COLUMNS = `r.id, r.prompt, r.profile, r.platform, r.region, r.app_ref,
  * `GET /v1/ai/tests/:id/prompt`), by the org that owns it. A task sent back still holding the mask
  * is refused — `refuseMaskedPrompt`.
  */
-function runJson(r: RunRow) {
+export function runJson(r: RunRow) {
   const secrets = secretsIn(r.prompt);
   return {
     id: r.id,
@@ -147,7 +147,7 @@ function runJson(r: RunRow) {
   };
 }
 
-async function readRun(orgId: string, id: string): Promise<RunRow> {
+export async function readRun(orgId: string, id: string): Promise<RunRow> {
   return withTenant(orgId, async (c) => (await c.query<RunRow>(
     `SELECT ${RUN_COLUMNS} FROM ai_runs r LEFT JOIN users u ON u.id = r.created_by WHERE r.org_id = $1 AND r.id = $2`,
     [orgId, id],

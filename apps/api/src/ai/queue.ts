@@ -39,6 +39,8 @@ export interface QueueInput {
   crawl?: { stallCalls: number } | null;
   /** An exploration's setup (E4.5, migration 084), applied before the persona's first step. */
   setup?: RunSetup | null;
+  /** A release check (ADR-0068, migration 093): `screens` sensitive screens, one step each, judged by rule. */
+  capture?: { screens: number } | null;
 }
 
 /**
@@ -103,7 +105,7 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
   // An exploration's budget is its brief's (ADR-0064 §3), never more than a map's; a task's is its profile's.
   // A crawl's steps are a robot's, free but for the device's time (E3.3).
   const ceiling = input.crawl ? CRAWL_MAX_STEPS : input.explore ? EXPLORE_BUDGET.map : spec.stepCap;
-  const stepCap = Math.min(input.stepCap ?? (input.crawl ? CRAWL_BUDGET
+  const stepCap = input.capture ? Math.max(1, input.capture.screens) : Math.min(input.stepCap ?? (input.crawl ? CRAWL_BUDGET
     : input.explore ? exploreBudget(input.explore.brief) : spec.stepCap), ceiling);
   const platform = input.platform ?? 'android';
   const region = await resolveRegion(orgId, platform, input.region);
@@ -117,7 +119,8 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
     // So is a crawl: the robot needs no model, and one that is down only leaves its stalled forms unhanded.
     // And since E4.1, a route needs no model configured at all: a farm with no key still runs the bugs
     // it keeps as tests, and a route gone stale ends saying nothing could take over.
-    const replayable = input.crawl && (r.blocking === 'model' || r.blocking === 'configured') ? true
+    // A release check (ADR-0068) calls no model ever, so neither a model that is down nor none configured stops it.
+    const replayable = (input.crawl || input.capture) && (r.blocking === 'model' || r.blocking === 'configured') ? true
       : (r.blocking === 'model' || r.blocking === 'configured') && input.aiTestId
         ? Boolean(await latestPlan(orgId, input.aiTestId, input.prompt, platform))
         : false;
@@ -137,7 +140,7 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
   // part-way is allowed to start and stops cleanly at the call that would overspend.
   // A crawl is let through: its robot is free, and each call it would hand to the model is asked then.
   const { spentInr, budgetInr } = await spendThisMonth(orgId);
-  if (!input.crawl && !freeUntilTakeover && spentInr + estimateInr(profile, aiModelId()) > budgetInr) {
+  if (!input.crawl && !input.capture && !freeUntilTakeover && spentInr + estimateInr(profile, aiModelId()) > budgetInr) {
     throw conflict('ai_budget_exhausted',
       `This organisation has spent ${AI_CURRENCY}${spentInr} of its ${AI_CURRENCY}${budgetInr} monthly AI budget. `
       + 'Raise the budget or wait for next month.');
@@ -153,7 +156,7 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
                (SELECT t.device_settings FROM ai_tests t WHERE t.id = $9)) RETURNING id`,
       [orgId, input.createdBy ?? null, input.prompt.trim(), profile, platform,
        region, input.appRef ?? null, stepCap, input.aiTestId ?? null, input.trigger ?? 'manual', input.missionId ?? null,
-       input.crawl ? 'crawl' : input.explore ? 'explore' : 'task', input.explore?.brief ?? null,
+       input.capture ? 'capture' : input.crawl ? 'crawl' : input.explore ? 'explore' : 'task', input.explore?.brief ?? null,
        input.explore ? JSON.stringify(input.explore.persona) : null, input.crawl ? input.crawl.stallCalls : null,
        input.setup ? JSON.stringify(input.setup) : null],
     );

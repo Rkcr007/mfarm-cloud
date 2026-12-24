@@ -34,7 +34,7 @@ export const SETUP_MAX_FILE_BYTES = 256 * 1024;
 const PERMISSION = /^android\.permission\.[A-Z][A-Z0-9_]{1,80}$/;
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,79}$/;
 /** A URL with a scheme: `https://…`, `pantry://item/4`. Never `javascript:` or `file:`. */
-const DEEP_LINK = /^(?!javascript:|file:|content:|intent:)[a-z][a-z0-9+.-]{1,30}:\/\/\S{1,480}$/i;
+export const DEEP_LINK = /^(?!javascript:|file:|content:|intent:)[a-z][a-z0-9+.-]{1,30}:\/\/\S{1,480}$/i;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /** The request body's shape, for Fastify. */

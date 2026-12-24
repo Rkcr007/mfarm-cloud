@@ -14,5 +14,22 @@
     <activity android:name=".AddItemActivity" android:exported="false" />
     <activity android:name=".SettingsActivity" android:exported="false" />
     <activity android:name=".HelpActivity" android:exported="false" />
+    <!-- The release check's two screens (ADR-0068): not planted bugs, and reached only by deep link. -->
+    <activity android:name=".CardActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="pantry" android:host="card" />
+      </intent-filter>
+    </activity>
+    <activity android:name=".ReceiptActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="pantry" android:host="receipt" />
+      </intent-filter>
+    </activity>
   </application>
 </manifest>

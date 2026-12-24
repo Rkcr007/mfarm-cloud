@@ -261,6 +261,8 @@ function aiState(over: Record<string, unknown> = {}) {
     secretForm: { name: '', value: '', busy: false },
     accountPools: { items: [], loaded: true, loading: false },
     poolForm: { name: '', names: '', busy: false },
+    secureScreens: { items: [], loaded: true, loading: false },
+    releaseForm: { app: '', lines: '', build: '', busy: false },
     accountForm: null,
     tests: [{
       id: 'aitest-1', name: 'Checkout smoke', prompt: 'Add a shirt and check out', profile: 'flash', platform: 'android',
@@ -8774,6 +8776,47 @@ describe('the AI testing screen', () => {
       const line = textOf(mod.aiModelCallsLine({ model: 'claude-opus-5', promptFingerprint: 'f561f5defba4f7f6' }, det)).trim();
       assert.equal(line, '2 model calls · 2,400 tokens in, 160 out · ₹4.32 · 4.1 s waiting on the model · answered by claude-opus-5, fallback-model-x · prompt f561f5de');
       assert.equal(mod.aiModelCallsLine({ model: 'replay' }, { steps: [step(1, 'replay', 0, 0, null)] }), null, 'a replay called no model');
+    });
+
+    // ADR-0068: the release check. A made-up app; no real screens or links.
+    test('release check: an app\'s screens are written one a line, sent as the farm takes them, and a build is checked by name', async () => {
+      seed({ name: 'ai', lens: 'secrets' });
+      const LISTED = [{ appPackage: 'com.example.shop', platform: 'android', screens: [
+        { name: 'Saved card', deepLink: 'shop://wallet/card', shows: 'Saved card' }, { name: 'Enter code', deepLink: 'shop://otp', shows: null }] }];
+      mod.state.ai.secureScreens = { items: LISTED, loaded: true, loading: false };
+      const tree = mod.SCREENS.ai();
+      const text = textOf(tree);
+      assert.match(text, /Release check: screens that must not be captured/);
+      assert.match(text, /It fails if any screen can be captured\. No model is used, and no picture is kept\./);
+      assert.match(text, /Saved card, Enter code/);
+
+      assert.deepEqual(mod.screenLines('Saved card | shop://wallet/card | Saved card\n\n Enter code|shop://otp '), { error: null, screens: [
+        { name: 'Saved card', deepLink: 'shop://wallet/card', shows: 'Saved card' }, { name: 'Enter code', deepLink: 'shop://otp', shows: null }] });
+      assert.match(mod.screenLines('Saved card').error, /Line 1: write the screen's name, a \|, then its deep link/);
+      assert.match(mod.screenLines('Card | javascript:alert(1)').error, /is not a deep link/);
+
+      // Edit fills the form from what is listed, and Save sends it back as the farm takes it.
+      findByText(tree, 'Edit').click();
+      assert.equal(mod.state.ai.releaseForm.lines, 'Saved card | shop://wallet/card | Saved card\nEnter code | shop://otp');
+      const sent: { url: string; method: string; body: any }[] = [];
+      (globalThis as any).fetch = async (url: string, init: { method?: string; body?: string } = {}) => {
+        sent.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+        const answer = String(url).endsWith('/v1/ai/secure-screens') ? { apps: LISTED }
+          : String(url).endsWith('/v1/ai/release-checks') ? { aiRun: { id: 'run-1' } } : { ok: true };
+        return { ok: true, status: 200, text: async () => JSON.stringify(answer) };
+      };
+      findByText(mod.SCREENS.ai(), 'Set screens').click();
+      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0));
+      const put = sent.find((x) => x.method === 'PUT')!;
+      assert.deepEqual([put.url, put.body], ['/v1/ai/secure-screens/com.example.shop', { screens: LISTED[0]!.screens }]);
+
+      mod.state.ai.releaseForm = { ...mod.state.ai.releaseForm, build: 'com.example.shop@2.4.0' };
+      findByText(mod.SCREENS.ai(), 'Run release check').click();
+      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0));
+      const post = sent.find((x) => x.method === 'POST')!;
+      assert.deepEqual([post.url, post.body], ['/v1/ai/release-checks', { appId: 'com.example.shop@2.4.0' }]);
     });
 
     test('a run says which account it signed in as, and why it stopped when none was free', () => {

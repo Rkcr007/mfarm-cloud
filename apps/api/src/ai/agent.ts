@@ -239,7 +239,9 @@ export type StopReason =
   /** An exploration's setup could not be applied before its first step (E4.5, runner.ts). */
   | 'setup_failed'
   /** Every account of a test-account pool the task names stayed in use, or the pool has none (ADR-0066). */
-  | 'no_account';
+  | 'no_account'
+  /** A release check could not judge one of its screens: not reached, or a picture it cannot read (ADR-0068). */
+  | 'not_judged';
 
 export type AgentOutcome =
   /**
