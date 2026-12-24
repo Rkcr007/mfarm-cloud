@@ -486,3 +486,40 @@ describe('an exploration that starts set up (E4.5)', () => {
     assert.doesNotMatch(page, /Never passed/, 'a test with no route cannot sign in: a setup never calls the AI');
   });
 });
+
+describe('two builds compared (E4.3)', () => {
+  test('choosing a build to compare with loads both the map diff and the explorations side by side, each problem marked', async () => {
+    const asked: string[] = [];
+    (globalThis as unknown as { fetch: unknown }).fetch = (url: string) => {
+      const u = String(url);
+      asked.push(u.split('?')[0]!);
+      const body = u.startsWith('/v1/ai/screen-map/diff') ? { changed: [], added: [], notReached: [], same: [], aim: null, note: null }
+        : u.startsWith('/v1/ai/compare') ? {
+          base: 'b1', build: 'b2', counts: { new: 1, gone: 1, both: 0 },
+          personas: [{ persona: 'Layla', base: { id: 'r1', status: 'explored', score: 4, findings: 1, screens: 3 }, build: { id: 'r2', status: 'explored', score: 7, findings: 1, screens: 4 }, scoreChange: 3 }],
+          groups: [{ id: 'f2', change: 'new', base: [], build: ['f2'] }, { id: 'f1', change: 'gone', base: ['f1'], build: [] }],
+          findings: [{ id: 'f1', title: 'Totals cut off', persona: 'Layla', aiRunId: 'r1', stepN: 1, screenshotUrl: '/x' },
+            { id: 'f2', title: 'Crash opening the basket', persona: 'Layla', aiRunId: 'r2', stepN: 1, screenshotUrl: '/y' }],
+        } : u.startsWith('/v1/ai/screen-map?') ? { build: 'b2', appPackage: 'p', runs: 0, screens: [], moves: [], lanes: [], unreached: {}, merges: [] }
+        : u.startsWith('/v1/ai/findings') ? { findings: [], groups: [] } : u.startsWith('/v1/ai/runs') ? { aiRuns: [] } : u.startsWith('/v1/ai/tests') ? { aiTests: [] } : { aiPersonas: [] };
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+    };
+    fresh({ name: 'ai' });
+    mod.state.apps = [{ id: 'b1', packageName: 'p', versionName: '1.0', platform: 'android' }, { id: 'b2', packageName: 'p', versionName: '1.1', platform: 'android' }];
+    mod.state.route = { name: 'ai', id: null, lens: 'explore', intent: { build: 'b2' } };
+    mod.state.ai.personas = { items: [], loaded: false, loading: false };
+    mod.state.ai.explore = { form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
+      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [],
+      diff: { build: null, base: null, data: null, loading: false, failed: false } };
+    await mod.loadAiMapDiff('b2', 'b1');
+    assert.ok(asked.includes('/v1/ai/compare') && asked.includes('/v1/ai/screen-map/diff'));
+    const page = textOf(mod.SCREENS.ai());
+    assert.match(page, /Compared with 1\.0/);
+    assert.match(page, /1 new · 1 gone · 0 on both/);
+    assert.match(page, /4\/10 · 1 finding · 3 screens/);
+    assert.match(page, /\+3/);
+    assert.match(page, /new\s*Crash opening the basket/);
+    assert.match(page, /gone\s*Totals cut off/);
+  });
+});

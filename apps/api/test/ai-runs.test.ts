@@ -2230,6 +2230,38 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     }
   });
 
+  test('two builds, the same persona, one table: scores side by side and each problem new, gone or on both (E4.3)', async () => {
+    await resetFleet();
+    await seedDevice(); await seedDevice();
+    await canExplore();
+    const ids: string[] = [];
+    for (const [i, title] of [[1, 'Totals cut off in checkout'], [2, 'Crash opening the basket']] as const) {
+      const up = await upload('dev.mfarm.ai.compare');
+      const build = (up.json() as { app: { id: string } }).app.id;
+      ids.push(build);
+      scripts.set('You are Layla, on brief “explore”', [{ tools: [
+        { tool: 'report_issue', input: { title, severity: 'major', expected: 'fine', actual: 'broken', why: 'seen' } },
+        { tool: 'end_exploration', input: { summary: `Build ${i}.`, score: i === 1 ? 4 : 7, why: 'done' } },
+      ] }]);
+      const r = await startRun({ mode: 'explore', persona: 'builtin:layla', appId: build });
+      assert.equal((await settleDoingActions(r.body.aiRun.id)).aiRun.status, 'explored');
+    }
+    const [base, build] = ids as [string, string];
+    const res = await app.inject({ method: 'GET', url: `/v1/ai/compare?build=${build}&base=${base}`, headers: auth(keyA) });
+    assert.equal(res.statusCode, 200, res.body);
+    const c = res.json() as { personas: Array<{ persona: string; base: { score: number }; build: { score: number }; scoreChange: number }>;
+      groups: Array<{ id: string; change: string; base: string[]; build: string[] }>; findings: Array<{ id: string; title: string }>; counts: Record<string, number> };
+    assert.deepEqual(c.personas.map((p) => [p.persona, p.base.score, p.build.score, p.scoreChange]), [['Layla', 4, 7, 3]]);
+    const title = (g: { id: string }) => c.findings.find((x) => x.id === g.id)!.title;
+    assert.deepEqual(c.groups.map((g) => [g.change, title(g)]), [
+      ['new', 'Crash opening the basket'], ['gone', 'Totals cut off in checkout'], ['both', 'Text left in English under ar-EG'],
+    ], 'code\'s own check found on both builds is one problem');
+    assert.deepEqual(c.counts, { new: 1, gone: 1, both: 1 });
+    // Two apps, or one build with itself, are not a comparison; another org reads nothing.
+    assert.equal((await app.inject({ method: 'GET', url: `/v1/ai/compare?build=${build}&base=${build}`, headers: auth(keyA) })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'GET', url: `/v1/ai/compare?build=${build}&base=${base}`, headers: auth(keyB) })).statusCode, 404);
+  });
+
   test('the screen map of a build is drawn from its runs’ steps, a person can merge two cards and split them (E3.1), and two builds of one app are diffed (E3.2)', async () => {
     await resetFleet();
     await canExplore();
