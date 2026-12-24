@@ -36,7 +36,12 @@ export function explorerPromptParts(): Record<string, unknown> {
   };
 }
 
-/** The first 16 hex characters of the parts' SHA-256: enough to tell prompts apart, short enough to read. */
+/**
+ * The first 16 hex characters of the parts' SHA-256: enough to tell prompts apart, short enough to
+ * read. The prompts are code, so one process has one: computed once, then every run reads it (P0-6).
+ */
+let fingerprint: string | null = null;
 export function explorerFingerprint(): string {
-  return createHash('sha256').update(JSON.stringify(explorerPromptParts())).digest('hex').slice(0, 16);
+  fingerprint ??= createHash('sha256').update(JSON.stringify(explorerPromptParts())).digest('hex').slice(0, 16);
+  return fingerprint;
 }

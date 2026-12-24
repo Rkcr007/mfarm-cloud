@@ -571,6 +571,28 @@ export const integrationDead = c(
     'expected in a tool that will not appear without someone acting.',
   ['provider', 'category'],
 );
+/**
+ * MODEL CALLS (ADR-0061 §4, Arc P0-6 #295), by the model that answered: a fallback's model shows as its
+ * own series. Model ids are the farm's configured models and what their providers answer with, so
+ * the label is bounded by configuration; an id is cut at 60 characters. Counted where the runner
+ * records a billed step, so these and the ledger (`ai_steps`) cannot disagree on what was called.
+ */
+export const modelCalls = c(
+  'mfarm_ai_model_calls_total',
+  'Model calls by AI runs, by the model that answered, and whether the call answered (`ok`) or failed (`failed`: the run stopped on `model_error`).',
+  ['model', 'outcome'],
+);
+export const modelCallDuration = registry.register(
+  new Histogram('mfarm_ai_model_call_seconds', 'Time one model call took, waiting on the provider alone (not the action that followed).', ['model'],
+    [0.5, 1, 2, 4, 8, 15, 30, 60, 120]),
+);
+export const modelTokens = c(
+  'mfarm_ai_model_tokens_total',
+  'Tokens model calls read and wrote, by model and kind (input, output, cache_read, cache_write).',
+  ['model', 'kind'],
+);
+export const modelLabel = (model: string) => String(model || 'unknown').slice(0, 60);
+
 export const integrationCallDuration = registry.register(
   new Histogram('mfarm_integration_call_duration_seconds', 'Time one call to a tool took.', ['provider'],
     [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]),

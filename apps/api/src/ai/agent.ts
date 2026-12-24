@@ -116,6 +116,11 @@ export interface StepRecord {
   billed: boolean;
   startedAt: Date;
   durationMs: number;
+  /**
+   * The model call's own latency (P0-6 #295): `durationMs` of an acting step includes the action. Set
+   * only on the step that carried the call's cost, so a run's sum is the time spent waiting on models.
+   */
+  modelMs?: number | null;
   /** What the screen this step decided on shows without a model (ADR-0064 §4): its signature, novelty, a11y, crash. */
   signals?: StepSignals | null;
 }
@@ -697,7 +702,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
     content: Anthropic.Beta.BetaContentBlockParam[],
     withTools: boolean,
     strong = false,
-  ): Promise<{ message: Anthropic.Beta.BetaMessage; startedAt: Date; t0: number } | AgentOutcome> => {
+  ): Promise<{ message: Anthropic.Beta.BetaMessage; startedAt: Date; t0: number; modelMs: number } | AgentOutcome> => {
     if (calls >= cap) return stop('step_cap', `Stopped after ${cap} AI turns without a verdict.`);
     const blocked = await sink.beforeStep(calls + 1);
     if (blocked) {
@@ -725,7 +730,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       calls--; // a call that never returned was not billed and did not happen
       return stop('model_error', modelFailureWords(err));
     }
-    return { message, startedAt, t0 };
+    return { message, startedAt, t0, modelMs: Date.now() - t0 };
   };
 
   const usage = (m: Anthropic.Beta.BetaMessage) => ({
@@ -973,7 +978,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       phase: 'plan', thought: plan, action: null, result: null,
       screenshotB64: first.screenshotB64 || null, elementCount: first.elements.length, signals: first.signals,
       usage: usage(r.message), model: servedBy(r.message, modelId), billed: true,
-      startedAt: r.startedAt, durationMs: Date.now() - r.t0,
+      startedAt: r.startedAt, durationMs: Date.now() - r.t0, modelMs: r.modelMs,
     });
     if (r.message.stop_reason === 'refusal') return stop('model_refused', 'The model declined this task.');
   }
@@ -1054,7 +1059,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
         phase, thought: thoughtText || null, action: null,
         result: m.stop_reason === 'refusal' ? 'the model declined' : 'no action chosen',
         screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length, signals: obs.signals,
-        usage: usage(m), model: servedBy(m, modelId), billed: true, startedAt: r.startedAt, durationMs: Date.now() - r.t0,
+        usage: usage(m), model: servedBy(m, modelId), billed: true, startedAt: r.startedAt, durationMs: Date.now() - r.t0, modelMs: r.modelMs,
       });
       if (m.stop_reason === 'refusal') return stop('model_refused', 'The model declined to continue this task.');
       history.push(`${n}. (no action) ${thoughtText.slice(0, 160)}`);
@@ -1130,7 +1135,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
           action: { tool: use.name, input: hideAll(input) as Record<string, unknown>, target: null, screen, ...(evidence ? { evidence } : {}) }, result,
           screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length, signals: obs.signals,
           usage: first ? usage(m) : { ...NO_USAGE }, model: servedBy(m, modelId), billed: first,
-          startedAt, durationMs: Date.now() - t0,
+          startedAt, durationMs: Date.now() - t0, modelMs: first ? r.modelMs : null,
         });
         history.push(line);
         if (outcome) return outcome;
@@ -1219,7 +1224,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
         action: { tool: use.name, input: hideAll(input) as Record<string, unknown>, target, screen, ...policyOf(verdict) }, result,
         screenshotB64: current.screenshotB64 || null, elementCount: current.elements.length, signals: current.signals,
         usage: first ? usage(m) : { ...NO_USAGE }, model: servedBy(m, modelId), billed: first,
-        startedAt, durationMs: Date.now() - t0,
+        startedAt, durationMs: Date.now() - t0, modelMs: first ? r.modelMs : null,
       });
       history.push(`${n}. ${describeAction(use.name, input, obs.elements)} — ${reason} → ${result}`);
       if (outcome) return outcome;
