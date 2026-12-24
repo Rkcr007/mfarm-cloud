@@ -318,7 +318,7 @@ Tracked on GitHub as #396 (label `explore`); the open model decision is #397.
 | ID | Task | Issue | Status | PR | Farm evidence |
 |---|---|---|---|---|---|
 | E0.1 | ADR-0064: exploration runs and device profiles | #398 | Merged | this PR | Docs only; its "Measured" section waits for E0.2 |
-| E0.2 | Hardware spike: profile settings apply and revert on Cuttlefish | #399 | Planned | | |
+| E0.2 | Hardware spike: profile settings apply and revert on Cuttlefish | #399 | Shipped | #423 | 2026-12-24 on `cf-1`: font, theme, contrast, app locale and screen size applied in under 160 ms, seen live by Settings, all undone by powerwash (READY 43 s after release). System locale cannot be set live. Snapshot mode not measured |
 | E0.3 | Planted-bug benchmark app + scorer + baseline | #400 | Planned | | |
 | E1.1 | a11y check on every step | #401 | Planned | | |
 | E1.2 | Screen signature + loop rule | #402 | Planned | | |

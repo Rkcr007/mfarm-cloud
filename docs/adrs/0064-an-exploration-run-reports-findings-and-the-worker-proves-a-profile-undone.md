@@ -79,8 +79,8 @@ Stored on the step (`ai_steps.signals`, migration 076), for task runs too:
 - **Novelty.** Whether this exact content (kinds and texts) was seen before in this run.
 - **Accessibility.** Two rules:
   - a control with no name: tappable, with no text and no label of its own or inside it;
-  - a touch target under 48 dp on Android (pixels × 160 ÷ the device's density, read once through
-    `mobile: deviceInfo`) or under 44 pt on iOS.
+  - a touch target under 48 dp on Android (pixels × 160 ÷ the device's density, from the session's
+    `deviceScreenDensity`, else `mobile: deviceInfo`) or under 44 pt on iOS.
   Elements cut by the screen's edge, containers larger than a third of the screen, the keyboard and
   system UI are skipped.
 - **Crash or ANR.** Two signals:
@@ -102,8 +102,8 @@ A profile is `{ locale, fontScale, theme, highContrast, displaySize?, network?, 
   its share link say which profile the device had.
 - **Applied by the worker**, before the grant opens the session. The worker is the one trusted
   process with `adb` to the device (ADR-0003, ADR-0004).
-- **Only on a device whose reset restores system settings.** That means Cuttlefish in `snapshot` or
-  `powerwash` reset mode. A physical or BYO phone's reset only undoes what the session installed
+- **Only on a device whose reset restores system settings.** That means Cuttlefish in `powerwash` reset
+  mode, measured below. `snapshot` mode joins once it is measured too. A physical or BYO phone's reset only undoes what the session installed
   (ADR-0012), so it is refused a profile with a reason. That stays true until a revert is proven on
   such a phone.
 - **Read back after it is applied.** A setting that did not take fails the allocation before the
@@ -164,8 +164,38 @@ and model change is judged by (Arc P2-3).
 - Explore results are only as good as the model's reading of screenshots. The benchmark makes that a
   number, and a cheaper model's loss of recall visible before it is shipped.
 
-## Measured (E0.2, #399)
+## Measured (E0.2, #399), 2026-12-24 on `mfarm-cloud`
 
-To be added from the hardware spike, before any code in E2.1 relies on it: each setting's apply
-command, read-back, time, whether the app sees it without a restart, and whether a powerwash returns
-it to its default. Snapshot reset is recorded as measured or not measured, never assumed.
+Cuttlefish, Android 17 (API 37, build 17087704), device `cf-1` (`127.0.0.1:6520`), in a real hub
+session opened with the farm's key. Every command was run by `adb` on the device host, as the worker
+would. The app checked was Settings, through the same session.
+
+| Setting | Applied with | Time | Read back | Seen by the app without a restart | After powerwash |
+|---|---|---|---|---|---|
+| Font scale 2.0 | `settings put system font_scale 2.0` | 47 ms | `2.0` | Yes: median text height 38 → 95 px | `1.0` |
+| Dark theme | `cmd uimode night yes` | 110 ms | `Night mode: yes` | Yes | `no` |
+| High-contrast text | `settings put secure high_text_contrast_enabled 1` | 138 ms | `1` | Yes (outlined text) | `null` (off) |
+| App locale ar-EG | `cmd locale set-app-locales <pkg> --locales ar-EG` | 100 ms | `[ar-EG]` | Yes: Arabic, laid out right to left | `[]` |
+| Tablet screen | `wm size 1600x2560` + `wm density 320` | 154 + 142 ms | override shown; `mobile: deviceInfo` reports `1600x2560`, 320 | Yes | physical `720x1348`, 280 |
+| Network off | `svc wifi disable` + `svc data disable` | 51 + 52 ms | `ping`: "Network is unreachable" | n/a | re-enabled by hand in the spike; the reset left `wifi_on=0 mobile_data=1`, its defaults |
+| System locale | `cmd locale set-system-locales` | — | **Unknown command** on this build. `settings put system system_locales ja-JP` writes the setting, but `mobile: deviceInfo` still reports `en_US` | No | `null` |
+
+What this decides for E2.1:
+
+- **The locale is the app's, not the system's.** Per-app locale is the one that works live on this
+  build, and it is scoped to the app under test, so the system UI stays in English. The worker
+  applies it after the build is installed: it names a package.
+- **Everything else is applied before the session opens, never during it.** `wm size` changed the
+  screen under a live session; the agent reads the window size once, at the start of a run.
+- **Read-back works for every setting**, so §5's "a setting that did not take fails the allocation"
+  is implementable as written.
+- **Powerwash undid all of it.** Release at 00:13:38 UTC, the worker's reset began at 00:13:45, and
+  the device was `READY` at 00:14:28. **Snapshot reset was not measured.** The lab runs
+  `CF_RESET_MODE=powerwash`, and neither device had a snapshot. Until it is measured, a profile is
+  allowed only on a device in powerwash mode.
+- **"Flaky network" is not a device setting.** `svc` gives on and off only. Intermittent loss needs
+  shaping on the host and is left out of the first profile.
+- **The density needs no extra call.** The hub's session answer carries Appium's
+  `deviceScreenDensity` (280 here), and `mobile: deviceInfo` answers too.
+- Found on the way: Android 17's own Settings leaves "Sleeping" in English on its Arabic Modes row.
+  This is the kind of string the cross-persona translation check (§4, E3.4) is meant to find.
