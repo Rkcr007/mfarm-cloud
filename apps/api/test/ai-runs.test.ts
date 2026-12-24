@@ -2256,6 +2256,34 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     }
   });
 
+  test('a build of the benchmark is scored against its answer key: found, missed, by whom, and what matched nothing (E0.3)', async () => {
+    await resetFleet();
+    await seedDevice(); await seedDevice();
+    await canExplore();
+    const buildId = (await upload('dev.mfarm.bench')).json().app.id as string;
+    scripts.set('You are Layla, on brief “explore”', [
+      { tool: 'report_issue', input: { title: 'App crashes when creating an account without a name', severity: 'critical', expected: 'An error', actual: 'Log in', why: 'seen' } },
+      { tool: 'report_issue', input: { title: 'The logo colour is odd', severity: 'suggestion', expected: 'Blue', actual: 'Log in', why: 'seen' } },
+      { tool: 'end_exploration', input: { summary: 'One crash.', score: 3, why: 'done' } },
+    ]);
+    const run = await settleDoingActions((await startRun({ mode: 'explore', persona: 'builtin:layla', appId: buildId })).body.aiRun.id);
+    assert.equal(run.aiRun.status, 'explored', JSON.stringify(run.aiRun));
+    const res = await app.inject({ method: 'GET', url: `/v1/ai/bench?build=${buildId}`, headers: auth(keyA) });
+    assert.equal(res.statusCode, 200, res.body);
+    const b = res.json();
+    assert.equal(b.planted, 13);
+    assert.ok(b.matched.some((m: { bug: string }) => m.bug === 'B01'), 'the crash on an empty name is B01');
+    assert.ok(!b.missed.some((m: { bug: string }) => m.bug === 'B01'));
+    assert.ok(b.unmatched.length >= 1, 'the logo finding matched nothing planted');
+    assert.equal(b.screenChecked, false);
+    const mine = b.runs.find((r: { aiRunId: string }) => r.aiRunId === run.aiRun.id);
+    assert.deepEqual([mine.persona, mine.found >= 1], ['Layla', true]);
+    // Another app has no key; another org's build is not found.
+    const other = (await upload('dev.mfarm.ai.notbench')).json().app.id as string;
+    assert.equal((await app.inject({ method: 'GET', url: `/v1/ai/bench?build=${other}`, headers: auth(keyA) })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'GET', url: `/v1/ai/bench?build=${buildId}`, headers: auth(keyB) })).statusCode, 404);
+  });
+
   test('one report, two personas: each one’s answer is code’s from its tries, kept on the run, and refused for any other brief (E4.2)', async () => {
     await resetFleet();
     await seedDevice(); await seedDevice(); await seedDevice();

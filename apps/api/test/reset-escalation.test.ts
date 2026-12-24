@@ -363,7 +363,9 @@ describe('the reset budget', () => {
 
   test('every attempt is recorded with its own timestamp, and the last one says it escalated', async () => {
     const { deviceId } = await freshCleaningDevice();
-    const before = new Date();
+    // The rows are stamped by the database's clock, which runs in another machine (Docker's VM) and
+    // can lag this one by milliseconds: a strict >= against our own clock failed a full run for that alone.
+    const before = new Date(Date.now() - 5_000);
     for (let i = 0; i < 3; i++) await tickAfterTimeout(deviceId);
 
     const rows = await ledger(deviceId);

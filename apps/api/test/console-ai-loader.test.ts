@@ -251,6 +251,30 @@ describe('AI Explore (E2.5): the lens LOADS what it shows', () => {
     assert.equal(findByText(tree, 'step 9', 'a').getAttribute('href'), '#/ai/air-2?step=9');
   });
 
+  test('a build of the benchmark shows its score: found of planted, by run, and what was missed (E0.3)', async () => {
+    arrive('b1');
+    mod.state.ai.schedules = { items: [], loaded: true, loading: false };
+    mod.state.ai.bench = null;
+    mod.state.apps = [{ id: 'b1', packageName: 'dev.mfarm.bench', versionName: '1.0', platform: 'android' }];
+    mod.SCREENS.ai();
+    take('/v1/ai/bench?build=b1').answer({ build: 'b1', app: 'dev.mfarm.bench', recall: 2 / 13, found: 2, planted: 13, screenChecked: false,
+      matched: [], missed: [{ bug: 'B03', title: 'Settings icon has no name', kind: 'a11y' }], unmatched: ['f9'],
+      runs: [{ aiRunId: 'air-l', persona: 'Layla', mode: 'explore', status: 'explored', recall: 2 / 13, found: 2, findings: 3 }] });
+    await settle();
+    const tree = mod.SCREENS.ai();
+    const text = textOf(tree);
+    assert.match(text, /Benchmark/);
+    assert.match(text, /2 of 13 planted bugs found\./);
+    assert.match(text, /15%/);
+    assert.match(text, /The screen is not checked/);
+    assert.match(text, /B03 Settings icon has no name/);
+    assert.match(text, /1 finding matched nothing planted/);
+    assert.equal(findByText(tree, 'Layla', 'a').getAttribute('href'), '#/ai/air-l');
+    // Any other app: no card, and nothing asked.
+    mod.state.apps = [{ id: 'b1', packageName: 'com.example.other', versionName: '1.0', platform: 'android' }];
+    assert.doesNotMatch(textOf(mod.SCREENS.ai()), /planted bugs/);
+  });
+
   test('the Explore tab reads the app\'s nightly schedule, and saves one from the form\'s personas and brief (E5.1)', async () => {
     arrive('b1');
     // An earlier test's schedules request was never answered: this one starts from none.

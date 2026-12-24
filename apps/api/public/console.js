@@ -13754,6 +13754,47 @@ export function aiReproduceCard(build) {
 }
 
 /**
+ * THE BENCHMARK, SCORED (E0.3 → E5.3): on a build of the planted-bug app, how many of its planted
+ * bugs the explorations found, by whom, and which they missed — read from the farm, the same answer
+ * key the plan's tracker scores by. Any other app has no key, and no card.
+ */
+const BENCH_APP = 'dev.mfarm.bench';
+
+export async function loadAiBench(build) {
+  state.ai.bench = { build, data: null, loading: true };
+  try {
+    const data = await api(`/v1/ai/bench?build=${encodeURIComponent(build)}`);
+    if (state.ai.bench?.build === build) state.ai.bench = { build, data, loading: false };
+  } catch (e) {
+    if (state.ai.bench?.build === build) state.ai.bench = { build, data: null, loading: false, failed: e.message || true };
+  }
+  scheduleRender();
+}
+
+function aiBenchCard(build) {
+  const app = state.apps.find((a) => a.id === build);
+  if (app?.packageName !== BENCH_APP) return null;
+  const b = state.ai.bench;
+  if (b?.build !== build) { void loadAiBench(build); return null; }
+  const d = b.data;
+  if (!d || typeof d.found !== 'number') {
+    return card('Benchmark', {}, h('p', { class: 'caption', text: b.loading ? 'Scoring…' : 'Could not score this build.' }));
+  }
+  return card('Benchmark', { aside: h('span', { class: 'caption', text: `${Math.round(d.recall * 100)}%` }) },
+    h('p', { text: `${d.found} of ${d.planted} planted bugs found.` }),
+    h('p', { class: 'caption', text: 'Scored on each finding’s words against the benchmark’s answer key. The screen is not checked, so this can only read higher than a strict score.' }),
+    (d.runs || []).length ? h('table', { class: 'table mt-sm' },
+      h('thead', {}, h('tr', {}, ['Run', 'Found', 'Findings'].map((t) => h('th', { text: t })))),
+      h('tbody', {}, d.runs.map((r) => h('tr', {},
+        h('td', {}, h('a', { href: `#/ai/${r.aiRunId}`, text: r.persona || (r.mode === 'crawl' ? 'The crawler' : 'A run') })),
+        h('td', { text: `${r.found} of ${d.planted}` }),
+        h('td', { text: String(r.findings) }))))) : null,
+    d.missed?.length ? h('p', { class: 'caption mt-sm' }, h('span', { class: 'micro', text: 'Missed ' }),
+      d.missed.map((m) => `${m.bug} ${m.title}`).join(' · ')) : null,
+    d.unmatched?.length ? h('p', { class: 'caption', text: `${d.unmatched.length} finding${d.unmatched.length === 1 ? '' : 's'} matched nothing planted: a real bug nobody planted, or a false finding. They are in Findings below.` }) : null);
+}
+
+/**
  * EVERY NIGHT (E5.1): an app's schedule, which explores its newest build once a day at an hour (UTC),
  * as a mission, with the personas and brief it was saved with. Saved from the Start form's choices:
  * the personas picked there, and an explore, improve or map brief (a nightly has nothing to reproduce).
@@ -13937,6 +13978,7 @@ function aiExploreSection(off) {
   return h('div', { class: 'stack' },
     aiExploreStart(off),
     build ? aiExploreMatrix(build) : null,
+    build ? aiBenchCard(build) : null,
     build ? aiNightlyCard(build, off) : null,
     build ? aiReproduceCard(build) : null,
     build ? aiCompareCard(build) : null,

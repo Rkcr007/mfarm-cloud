@@ -6360,4 +6360,11 @@ when the feature is broken. See issues 37 and 38.
       says "this device's worker does not keep captures yet".
     - Needs a WORKER deploy (mfarm-lab, `deploy/worker-deploy.sh`) to work on the farm. Until then the
       console shows the 20 s "not kept" line, never a false "kept".
+194. **THE BENCHMARK, SCORED ON THE FARM.** 2026-12-24. E0.3 (#400), the first half of E5.3 (#421). No migration.
+    - `GET /v1/ai/bench?build=` scores a build of `dev.mfarm.bench`: recall, found / missed, each run's own,
+      and findings matching nothing planted. Console: a Benchmark card on the Explore tab.
+    - The key is a copy in `apps/api/src/ai/bench-key.json` (the image holds `apps/api` only).
+      `test/ai-bench.test.ts` fails if it drifts from `bench/android/BUGS.json`, or if the scorer stops
+      agreeing with `deploy/bench-score.mjs`. Change BUGS.json, then copy it over.
+    - Words only, the screen unchecked: it can read higher than the CLI with screens, never lower.
 
