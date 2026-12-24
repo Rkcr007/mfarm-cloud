@@ -17,6 +17,9 @@ import { MASK, redact, redactDeep, secretsIn, stripToolMarkup } from '../../ai/s
 import type { QueueGate } from '../../ai/queue.ts';
 import { refuseUnknownSecrets } from '../../ai/secret-store.ts';
 import { diffRoutes, type PlanStep } from '../../ai/plan.ts';
+import { BRIEFS, BRIEFS_WITH_FOCUS, defaultExplorePrompt, isBrief, type Brief } from '../../ai/explore.ts';
+import { BUILT_IN_PERSONAS, personaJson } from '../../ai/personas.ts';
+import { resolvePersona } from './ai-personas.ts';
 
 /**
  * `/v1/ai` — AI runs: describe a test in English, a real device does it (ADR-0043, C2–C5).
@@ -51,12 +54,14 @@ interface RunRow {
   ended_at: Date | null; cancel_requested_at: Date | null; created_by_email: string | null;
   ai_test_id: string | null; trigger: string; test_name: string | null; plan_version: number | null;
   mission_id: string | null;
+  mode: string; brief: string | null; persona: { id?: string; name?: string; settingsText?: string } | null;
+  score: number | null;
 }
 
 const RUN_COLUMNS = `r.id, r.prompt, r.profile, r.platform, r.region, r.app_ref, r.step_cap, r.status,
   r.stop_reason, r.summary, r.evidence, r.model, r.session_id, r.run_id, r.steps, r.cost_inr,
   r.created_at, r.started_at, r.ended_at, r.cancel_requested_at, u.email AS created_by_email,
-  r.ai_test_id, r.trigger, r.mission_id, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
+  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
   (SELECT p.version FROM ai_test_plans p WHERE p.id = r.plan_id) AS plan_version`;
 
 /**
@@ -97,6 +102,13 @@ function runJson(r: RunRow) {
     test: r.ai_test_id ? { id: r.ai_test_id, name: r.test_name } : null,
     /** The saved route this run replayed (ADR-0046 phase 2), or null: the model drove it from the start. */
     planVersion: r.plan_version ?? null,
+    /** `task` (a verdict) or `explore` (findings and a score, E2.3). */
+    mode: r.mode,
+    brief: r.brief,
+    /** Who explored, as they were when the run started; null for a task. */
+    persona: r.persona ? { id: r.persona.id ?? null, name: r.persona.name ?? null, settingsText: r.persona.settingsText ?? null } : null,
+    /** The persona's score out of 10, when it ended the exploration itself. */
+    score: r.score,
   };
 }
 
@@ -171,16 +183,21 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
     };
   });
 
-  app.post<{ Body: { prompt: string; profile?: string; platform?: string; region?: string; appId?: string; stepCap?: number } }>(
+  app.post<{ Body: {
+    prompt?: string; profile?: string; platform?: string; region?: string; appId?: string; stepCap?: number;
+    mode?: 'task' | 'explore'; persona?: string; brief?: string;
+  } }>(
     '/ai/runs',
     {
       schema: {
         body: {
           type: 'object',
-          required: ['prompt'],
           additionalProperties: false,
           properties: {
             prompt: { type: 'string', minLength: 1, maxLength: 4000 },
+            mode: { type: 'string', enum: ['task', 'explore'] },
+            persona: { type: 'string', minLength: 1, maxLength: 80 },
+            brief: { type: 'string', enum: [...BRIEFS] },
             profile: { type: 'string', enum: ['flash', 'pro'] },
             platform: { type: 'string', enum: ['android', 'ios'] },
             region: { type: 'string', minLength: 1, maxLength: 64 },
@@ -195,14 +212,20 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
       if (!configured()) {
         throw unavailable('AI runs are not configured on this farm (no model credential). Nothing was queued.');
       }
-      const prompt = req.body.prompt.trim();
-      if (!prompt) throw badRequest('The prompt is empty.');
+      const platform = (req.body.platform as 'android' | 'ios') ?? 'android';
+      const explore = req.body.mode === 'explore' ? await exploreOf(orgId, req.body, platform) : null;
+      if (!explore && (req.body.persona || req.body.brief)) {
+        throw badRequest('persona and brief belong to an exploration: send mode "explore" with them.');
+      }
+      const said = req.body.prompt?.trim() ?? '';
+      if (!explore && !said) throw badRequest('The prompt is empty.');
+      const prompt = said || defaultExplorePrompt(String(explore!.persona.name), explore!.brief);
       refuseMaskedPrompt(prompt);
       await refuseUnknownSecrets(orgId, prompt);
       const id = await queueAiRun(orgId, {
-        prompt, profile: req.body.profile, platform: (req.body.platform as 'android' | 'ios') ?? 'android',
+        prompt, profile: req.body.profile, platform,
         region: req.body.region ?? null, appRef: req.body.appId ?? null, stepCap: req.body.stepCap,
-        createdBy: userId,
+        createdBy: userId, explore,
       }, gateFor(opts, 'require'));
       const row = await readRun(orgId, id);
       return reply.code(201).send({ aiRun: runJson(row) });
@@ -628,4 +651,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function uuidParam(v: string, what = 'AI run'): string {
   if (!UUID.test(v)) throw notFound(what);
   return v;
+}
+
+/**
+ * AN EXPLORATION, AS ASKED (E2.3): its persona resolved to a snapshot, its brief, and the refusals in
+ * words. Android only and on an app only: the persona's phone settings are Cuttlefish's (E2.1), and an
+ * app language needs the app.
+ */
+async function exploreOf(
+  orgId: string, body: { persona?: string; brief?: string; appId?: string; prompt?: string }, platform: 'android' | 'ios',
+): Promise<{ persona: Record<string, unknown>; brief: Brief }> {
+  if (platform !== 'android') throw badRequest('An exploration runs on Android: a persona sets the phone up, and only Android phones on this farm can be.');
+  if (!body.appId) throw badRequest('An exploration needs the app to explore: send appId.');
+  if (!body.persona) throw badRequest(`An exploration needs a persona: send persona, e.g. "${BUILT_IN_PERSONAS[0]!.id}" or one of your own's id (GET /v1/ai/personas).`);
+  const brief: Brief = isBrief(body.brief) ? body.brief : 'explore';
+  if (BRIEFS_WITH_FOCUS.includes(brief) && !body.prompt?.trim()) {
+    throw badRequest(brief === 'feature' ? 'A feature brief needs the feature: say which in prompt.'
+      : 'A reproduce brief needs the report to reproduce: put it in prompt.');
+  }
+  const p = await resolvePersona(orgId, body.persona);
+  if (!p) throw badRequest(`No persona "${body.persona}": use a built-in's id (builtin:anna …) or one of your live personas' (GET /v1/ai/personas).`);
+  return { persona: { ...personaJson(p) }, brief };
 }

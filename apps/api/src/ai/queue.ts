@@ -6,6 +6,7 @@ import { aiReadiness } from './readiness.ts';
 import { aiModelId, type ModelSlot } from './provider.ts';
 import { latestPlan } from './plan-store.ts';
 import { fleetRegions } from './fleet.ts';
+import { EXPLORE_BUDGET, exploreBudget, type Brief } from './explore.ts';
 
 /**
  * PUTTING AN AI RUN IN THE QUEUE — the one writer, whoever asks (ADR-0043).
@@ -30,6 +31,8 @@ export interface QueueInput {
   trigger?: 'manual' | 'test' | 'upload' | 'mission';
   /** The mission whose execute stage queued it (migration 075): its runs are guarded (ADR-0060). */
   missionId?: string | null;
+  /** An exploration (E2.3, migration 079): who explores, as they are now, and on what brief. */
+  explore?: { persona: Record<string, unknown>; brief: Brief } | null;
 }
 
 /**
@@ -91,7 +94,9 @@ export function pickRegion(platform: 'android' | 'ios', asked: string | null | u
 export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueGate): Promise<string> {
   const profile: AiProfile = isAiProfile(input.profile) ? input.profile : 'flash';
   const spec = AI_PROFILES[profile];
-  const stepCap = Math.min(input.stepCap ?? spec.stepCap, spec.stepCap);
+  // An exploration's budget is its brief's (ADR-0064 §3), never more than a map's; a task's is its profile's.
+  const ceiling = input.explore ? EXPLORE_BUDGET.map : spec.stepCap;
+  const stepCap = Math.min(input.stepCap ?? (input.explore ? exploreBudget(input.explore.brief) : spec.stepCap), ceiling);
   const platform = input.platform ?? 'android';
   const region = await resolveRegion(orgId, platform, input.region);
 
@@ -125,10 +130,12 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
   return withTenant(orgId, async (c) => {
     const { rows } = await c.query<{ id: string }>(
       `INSERT INTO ai_runs (org_id, created_by, prompt, profile, platform, region, app_ref, step_cap,
-                            ai_test_id, trigger, mission_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+                            ai_test_id, trigger, mission_id, mode, brief, persona)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb) RETURNING id`,
       [orgId, input.createdBy ?? null, input.prompt.trim(), profile, platform,
-       region, input.appRef ?? null, stepCap, input.aiTestId ?? null, input.trigger ?? 'manual', input.missionId ?? null],
+       region, input.appRef ?? null, stepCap, input.aiTestId ?? null, input.trigger ?? 'manual', input.missionId ?? null,
+       input.explore ? 'explore' : 'task', input.explore?.brief ?? null,
+       input.explore ? JSON.stringify(input.explore.persona) : null],
     );
     return rows[0]!.id;
   });

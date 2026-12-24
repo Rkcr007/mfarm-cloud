@@ -7776,6 +7776,31 @@ describe('the AI testing screen', () => {
     assert.doesNotThrow(() => mod.SCREENS.airun(), 'a step from before signals existed');
   });
 
+  test('an exploration reads as explored with its score, never passed or failed, and its findings read as reports (E2.3)', () => {
+    seed({ name: 'ai' });
+    const explored = aiRun({ id: 'x', status: 'explored', score: 4, mode: 'explore', brief: 'explore',
+      persona: { id: 'builtin:layla', name: 'Layla', settingsText: 'app language ar-EG' }, stopReason: 'step_cap', summary: 'Mostly English.' });
+    mod.state.ai = aiState({ runs: [explored, aiRun({ id: 'f', status: 'failed', prompt: 'Check out a shirt', summary: 'Checkout broke' })] });
+    const list = textOf(mod.SCREENS.ai());
+    assert.match(list, /explored · 4\/10/);
+    assert.doesNotMatch(list, /no verdict/);
+    mod.state.route.intent = { status: 'explored' };
+    const only = textOf(mod.SCREENS.ai());
+    assert.match(only, /explored · 4\/10/, 'its own filter finds it');
+    assert.doesNotMatch(only, /Check out a shirt/, 'and only it');
+
+    seed({ name: 'airun', id: 'x' });
+    mod.state.ai = aiState({ detail: { aiRun: explored, fetchedAt: Date.now(), steps: [
+      { n: 1, phase: 'act', thought: 'seen', action: { tool: 'report_issue', input: { title: 'Title is in English', severity: 'major', expected: 'Arabic', actual: 'Pantry' } },
+        result: 'reported', screenshotUrl: null, elementCount: 3, priceInr: 0.2, by: 'model', signals: null },
+      { n: 2, phase: 'act', thought: 'done', action: { tool: 'end_exploration', input: { summary: 'Mostly English.', score: 4 } },
+        result: 'explored', screenshotUrl: null, elementCount: 3, priceInr: 0, by: 'model', signals: null },
+    ] } });
+    const page = textOf(mod.SCREENS.airun());
+    assert.match(page, /Reported \(major\): “Title is in English”/);
+    assert.match(page, /Ended the exploration — 4\/10/);
+  });
+
   test('a running run offers Stop, and Stop reaches the API', async () => {
     seed({ name: 'airun', id: 'air-1' });
     const running = aiRun({ status: 'running', steps: 1 });

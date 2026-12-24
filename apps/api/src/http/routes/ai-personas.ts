@@ -56,6 +56,22 @@ export function builtInPersona(id: string): Persona | undefined {
   return BUILT_IN_PERSONAS.find((p) => p.id === id);
 }
 
+/**
+ * The persona an exploration names, as it is NOW (E2.3): the library's by `builtin:<key>`, else one of
+ * the org's LIVE ones by id. An archived persona finds nothing new; its old runs keep their snapshot.
+ */
+export async function resolvePersona(orgId: string, id: string): Promise<Persona | undefined> {
+  if (id.startsWith('builtin:')) return builtInPersona(id);
+  if (!UUID.test(id)) return undefined;
+  const row = await withTenant(orgId, async (c) => (await c.query<PersonaRow>(
+    `SELECT ${COLUMNS} FROM ai_personas WHERE org_id = $1 AND id = $2 AND archived_at IS NULL`, [orgId, id])).rows[0]);
+  if (!row) return undefined;
+  return {
+    id: row.id, name: row.name, about: row.about, goal: row.goal, settings: row.settings,
+    ...(row.colour_filter ? { colourFilter: row.colour_filter } : {}), builtIn: false,
+  };
+}
+
 export async function aiPersonaRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: { archived?: string } }>('/ai/personas', async (req) => {
     const { orgId } = requireTenant(req);
