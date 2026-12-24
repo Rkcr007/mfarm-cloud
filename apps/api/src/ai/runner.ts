@@ -17,6 +17,8 @@ import { SEVERITIES, defaultExplorePrompt, isBrief, type Severity } from './expl
 import { COLOUR_FILTERS, type ColourFilter } from './personas.ts';
 import { approvalTiming } from './approvals.ts';
 import { loadRunSecrets } from './secret-store.ts';
+import { leaseRunAccounts, releaseRunAccounts, sweepAccountLeases } from './accounts.ts';
+import { secretNamesIn } from './vault.ts';
 import { hasRouteSql, keepRoute, latestPlan } from './plan-store.ts';
 import { ROBOT, STALL_STEPS, STALL_TASK, crawl, type StallHelp } from './crawl.ts';
 import { crossCheckBuild } from './cross-store.ts';
@@ -182,10 +184,18 @@ export function startAiRunner(app: FastifyInstance, opts: AiRunnerOptions): void
       .catch((err: Error) => app.log.error({ err }, 'ai screenshot retention failed'));
   }, 3_600_000);
   retention.unref?.();
+  // Test accounts a run never gave back (ADR-0066 §4): its run ended some way that skipped the release.
+  const leases = setInterval(() => {
+    void sweepAccountLeases().then(
+      (n) => { if (n) app.log.info({ released: n }, 'ai runner: released test accounts whose runs had ended'); },
+      (err: Error) => app.log.error({ err }, 'ai runner: the test-account sweep failed'));
+  }, 60_000);
+  leases.unref?.();
   app.addHook('onClose', async () => {
     closing = true;
     clearInterval(timer);
     clearInterval(retention);
+    clearInterval(leases);
     await Promise.allSettled([...inFlight]);
   });
 }
@@ -287,6 +297,7 @@ async function sweepInterrupted(): Promise<void> {
   )).rows);
   for (const r of stranded) {
     await revokeRunKeys(r.org_id, r.id);
+    await releaseRunAccounts(r.org_id, r.id, 'interrupted').catch(() => {});
     // The hub's idle sweep would collect the device anyway; ending it now stops the meter now.
     if (r.session_id) await releaseSession(r.org_id, r.session_id).catch(() => {});
   }
@@ -494,6 +505,12 @@ class SetupStopped extends Error {
   constructor(outcome: AgentOutcome) { super('setup stopped'); this.outcome = outcome; }
 }
 
+/** Every account of a pool the task names stayed in use for as long as the run may wait (ADR-0066 §3). */
+class AccountsUnavailable extends Error {
+  readonly outcome: AgentOutcome;
+  constructor(outcome: AgentOutcome) { super('no test account'); this.outcome = outcome; }
+}
+
 /** A sink whose steps are numbered after `offset` steps already recorded. */
 function offsetSink(sink: Sink, offset: number): Sink {
   if (!offset) return sink;
@@ -564,7 +581,7 @@ async function applySetup(o: {
       return stop('The setup test, or its saved route, no longer exists.');
     }
     // Replayed with NO model: a setup that needs the AI to get through is not a setup. Its own secrets.
-    const secrets = await loadRunSecrets(o.orgId, t.prompt, o.signingKey);
+    const secrets = await loadRunSecrets(o.orgId, t.prompt, o.signingKey, o.run.id);
     let last = 0;
     let stoppedWords: string | null = null;
     const out = await runAgent({
@@ -634,6 +651,8 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
   /** The build the session ran, once it is known: the cross-persona checks run over it at the end (E3.4). */
   let buildId: string | null = null;
   try {
+    // The run's test accounts first (ADR-0066): a run waiting for one holds no phone while it waits.
+    await takeAccounts(orgId, run, ctx);
     const created = await call('POST', '/session', {
       capabilities: {
         alwaysMatch: {
@@ -742,7 +761,7 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     };
 
     // Opened for this run only, and passed to nothing but the agent (ADR-0045).
-    const secrets = await loadRunSecrets(orgId, run.prompt, app.signingKey.privateKeyPem);
+    const secrets = await loadRunSecrets(orgId, run.prompt, app.signingKey.privateKeyPem, run.id);
     // A saved test replays the route its last passing run took, with no model (ADR-0046 phase 2).
     const plan = run.ai_test_id ? await latestPlan(orgId, run.ai_test_id, run.prompt, run.platform) : null;
     if (plan) {
@@ -822,7 +841,7 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     }
   } catch (err) {
     const e = err as Error;
-    if (err instanceof SetupStopped) {
+    if (err instanceof SetupStopped || err instanceof AccountsUnavailable) {
       outcome = err.outcome;
     } else {
       // Before a session exists this is allocation — no capacity, an unknown build, a region with no
@@ -851,6 +870,8 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
   }
   if (sessionId) await call('DELETE', `/session/${encodeURIComponent(sessionId)}`).catch(() => {});
   await revokeRunKeys(orgId, run.id);
+  // Its test accounts go back with its keys, on every way a run ends; the sweeps catch the rest.
+  await releaseRunAccounts(orgId, run.id).catch((err) => app.log.warn({ err, aiRun: run.id }, 'ai: test accounts not released; the sweep will'));
 
   // A pass the model had a hand in is the saved test's route from now on. Best effort: a run that
   // raced another to the same version, or that cannot be replayed for certain, keeps what was there.
@@ -881,6 +902,33 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
   } else {
     await finishRun(orgId, run.id, { status: outcome.status, stop_reason: outcome.reason, summary: outcome.message });
   }
+}
+
+/**
+ * THE RUN'S TEST ACCOUNTS (ADR-0066): one of each pool its task, and its setup's sign-in test, name.
+ * A cancel or a deploy ends the wait; a pool still full at the end of it ends the run, in words.
+ */
+async function takeAccounts(orgId: string, run: ClaimedRun, ctx: DriveContext): Promise<void> {
+  const setupTest = run.setup?.test ?? null;
+  const setupPrompt = setupTest ? await withTenant(orgId, async (c) => (await c.query<{ prompt: string }>(
+    'SELECT prompt FROM ai_tests WHERE org_id = $1 AND id = $2', [orgId, setupTest])).rows[0]?.prompt ?? '') : '';
+  const names = secretNamesIn(`${run.prompt}\n${setupPrompt}`);
+  if (!names.length) return;
+  const got = await leaseRunAccounts(orgId, run.id, names, {
+    shouldStop: async () => ctx.isClosing() || await withTenant(orgId, async (c) => (await c.query<{ cancelled: boolean }>(
+      'SELECT (cancel_requested_at IS NOT NULL) AS cancelled FROM ai_runs WHERE org_id = $1 AND id = $2', [orgId, run.id])).rows[0]?.cancelled ?? true),
+  });
+  if (got.ok) return;
+  if (got.reason === 'stopped') {
+    throw new AccountsUnavailable({ status: 'error', reason: ctx.isClosing() ? 'interrupted' : 'cancelled',
+      message: 'Stopped while it waited for a test account.', steps: 0 });
+  }
+  const minutes = Math.max(1, Math.round(got.waitedMs / 60_000));
+  const message = got.complete
+    ? `Every account of the pool ${got.pool} (${got.complete} of ${got.accounts} usable) stayed in use by other runs for ${minutes} min. `
+      + 'Add an account to the pool, or run fewer at once.'
+    : `The pool ${got.pool} has no account with a value for every name it supplies. Add one in AI testing › Secrets.`;
+  throw new AccountsUnavailable({ status: 'error', reason: 'no_account', message, steps: 0 });
 }
 
 /**

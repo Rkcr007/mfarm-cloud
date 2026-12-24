@@ -321,6 +321,10 @@ export const state = {
       diff: { build: null, base: null, data: null, loading: false, failed: false },
     },
     secretForm: { name: '', value: '', busy: false },
+    // Test-account pools (ADR-0066): names out, values only in, as for secrets.
+    accountPools: { items: [], loaded: false, loading: false },
+    poolForm: { name: '', names: '', busy: false },
+    accountForm: null,
     /** MFarm Arc (P1-2, P1-3): missions, the open one, the start form, and the approval queue. */
     missions: { items: [], loaded: false, loading: false },
     /** The nightly explorations (E5.1), one per app; read on the Explore tab. */
@@ -12812,6 +12816,8 @@ function aiStopText(r) {
     looped: 'Stopped: twelve turns in a row showed nothing this run had not already seen.',
     // E4.5: the phone could not be set up, so the persona never started. The summary says which part.
     setup_failed: r.summary || 'The setup could not be applied, so the persona never started.',
+    // ADR-0066: the runner's own words say which pool, and how many of its accounts could be used.
+    no_account: r.summary || 'Every test account it needed stayed in use by other runs.',
     model_refused: 'The model declined this task.',
     model_error: 'The model could not be reached.',
     device_lost: 'The device stopped answering during the run.',
@@ -13077,6 +13083,7 @@ function screenAi() {
   const section = AI_SECTIONS.some(([k]) => k === state.route.lens) ? state.route.lens : 'runs';
   // The form lists them too, so a person can write `{{PIN}}` without leaving it.
   if ((section === 'secrets' || section === 'new') && !ai.secrets.loaded && !ai.secrets.loading) void loadAiSecrets();
+  if ((section === 'secrets' || section === 'new') && !ai.accountPools.loaded && !ai.accountPools.loading) void loadAccountPools();
   if (section === 'missions' && !ai.missions.loaded && !ai.missions.loading) void loadMissions();
   if ((section === 'personas' || section === 'explore') && !ai.personas.loaded && !ai.personas.loading) void loadAiPersonas();
   if (section === 'explore') {
@@ -13129,7 +13136,9 @@ function screenAi() {
  */
 function aiSecretHint(off) {
   const s = state.ai.secrets;
-  const names = s.loaded ? s.items.map((x) => x.name) : [];
+  const pools = state.ai.accountPools;
+  // A name a test-account pool supplies is written the same way; each run leases its own account (ADR-0066).
+  const names = [...(s.loaded ? s.items.map((x) => x.name) : []), ...(pools.loaded ? pools.items.flatMap((p) => p.names) : [])];
   return h('p', { class: 'caption mt-xs row wrap tight' },
     h('span', { text: names.length
       ? 'A PIN or a password? Write its name — the model never sees the value:'
@@ -13198,8 +13207,94 @@ function aiSecretsSection() {
                 setTimeout(() => $('ai-secret-value')?.focus(), 0);
               }),
               btn('Remove', 'tiny ghost', () => askRemoveAiSecret(x)))))));
-  return [form, list];
+  return [form, list, testAccountsCard()];
 }
+
+/** Words for an account's state, from what the farm says of it: never a guess. */
+export function accountStateWords(a) {
+  if (a.heldBy) return { text: 'in use by a run', tone: 'info' };
+  if (a.unreadable?.length) return { text: `${a.unreadable.map((n) => `{{${n}}}`).join(', ')} cannot be read — set again`, tone: 'warn' };
+  if (a.missing?.length) return { text: `no value for ${a.missing.map((n) => `{{${n}}}`).join(', ')}`, tone: 'warn' };
+  return { text: 'free', tone: 'ok' };
+}
+
+/**
+ * TEST ACCOUNTS (ADR-0066): a pool supplies some secret names, with several accounts behind them.
+ * A task writes {{LOGIN_EMAIL}} as for any secret, and each run leases one account of the pool, so
+ * two runs at once never sign in as the same person. Values go in and are never shown again.
+ */
+function testAccountsCard() {
+  const p = state.ai.accountPools;
+  const pf = state.ai.poolForm;
+  const af = state.ai.accountForm;
+  const namesOf = (text) => [...new Set(String(text).split(/[\s,]+/).map((x) => x.trim().toUpperCase()).filter(Boolean))];
+  const poolNames = namesOf(pf.names);
+  const poolOk = SECRET_NAME_RE.test(pf.name) && poolNames.length >= 1 && poolNames.length <= 12 && poolNames.every((n) => SECRET_NAME_RE.test(n));
+  const accountForm = (pool) => {
+    if (!af || af.pool !== pool.name) return null;
+    const ready = af.label.trim() && (af.id ? Object.values(af.values).some(Boolean) || af.label.trim() !== af.was : pool.names.every((n) => af.values[n]));
+    return h('div', { class: 'stack tight mt-sm ai-account-form' },
+      h('div', { class: 'row wrap' },
+        h('div', { class: 'stack tight' },
+          h('label', { class: 'micro', for: 'ai-account-label', text: 'Account' }),
+          h('input', { class: 'field', id: 'ai-account-label', maxlength: '60', placeholder: 'Buyer 1', autocomplete: 'off', value: af.label,
+            oninput: (e) => { state.ai.accountForm = { ...state.ai.accountForm, label: e.target.value }; } })),
+        ...pool.names.map((n) => h('div', { class: 'stack tight' },
+          h('label', { class: 'micro mono', for: `ai-account-${n}`, text: `{{${n}}}` }),
+          h('input', { class: 'field', id: `ai-account-${n}`, type: 'password', maxlength: '500', autocomplete: 'new-password',
+            placeholder: af.id ? 'unchanged' : '', value: af.values[n] || '',
+            oninput: (e) => { state.ai.accountForm = { ...state.ai.accountForm, values: { ...state.ai.accountForm.values, [n]: e.target.value } }; } })))),
+      h('div', { class: 'row tight' },
+        btn(af.busy ? 'Saving…' : af.id ? 'Save' : 'Add account', 'primary tiny', () => void saveTestAccount(pool), { disabled: af.busy || !ready }),
+        btn('Cancel', 'tiny ghost', () => { state.ai.accountForm = null; render(); })));
+  };
+  return card('Test accounts', { aside: p.loaded ? h('span', { class: 'caption', text: String(p.items.length) }) : null },
+    h('p', { class: 'caption', text: 'Runs at the same time must not sign in as the same person. A pool supplies some names, '
+      + 'such as {{LOGIN_EMAIL}} and {{LOGIN_PASSWORD}}, and has several accounts. A task writes the names as for any secret, '
+      + 'and each run leases one account of the pool for as long as it runs. A run that finds every account in use waits, '
+      + 'then stops and says so. Values are typed into the device and never shown again.' }),
+    !p.loaded ? h('p', { class: 'caption', text: 'Loading…' })
+      : !p.items.length ? empty('No test accounts yet.', 'Make a pool below, then add its accounts.')
+        : h('div', { class: 'stack mt-sm' }, p.items.map((pool) => h('div', { class: 'stack tight ai-pool' },
+            h('div', { class: 'row between' },
+              h('div', { class: 'stack tight' },
+                h('span', { class: 'mono', text: pool.name }),
+                h('span', { class: 'caption mono', text: pool.placeholders.join('  ') })),
+              h('div', { class: 'row tight' },
+                btn('Add account', 'tiny', () => { state.ai.accountForm = { pool: pool.name, id: null, label: '', was: '', values: {}, busy: false }; render(); }),
+                btn('Remove pool', 'tiny ghost', () => askRemovePool(pool), { disabled: pool.accounts.some((a) => a.heldBy) }))),
+            pool.accounts.length
+              ? h('div', { class: 'ai-rows' }, pool.accounts.map((a) => {
+                  const w = accountStateWords(a);
+                  return h('div', { class: 'row between ai-secret-row' },
+                    h('div', { class: 'stack tight' },
+                      h('span', { text: a.label }),
+                      h('span', { class: 'caption', text: `Saved ${when(a.updatedAt)}` })),
+                    h('div', { class: 'row tight' },
+                      pill(w.text, w.tone, { dot: false }),
+                      btn('Set values', 'tiny', () => { state.ai.accountForm = { pool: pool.name, id: a.id, label: a.label, was: a.label, values: {}, busy: false }; render(); }),
+                      btn('Remove', 'tiny ghost', () => askRemoveTestAccount(pool, a), { disabled: Boolean(a.heldBy) })));
+                }))
+              : h('p', { class: 'caption', text: 'No accounts yet: a task that names this pool is refused until one has every value.' }),
+            accountForm(pool)))),
+    h('div', { class: 'stack tight mt-md' },
+      h('span', { class: 'micro', text: 'Make a pool' }),
+      h('div', { class: 'row wrap' },
+        h('div', { class: 'stack tight' },
+          h('label', { class: 'micro', for: 'ai-pool-name', text: 'Pool' }),
+          h('input', { class: 'field mono', id: 'ai-pool-name', maxlength: '40', placeholder: 'BUYER', autocomplete: 'off', spellcheck: 'false', value: pf.name,
+            oninput: (e) => {
+              const v = e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+              state.ai.poolForm = { ...state.ai.poolForm, name: v };
+              if (e.target.value !== v) e.target.value = v;
+            } })),
+        h('div', { class: 'stack tight' },
+          h('label', { class: 'micro', for: 'ai-pool-names', text: 'Names it supplies' }),
+          h('input', { class: 'field mono', id: 'ai-pool-names', maxlength: '500', placeholder: 'LOGIN_EMAIL, LOGIN_PASSWORD', autocomplete: 'off', spellcheck: 'false', value: pf.names,
+            oninput: (e) => { state.ai.poolForm = { ...state.ai.poolForm, names: e.target.value }; } }))),
+      h('p', {}, btn(pf.busy ? 'Saving…' : 'Make pool', 'tiny', () => void saveAccountPool(pf.name, poolNames), { disabled: pf.busy || !poolOk }))));
+}
+
 
 /* ---------------------------------------------------------------------------- missions (MFarm Arc) */
 
@@ -14483,6 +14578,93 @@ export async function saveAiSecret() {
   render();
 }
 
+async function loadAccountPools() {
+  if (state.ai.accountPools.loading) return;
+  state.ai.accountPools = { ...state.ai.accountPools, loading: true };
+  try {
+    const out = await api('/v1/ai/account-pools');
+    state.ai.accountPools = { items: out.accountPools || [], loaded: true, loading: false };
+  } catch {
+    state.ai.accountPools = { items: [], loaded: true, loading: false };
+  }
+  scheduleRender();
+}
+
+export async function saveAccountPool(name, names) {
+  state.ai.poolForm = { ...state.ai.poolForm, busy: true };
+  render();
+  try {
+    await api(`/v1/ai/account-pools/${encodeURIComponent(name)}`, { method: 'PUT', body: { names } });
+    state.ai.poolForm = { name: '', names: '', busy: false };
+    toast('Pool saved', `Add its accounts, then write ${names.map((n) => `{{${n}}}`).join(' ')} in a task.`, 'ok');
+    await loadAccountPools();
+  } catch (e) {
+    state.ai.poolForm = { ...state.ai.poolForm, busy: false };
+    toast('Could not save the pool', e.message, 'bad');
+  }
+  render();
+}
+
+export async function saveTestAccount(pool) {
+  const f = state.ai.accountForm;
+  state.ai.accountForm = { ...f, busy: true };
+  render();
+  // Only the values typed: an empty field on an existing account keeps the value it has.
+  const values = Object.fromEntries(Object.entries(f.values).filter(([, v]) => v));
+  try {
+    if (f.id) {
+      await api(`/v1/ai/account-pools/${encodeURIComponent(pool.name)}/accounts/${f.id}`, { method: 'PATCH',
+        body: { ...(f.label.trim() !== f.was ? { label: f.label.trim() } : {}), ...(Object.keys(values).length ? { values } : {}) } });
+    } else {
+      await api(`/v1/ai/account-pools/${encodeURIComponent(pool.name)}/accounts`, { method: 'POST', body: { label: f.label.trim(), values } });
+    }
+    // Gone from the console the moment the farm has it.
+    state.ai.accountForm = null;
+    toast('Account saved', 'Its values are not shown again.', 'ok');
+    await loadAccountPools();
+  } catch (e) {
+    state.ai.accountForm = { ...state.ai.accountForm, busy: false };
+    toast('Could not save the account', e.message, 'bad');
+  }
+  render();
+}
+
+function askRemoveTestAccount(pool, a) {
+  confirmDialog({
+    title: `Remove ${a.label}?`,
+    lead: `Runs that name the pool ${pool.name} lease its other accounts.`,
+    removes: [`The values saved for ${a.label}`],
+    confirm: 'Remove',
+    onConfirm: async () => {
+      try {
+        await api(`/v1/ai/account-pools/${encodeURIComponent(pool.name)}/accounts/${a.id}`, { method: 'DELETE' });
+        toast('Account removed', `${a.label} is gone.`, '');
+      } catch (e) {
+        toast('Could not remove the account', e.message, 'bad');
+      }
+      await loadAccountPools();
+    },
+  });
+}
+
+function askRemovePool(pool) {
+  confirmDialog({
+    title: `Remove the pool ${pool.name}?`,
+    lead: `A task that names ${pool.placeholders.join(' ')} is refused until they are saved again.`,
+    removes: [`${pool.accounts.length} account${pool.accounts.length === 1 ? '' : 's'} and their values`],
+    confirm: 'Remove',
+    onConfirm: async () => {
+      try {
+        await api(`/v1/ai/account-pools/${encodeURIComponent(pool.name)}`, { method: 'DELETE' });
+        toast('Pool removed', `${pool.name} is gone.`, '');
+      } catch (e) {
+        toast('Could not remove the pool', e.message, 'bad');
+      }
+      await loadAccountPools();
+    },
+  });
+}
+
 function askRemoveAiSecret(x) {
   confirmDialog({
     title: `Remove ${x.placeholder}?`,
@@ -14791,7 +14973,7 @@ function screenAiRun() {
             + 'links (••••). The agent still uses them, and Run again copies them back.' })
         : null),
     h('div', { class: 'split' },
-      h('div', { class: 'content' }, aiVerdictCard(r, active, concluded), aiChecksCard(r), aiRouteChangeCard(r, det),
+      h('div', { class: 'content' }, aiVerdictCard(r, active, concluded), aiChecksCard(r), aiRouteChangeCard(r, det), aiTestAccountsLine(det),
         aiTimeline(steps, chosen, active), aiDetailsCard(r, build, det)),
       // Sticky: the steps are a long list and the screen is what choosing one is FOR. It used to
       // scroll away, so picking step 3 at the bottom changed a picture nobody could see.
@@ -14963,6 +15145,14 @@ function aiChecksCard(r) {
   return card('Checks', { aside: h('span', { class: 'caption', text: `${r.checks.filter((c) => c.held).length} of ${r.checks.length} hold` }) },
     h('ul', { class: 'stack tight' }, r.checks.map(line)),
     r.status === 'fixed' ? h('p', { class: 'caption mt-sm', text: 'Kept as a guard: from the next run, this check failing is a regression.' }) : null);
+}
+
+/** Which test accounts the run leased (ADR-0066), by label: where a failure happened, never what is in it. */
+export function aiTestAccountsLine(det) {
+  const held = det?.testAccounts;
+  if (!held?.length) return null;
+  return h('p', { class: 'caption ai-test-accounts' },
+    `Signed in as ${held.map((a) => `${a.label ?? 'a removed account'} (pool ${a.pool})`).join(', ')}.`);
 }
 
 function aiRouteChangeCard(r, det) {

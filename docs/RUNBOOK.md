@@ -763,6 +763,38 @@ and the reason "AI runs are not switched on for this farm: it has no model key".
 retried (30 s, doubling, five attempts), so the mission ends `error` after about eight minutes, as a
 smoke mission does. Seen on the farm, 2026-12-24.
 
+## Test accounts for runs at the same time (ADR-0066)
+
+Runs at the same time must not sign in as the same person: they log each other out and change each
+other's data. A **pool** supplies some secret names and has several accounts behind them. A task
+writes the names as for any secret (`{{LOGIN_EMAIL}}`), and each run leases one account of the pool.
+
+In the console: AI testing › Secrets › Test accounts. **Make pool** takes the pool's name and the names
+it supplies. Then **Add account** once per account, with its label and a value for every name. From a
+script (a person or a `full` key):
+
+```bash
+curl -s -X PUT  "$FARM/v1/ai/account-pools/BUYER" -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"names":["LOGIN_EMAIL","LOGIN_PASSWORD"]}'
+curl -s -X POST "$FARM/v1/ai/account-pools/BUYER/accounts" -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"label\":\"Buyer 1\",\"values\":{\"LOGIN_EMAIL\":\"$EMAIL\",\"LOGIN_PASSWORD\":\"$PASSWORD\"}}"
+curl -s "$FARM/v1/ai/account-pools" -H "authorization: Bearer $KEY" | jq '.accountPools[] | {name, accounts: [.accounts[] | {label, usable, missing, heldBy}]}'
+```
+
+- A name is in the store or in one pool, never both. To move a name into a pool, delete the store's
+  secret first (409 `name_in_store` until then). Tests already written with the name need no edit.
+- A run takes its accounts before it asks for a phone. When every account of the pool is in use it
+  waits, looking again every 2 s (`MFARM_ACCOUNT_POLL_MS`), for up to 10 minutes
+  (`MFARM_ACCOUNT_WAIT_MS`). Then it ends `error` / `no_account`, saying which pool and how many of
+  its accounts are usable. The answer is more accounts, or fewer runs at once
+  (`MFARM_AI_MAX_CONCURRENT_RUNS`).
+- A pool with no account that has every value is refused at the door (400).
+- The run's page says which account it signed in as ("Signed in as Buyer 2 (pool BUYER)"), from
+  `testAccounts` on `GET /v1/ai/runs/:id`. It never shows what is in the account.
+- An account a run holds cannot be removed (409 `account_in_use`), nor can its pool.
+- A lease comes back on every way a run ends. If one ever does not, the minute sweep logs `released
+  test accounts whose runs had ended`, and a lease ends on its own after 2 hours
+  (`MFARM_ACCOUNT_LEASE_MAX_MS`).
+- A WebDriver script does not lease: it types its own values from its runner's secrets.
+
 ## The benchmark gate (AI Explore E5.3)
 
 A change to the explorer's prompt or model may not find fewer of the benchmark's planted bugs

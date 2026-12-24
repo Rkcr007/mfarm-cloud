@@ -27,6 +27,7 @@ import { BRIEFS, BRIEFS_WITH_FOCUS, defaultExplorePrompt, isBrief, type Brief } 
 import { BUILT_IN_PERSONAS, personaJson } from '../../ai/personas.ts';
 import { BENCH_APP, benchScore } from '../../ai/bench.ts';
 import { explorerFingerprint } from '../../ai/prompt-fingerprint.ts';
+import { runAccounts } from '../../ai/accounts.ts';
 import { resolvePersona } from './ai-personas.ts';
 import { byEvidence, groupFindings } from '../../ai/findings.ts';
 import { CRAWL_MAX_STALL_CALLS, CRAWL_MAX_STEPS, CRAWL_PROMPT, CRAWL_STALL_CALLS } from '../../ai/crawl.ts';
@@ -461,6 +462,8 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
         routeKept: kept?.version ?? null,
         /** What its repair of the replayed route changed, step by step; null when it repaired none. */
         routeChanges,
+        /** The test accounts it leased, by label: which account a failure happened in, never what is in it (ADR-0066). */
+        testAccounts: await runAccounts(orgId, run.id, c),
         aiRun: runJson(run),
         steps: steps.map((s) => ({
           n: s.n,
