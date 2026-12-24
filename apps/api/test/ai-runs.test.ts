@@ -806,7 +806,7 @@ describe('explaining a failure (C8)', () => {
   const diagnose = (sessionId: string, key = keyA) =>
     app.inject({ method: 'POST', url: '/v1/ai/diagnoses', headers: auth(key), payload: { sessionId } });
 
-  async function failedSession(pad = ''): Promise<string> {
+  async function failedSession(pad = '', tail: string[] = []): Promise<string> {
     scripts.set('Buy the shirt', [
       { tool: 'tap_element', input: { index: 1, why: 'checkout' } },
       { tool: 'finish', input: { passed: false, summary: 'Checkout crashed', evidence: 'App closed', why: 'crash' } },
@@ -816,7 +816,7 @@ describe('explaining a failure (C8)', () => {
     await drainCommandLog();
     // A logcat artifact, as the worker would have uploaded it — a real blob in the real store.
     const store = appStore(process.env.ARTIFACT_DIR!);
-    const lines = Array.from({ length: 400 }, (_, i) => `I/Noise: line ${i}${pad}`).concat(['E/AndroidRuntime: FATAL EXCEPTION: main']);
+    const lines = Array.from({ length: 400 }, (_, i) => `I/Noise: line ${i}${pad}`).concat(tail, ['E/AndroidRuntime: FATAL EXCEPTION: main']);
     const blob = await store.put(Readable.from([Buffer.from(lines.join('\n'))]), 10_000_000);
     await withSystem((c) => c.query(
       `INSERT INTO artifacts (org_id, session_id, kind, sha256, size_bytes, content_type, expires_at)
@@ -850,6 +850,18 @@ describe('explaining a failure (C8)', () => {
 
     const list = await app.inject({ method: 'GET', url: `/v1/ai/diagnoses?sessionId=${sessionId}`, headers: auth(keyA) });
     assert.equal((list.json() as { diagnoses: unknown[] }).diagnoses.length, 1, 'kept, so asking again need not buy again');
+  });
+
+  test('a card number in the log is masked to its last four before the model reads it (ADR-0061 §8)', async () => {
+    await resetFleet();
+    // Visa's published test number, as an app's own log line might print it.
+    const sessionId = await failedSession('', ['I/Pay: charging card 4242 4242 4242 4242 for 499.00']);
+    const before = calls.length;
+    assert.equal((await diagnose(sessionId)).statusCode, 201);
+    const sent = calls.slice(before).find((p) => p.output_config?.format)!;
+    const text = (sent.messages[0]!.content as { type: string; text?: string }[]).map((b) => b.text ?? '').join('\n');
+    assert.match(text, /charging card •••• 4242 for 499\.00/);
+    assert.doesNotMatch(text, /4242 4242 4242|4242424242424242/);
   });
 
   test('a model that cannot be reached is a 503 that says why and bills nothing — it was a bare 500', async () => {

@@ -71,7 +71,9 @@ question these rows cannot answer is named.
 
 - **Vertex AI** (ADR-0061 §1, §2). It needs the owner's IAM grant and model access in `mfarm-cloud`.
 - **Redaction of one-time codes and personal data on screen** (ADR-0061 §8). Named secrets are
-  redacted (ADR-0045), and since #459 so is a card number the app shows (`ai/pii.ts`). It is masked
+  redacted (ADR-0045). Since #459 so is a card number the app shows (`ai/pii.ts`), and since #460 a
+  card number in a diagnosis's text. A diagnosis's screenshot is not: a session keeps no element tree
+  to say where to paint. It is masked
   to its last four and painted over, but only when it has a network's prefix and length and a valid
   Luhn digit. What else to mask without blinding the model is a judgement the pilot app should inform
   (#281).

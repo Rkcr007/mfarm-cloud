@@ -2,6 +2,7 @@ import { open, readFile, stat } from 'node:fs/promises';
 import type Anthropic from '@anthropic-ai/sdk';
 import { withTenant } from '../db.ts';
 import { appStore } from '../appstore.ts';
+import { maskCardNumbers } from './pii.ts';
 import { conflict, notFound, unavailable } from '../http/errors.ts';
 import { AI_CURRENCY, callPriceInr, estimateInr } from './pricing.ts';
 import { spendThisMonth } from './queue.ts';
@@ -210,7 +211,9 @@ export async function diagnoseSession(
   const kept = fitToBudget(aiInputBudget(), {
     commands: ev.commands, logLines: logcat ? logcat.split('\n') : [], image: screenshotB64 !== null,
   }, (k) => `${DIAGNOSE_SYSTEM}\n\n${render(k)}\n\n${DIAGNOSE_ASK}`);
-  const sections = render(kept);
+  // A card number in a failure, a command or the log is masked to its last four (ADR-0061 §8, pii.ts).
+  // The screenshot is sent as it was: a session keeps no element tree to say where to paint.
+  const sections = maskCardNumbers(render(kept));
 
   const content: Anthropic.Beta.BetaContentBlockParam[] = [
     { type: 'text', text: sections },
