@@ -62,14 +62,25 @@ export async function approvalRoutes(app: FastifyInstance): Promise<void> {
       if (req.body.decision === 'reject' && req.body.scope) {
         throw badRequest('scope is for an approval: a rejection covers the one action asked about.');
       }
+      const asked = await readApproval(orgId, req.params.id);
+      if (!asked) throw notFound('Approval');
+      // A drafted bug (E5.2) is one bug: there is no "rest of the run" to approve, and a rejection says
+      // why, because the reasons are what the drafting is measured against (ADR-0060 §1, D-18).
+      if (asked.kind === 'bug' && req.body.scope === 'run') {
+        throw badRequest('A drafted bug is approved once: scope "run" is for an agent\'s actions.');
+      }
+      if (asked.kind === 'bug' && req.body.decision === 'reject' && !req.body.reason?.trim()) {
+        throw badRequest('Say why this is not a bug: the reasons are how the drafting is measured.');
+      }
       const r = await decideApproval(orgId, req.params.id, { userId: p.userId }, {
         decision: req.body.decision, scope: req.body.scope, reason: req.body.reason ?? null,
       });
       if (r.ok) return { approval: r.approval };
       if (r.error === 'not_found') throw notFound('Approval');
       if (r.error === 'expired') {
-        throw conflict('approval_expired', 'Nobody decided before the deadline, so the action was not taken and the '
-          + 'run went another way.');
+        throw conflict('approval_expired', asked.kind === 'bug'
+          ? 'Nobody decided before the deadline, so the bug was not filed. If it is found again, it is asked about again.'
+          : 'Nobody decided before the deadline, so the action was not taken and the run went another way.');
       }
       throw conflict('approval_decided', `This was already ${r.approval?.state ?? 'decided'}`
         + `${r.approval?.decidedByEmail ? ` by ${r.approval.decidedByEmail}` : ''}; a decision is final.`);

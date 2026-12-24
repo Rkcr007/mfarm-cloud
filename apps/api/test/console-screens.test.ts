@@ -8836,6 +8836,71 @@ describe('the AI testing screen', () => {
       assert.match(textOf(tree), /Not decided in time/);
     });
 
+    test('a drafted bug waits in the same queue: the draft\'s title and count, Approve says nothing is filed, a no says why (E5.2)', async () => {
+      seed({ name: 'ai', lens: 'approvals' });
+      const bug = approval({
+        id: 'ap-bug', kind: 'bug', runId: null, bugDraftId: 'dr-1', step: null, actionClass: null, rule: 'finding:text_found',
+        request: { title: 'Login untranslated', severity: 'major', evidence: 'text_found', evidenceDetail: '“Log in” is on this screen.',
+          expected: 'Arabic', actual: 'It reads “Log in”', persona: 'Layla', runId: RUN, step: 2, app: 'com.acme.app' },
+      });
+      const queue = () => ({ items: [bug], recent: [], loaded: true, loading: false, busy: null,
+        drafts: { 'dr-1': { id: 'dr-1', title: 'Login button left in English', evidence: 'text_found', occurrences: 3 } } });
+      mod.state.ai.approvals = queue();
+      let tree = mod.SCREENS.ai();
+      const text = textOf(tree);
+      assert.match(text, /Login button left in English/, 'the title a person edited, not the one asked');
+      assert.match(text, /seen 3 times/);
+      assert.match(text, /The words are on the screen/);
+      assert.match(text, /Expected: Arabic · Actual: It reads “Log in”/);
+      assert.match(text, /it is not filed/);
+      assert.match(text, /Found by Layla: open the run/);
+      assert.equal(findByText(tree, 'Approve for this run'), null, 'a bug is one bug: there is no rest of the run');
+      assert.doesNotMatch(text, /undefined|null/);
+
+      const sent = stubFetch({ '/v1/approvals': { approvals: [] }, '/v1/ai/bug-drafts': { bugDrafts: [] } });
+      const toasts = (globalThis as any).document.getElementById('toasts');
+      toasts.replaceChildren();
+      findByText(tree, 'Approve').click();
+      await settle();
+      const yes = sent.filter((x) => x.method === 'POST').at(-1)!;
+      assert.equal(yes.url, '/v1/approvals/ap-bug/decision');
+      assert.deepEqual(yes.body, { decision: 'approve', scope: 'once' });
+      assert.match(textOf(toasts), /Nothing is filed yet: no tracker is connected/, 'approving must not read as filed');
+
+      // "Not a bug": refused here with no reason, and sent with one.
+      mod.state.ai.approvals = queue();
+      const dialog = () => (globalThis as any).document.getElementById('dialog');
+      findByText(mod.SCREENS.ai(), 'Not a bug…').click();
+      const before = sent.length;
+      findByText(dialog(), 'Reject').click();
+      await settle();
+      assert.equal(sent.length, before, 'no reason, nothing sent');
+      assert.match(textOf(dialog()), /Say why it is not a bug/);
+      findByClass(dialog(), 'input').value = '  a brand name  ';
+      findByText(dialog(), 'Reject').click();
+      await settle();
+      const no = sent.filter((x) => x.method === 'POST').at(-1)!;
+      assert.deepEqual(no.body, { decision: 'reject', reason: 'a brand name' });
+      assert.equal(dialog().hidden, true);
+
+      // Edit title is a PATCH of the draft.
+      mod.state.ai.approvals = queue();
+      findByText(mod.SCREENS.ai(), 'Edit title').click();
+      findByClass(dialog(), 'input').value = 'Login label in English';
+      findByText(dialog(), 'Save').click();
+      await settle();
+      const patch = sent.filter((x) => x.method === 'PATCH').at(-1)!;
+      assert.equal(patch.url, '/v1/ai/bug-drafts/dr-1');
+      assert.deepEqual(patch.body, { title: 'Login label in English' });
+      mod.closeOverlays();
+
+      // Decided, it reads as a bug with its reason, never as an action class.
+      mod.state.ai.approvals = { ...queue(), items: [],
+        recent: [{ ...bug, state: 'rejected', decidedByEmail: 'qa@example.org', decidedAt: new Date().toISOString(), reason: 'a brand name' }] };
+      tree = mod.SCREENS.ai();
+      assert.match(textOf(tree), /rejected — bug: Login button left in English by qa@example\.org \(“a brand name”\)/);
+    });
+
     test('the loaders fill what the screens read: the queue from two reads, a mission by its id', async () => {
       seed({ name: 'ai', lens: 'approvals' });
       mod.state.ai.approvals = { items: [], recent: [], loaded: false, loading: false, busy: null };

@@ -47,6 +47,7 @@ import { aiPersonaRoutes } from './routes/ai-personas.ts';
 import { aiScreenMapRoutes } from './routes/ai-screen-map.ts';
 import { integrationRoutes } from './routes/integrations.ts';
 import { approvalRoutes } from './routes/approvals.ts';
+import { draftRoutes } from './routes/drafts.ts';
 import { missionRoutes } from './routes/missions.ts';
 import { startMissionLoop } from '../missions/engine.ts';
 import { MISSION_STAGES } from '../missions/kinds.ts';
@@ -741,6 +742,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
   await app.register(aiScreenMapRoutes, { prefix: '/v1' });
   await app.register(integrationRoutes, { prefix: '/v1' });
   await app.register(approvalRoutes, { prefix: '/v1' });
+  await app.register(draftRoutes, { prefix: '/v1' });
   await app.register(missionRoutes, { prefix: '/v1' });
   // Outside `/v1`: this one serves a page to a person, not JSON to a client, and its path is what
   // gets pasted into a chat window. See `sharePageRoutes`.

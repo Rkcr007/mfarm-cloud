@@ -20,6 +20,7 @@ import { loadRunSecrets } from './secret-store.ts';
 import { hasRouteSql, keepRoute, latestPlan } from './plan-store.ts';
 import { ROBOT, STALL_STEPS, STALL_TASK, crawl, type StallHelp } from './crawl.ts';
 import { crossCheckBuild } from './cross-store.ts';
+import { draftRun } from './drafts.ts';
 import { mapOfBuild } from './screen-map-store.ts';
 import { unreachedPaths } from './screen-map.ts';
 
@@ -868,6 +869,9 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
       await crossCheckBuild(orgId, buildId, run.id)
         .catch((err) => app.log.warn({ err, aiRun: run.id }, 'ai: the cross-persona checks failed'));
     }
+    // Its findings join the app's bug drafts, or become new ones waiting for a person (E5.2). Best effort.
+    await draftRun(orgId, run.id)
+      .catch((err) => app.log.warn({ err, aiRun: run.id }, 'ai: the findings were not drafted'));
     await finishRun(orgId, run.id, {
       status: 'explored', stop_reason: outcome.reason, summary: outcome.summary, score: outcome.score, reproduced: outcome.reproduced ?? null,
     });

@@ -327,7 +327,7 @@ export const state = {
     schedules: { items: [], loaded: false, loading: false },
     mission: null,
     missionForm: { build: '', staging: false, busy: false },
-    approvals: { items: [], recent: [], loaded: false, loading: false, busy: null },
+    approvals: { items: [], recent: [], loaded: false, loading: false, busy: null, drafts: {} },
     save: { open: false, name: '', runOnUpload: false, busy: false },
     /** Failure diagnoses (C8), by session id: `{ items, loaded, loading, busy }`. */
     diag: {},
@@ -13417,12 +13417,15 @@ export async function loadApprovals() {
   if (a.loading) return;
   state.ai.approvals = { ...a, loading: true };
   try {
-    const [pending, recent] = await Promise.all([
+    const [pending, recent, drafts] = await Promise.all([
       api('/v1/approvals?state=pending&limit=100'), api('/v1/approvals?state=all&limit=20'),
+      // A drafted bug's title can be edited, and its count grows: the queue reads them from the draft.
+      api('/v1/ai/bug-drafts?limit=200').catch(() => ({ bugDrafts: [] })),
     ]);
     state.ai.approvals = {
       ...state.ai.approvals, items: pending.approvals || [],
       recent: (recent.approvals || []).filter((x) => x.state !== 'pending'), loaded: true, loading: false,
+      drafts: Object.fromEntries((drafts.bugDrafts || []).map((d) => [d.id, d])),
     };
   } catch {
     state.ai.approvals = { ...state.ai.approvals, loaded: true, loading: false };
@@ -13438,7 +13441,8 @@ export async function decideFromConsole(a, decision, scope) {
       method: 'POST', body: decision === 'approve' ? { decision, scope } : { decision },
     });
     toast(decision === 'approve' ? 'Approved' : 'Rejected',
-      decision === 'approve' ? (scope === 'run' ? `${a.actionClass.replace(/_/g, ' ')} actions may go ahead for the rest of this run.` : 'This one action may go ahead.')
+      a.kind === 'bug' ? (decision === 'approve' ? BUG_APPROVED_WORDS : 'It is not a bug. The reason is kept.')
+        : decision === 'approve' ? (scope === 'run' ? `${String(a.actionClass).replace(/_/g, ' ')} actions may go ahead for the rest of this run.` : 'This one action may go ahead.')
         : 'The action was not taken. The agent goes another way.', decision === 'approve' ? 'ok' : '');
   } catch (e) {
     toast('That decision did not go through', e.message, 'bad');
@@ -13452,7 +13456,88 @@ const CLASS_WORDS = {
   destructive: 'Delete or cancel something', financial: 'Spend or move money',
 };
 
+/** Pinned by a test: approving a drafted bug files nothing, and the console must not say it did. */
+export const BUG_APPROVED_WORDS = 'Nothing is filed yet: no tracker is connected to this farm. Copy it as Markdown to file it yourself.';
+
+const BUG_EVIDENCE_WORDS = {
+  crash: 'The app crashed', stuck: 'The screen stopped changing', measured: 'Measured on the screen',
+  text_found: 'The words are on the screen', screenshot: 'A screenshot only',
+};
+
+function askRejectBug(a) {
+  const reason = h('input', { class: 'input', id: 'bug-reason', placeholder: 'e.g. the label is a brand name', maxlength: '2000' });
+  formDialog({
+    title: 'Not a bug?',
+    lead: 'It is not filed, and a repeat of it is not asked about again.',
+    fields: [h('label', { class: 'stack tight' },
+      h('span', { class: 'micro', text: 'Why' }), reason,
+      h('span', { class: 'caption', text: 'The reasons are how the drafting is measured, and what it learns from.' }))],
+    submit: 'Reject',
+    onSubmit: async () => {
+      const why = reason.value.trim();
+      if (!why) throw new Error('Say why it is not a bug: the reasons are how the drafting is measured.');
+      await api(`/v1/approvals/${encodeURIComponent(a.id)}/decision`, { method: 'POST', body: { decision: 'reject', reason: why } });
+      closeOverlays();
+      toast('Rejected', 'It is not a bug. The reason is kept.', '');
+      await loadApprovals();
+    },
+  });
+}
+
+function askRetitleBug(a, draft) {
+  const title = h('input', { class: 'input', id: 'bug-title', value: draft?.title || a.request?.title || '', maxlength: '200' });
+  formDialog({
+    title: 'Edit the title',
+    lead: 'What gets decided, and filed, is this title. The finding keeps the words the exploration used.',
+    fields: [h('label', { class: 'stack tight' }, h('span', { class: 'micro', text: 'Title' }), title)],
+    submit: 'Save',
+    onSubmit: async () => {
+      const t = title.value.trim();
+      if (!t) throw new Error('A title has words in it.');
+      await api(`/v1/ai/bug-drafts/${encodeURIComponent(a.bugDraftId)}`, { method: 'PATCH', body: { title: t } });
+      closeOverlays();
+      await loadApprovals();
+    },
+  });
+}
+
+export async function copyBugMarkdown(draftId) {
+  try {
+    const out = await api(`/v1/ai/bug-drafts/${encodeURIComponent(draftId)}`);
+    await navigator.clipboard.writeText(out.bugDraft.markdown);
+    toast('Copied as Markdown', 'Steps, expected and actual, the build and the device.', 'ok');
+  } catch (e) {
+    toast('Could not copy it', e.message || 'The clipboard was refused.', 'bad');
+  }
+}
+
+function bugApprovalCard(a) {
+  const r = a.request || {};
+  const draft = (state.ai.approvals.drafts || {})[a.bugDraftId] || null;
+  const busy = state.ai.approvals.busy === a.id;
+  const open = a.state === 'pending' && new Date(a.deadline).getTime() > Date.now();
+  const seen = draft?.occurrences || 1;
+  return h('div', { class: 'card inset stack tight' },
+    h('div', { class: 'row tight' },
+      pill('Bug', r.severity === 'critical' || r.severity === 'major' ? 'warn' : ''),
+      h('span', { class: 'micro', text: `${r.severity || ''} · ${BUG_EVIDENCE_WORDS[draft?.evidence || r.evidence] || ''}` }),
+      seen > 1 ? h('span', { class: 'chip', text: `seen ${seen} times` }) : null),
+    h('p', {}, h('strong', { text: draft?.title || r.title || 'A drafted bug' })),
+    r.actual ? h('p', { class: 'caption', text: `Expected: ${r.expected || '—'} · Actual: ${r.actual}` }) : null,
+    r.evidenceDetail ? h('p', { class: 'caption', text: r.evidenceDetail }) : null,
+    h('p', { class: 'micro', text: open ? `If nobody decides, it is not filed ${when(a.deadline)}. Found again after that, it is asked about again.`
+      : 'Not decided in time: it was not filed.' }),
+    h('div', { class: 'row tight' },
+      r.runId ? h('a', { class: 'micro', href: `#/ai/${r.runId}`, text: `Found by ${r.persona || 'an exploration'}: open the run` }) : null,
+      a.bugDraftId ? btn('Copy as Markdown', 'ghost tiny', () => void copyBugMarkdown(a.bugDraftId)) : null),
+    open ? h('div', { class: 'row tight' },
+      btn('Approve', 'primary tiny', () => void decideFromConsole(a, 'approve', 'once'), { disabled: busy }),
+      btn('Edit title', 'tiny', () => askRetitleBug(a, draft), { disabled: busy }),
+      btn('Not a bug…', 'ghost tiny', () => askRejectBug(a), { disabled: busy })) : null);
+}
+
 function approvalCard(a) {
+  if (a.kind === 'bug') return bugApprovalCard(a);
   const r = a.request || {};
   const busy = state.ai.approvals.busy === a.id;
   // A control is never offered on a false premise: once the deadline has passed, the run has taken
@@ -13478,13 +13563,16 @@ function aiApprovalsSection() {
   return h('div', { class: 'stack' },
     card('Waiting for a person', {},
       h('p', { class: 'caption', text: 'A mission\'s run asks before it grants a permission or sends something outside the app, and on a '
-        + 'staging build before it deletes or pays. Nobody answering means no.' }),
+        + 'staging build before it deletes or pays. Nobody answering means no. An exploration\'s findings wait here too, '
+        + 'one draft per problem: a person decides whether each is a bug.' }),
       !a.loaded ? h('p', { class: 'caption', text: 'Loading…' })
         : !a.items.length ? h('p', { class: 'caption mt-sm', text: 'Nothing is waiting.' })
           : h('div', { class: 'stack tight mt-sm' }, a.items.map(approvalCard))),
     recent.length ? card('Decided', {},
       h('ul', { class: 'stack tight' }, recent.map((x) => h('li', { class: 'caption' },
-        `${x.state} — ${CLASS_WORDS[x.actionClass] || x.actionClass}${x.decidedByEmail ? ` by ${x.decidedByEmail}` : ''}, ${ago(x.decidedAt)}`)))) : null);
+        `${x.state} — ${x.kind === 'bug' ? `bug: ${(a.drafts || {})[x.bugDraftId]?.title || x.request?.title || 'a drafted bug'}`
+          : CLASS_WORDS[x.actionClass] || x.actionClass}${x.decidedByEmail ? ` by ${x.decidedByEmail}` : ''}`
+          + `${x.reason && x.kind === 'bug' ? ` (“${x.reason}”)` : ''}, ${ago(x.decidedAt)}`)))) : null);
 }
 
 /**
