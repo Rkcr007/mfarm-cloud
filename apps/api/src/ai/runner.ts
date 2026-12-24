@@ -11,7 +11,7 @@ import { aiParallelTools, aiProviderConfig, aiStrongModelId, configuredSlots, en
 import { aiRunNames, redact, secretsIn } from './secrets.ts';
 import { runAgent, type ActionGuard, type AgentOutcome, type AgentTiming, type Device, type DeviceKey, type Model, type Sink, type StopReason } from './agent.ts';
 import { policyGuard } from './guard.ts';
-import { defaultExplorePrompt, isBrief } from './explore.ts';
+import { SEVERITIES, defaultExplorePrompt, isBrief, type Severity } from './explore.ts';
 import { COLOUR_FILTERS, type ColourFilter } from './personas.ts';
 import { approvalTiming } from './approvals.ts';
 import { loadRunSecrets } from './secret-store.ts';
@@ -515,10 +515,11 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     ));
     // The app under test, as the session resolved it: its state is read with each screen, so a run
     // sees the app vanish after a tap (a first crash on Android shows no dialog).
-    const appId = await withTenant(orgId, async (c) => (await c.query<{ package_name: string }>(
-      `SELECT b.package_name FROM sessions s JOIN app_builds b ON b.id = s.app_build_id
+    const build = await withTenant(orgId, async (c) => (await c.query<{ id: string; package_name: string }>(
+      `SELECT b.id, b.package_name FROM sessions s JOIN app_builds b ON b.id = s.app_build_id
         WHERE s.org_id = $1 AND s.id = $2`, [orgId, sessionId],
-    )).rows[0]?.package_name ?? null);
+    )).rows[0] ?? null);
+    const appId = build?.package_name ?? null;
 
     // A call is priced from what it used, once it has answered (ADR-0046 §6); before it, the budget is
     // asked whether a TYPICAL call would fit.
@@ -562,6 +563,21 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
             'UPDATE ai_runs SET steps = $3, cost_inr = cost_inr + $4 WHERE org_id = $1 AND id = $2',
             [orgId, run.id, step.n, charged],
           );
+          // A finding the loop accepted is kept as a row of its own, with its step (E2.4).
+          const f = step.action?.tool === 'report_issue' && step.result === 'reported' ? step.action : null;
+          if (f?.evidence) {
+            const i = f.input as { title?: unknown; severity?: unknown; expected?: unknown; actual?: unknown };
+            await c.query(
+              `INSERT INTO ai_findings (org_id, ai_run_id, step_n, title, severity, expected, actual, evidence,
+                                        evidence_detail, screen, app_build_id, persona_name)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+              [orgId, run.id, step.n, String(i.title ?? '').slice(0, 200),
+               SEVERITIES.includes(i.severity as Severity) ? i.severity : 'minor',
+               String(i.expected ?? '').slice(0, 1000), String(i.actual ?? '').slice(0, 1000),
+               f.evidence.evidence, f.evidence.detail.slice(0, 300), step.signals?.screen ?? null,
+               build?.id ?? null, explore ? String(explore.persona.name ?? '').slice(0, 40) || null : null],
+            );
+          }
         });
       },
     };
