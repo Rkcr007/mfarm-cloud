@@ -7406,9 +7406,49 @@ describe('the cockpit is a workspace (ADR-0041)', () => {
       assert.equal(findByClass(evidence, 'ws-count')?.textContent, '1', `the tab reads: ${textOf(evidence)}`);
       const text = textOf(tree);
       assert.doesNotMatch(text, /no artifact store/, 'the card says the farm has no artifact store');
-      assert.match(text, /a reload, or leaving this session, loses them/);
+      assert.match(text, /Kept in this tab only: a reload loses them/);
     } finally {
       mod.state.shots = [];
+    }
+  });
+
+  /** #336, the fix: a capture is kept with the session's evidence, and the card says where it is. */
+  test('a capture is kept with the evidence: on its way, stored and gone from the tab list, or not kept, in words', async () => {
+    seed({ name: 'cockpit', id: 'sess-1' });
+    mod.state.inspect = { on: false, nodes: [], picked: null, at: null, loading: false, error: null };
+    mod.state.dock = 'evidence';
+    mod.state.artifacts = { sessionId: 'sess-1', items: [], failures: [], results: [], loaded: true };
+    const shot = (id: string, kept: string) => ({ id, takenAt: '2026-12-05T10:00:00.000Z', url: 'data:image/png;base64,AAAA', contentType: 'image/png', kept });
+    const asked: string[] = [];
+    const prev = (globalThis as { fetch?: unknown }).fetch;
+    (globalThis as { fetch: unknown }).fetch = async (url: string) => {
+      asked.push(String(url));
+      const body = String(url).includes('/artifacts') ? { artifacts: [{ id: 'art-1', kind: 'screenshot', sizeBytes: 4, expiresAt: new Date(Date.now() + 864e5).toISOString(), context: { source: 'console' } }] } : {};
+      return { ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body };
+    };
+    try {
+      mod.state.shots = [shot('s1', 'pending')];
+      assert.match(textOf(mod.SCREENS.cockpit()), /Keeping it with this session’s evidence…/);
+
+      mod.onScreenshotKept('sess-1', { id: 's1', artifactId: 'art-1' });
+      assert.equal(mod.state.shots.length, 0, 'stored: it leaves the tab list, so it is not shown or counted twice');
+      for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+      assert.ok(asked.some((u) => u.includes('/sessions/sess-1/artifacts')), 'and the evidence is read again');
+      // The late "not kept" of a worker that never answers cannot undo an answer that came.
+      mod.onScreenshotKept('sess-1', { id: 's1', artifactId: null, message: 'late', late: true });
+      assert.equal(mod.state.shots.length, 0);
+
+      mod.state.shots = [shot('s2', 'pending')];
+      mod.onScreenshotKept('sess-1', { id: 's2', artifactId: null, message: '409 not_your_session', late: false });
+      const text = textOf(mod.SCREENS.cockpit());
+      assert.match(text, /Not kept on the farm \(409 not_your_session\): a reload loses it\. Download anything worth keeping\./);
+
+      mod.state.shots = [shot('s3', 'pending')];
+      mod.onScreenshotKept('sess-1', { id: 's3', artifactId: null, message: 'this device’s worker does not keep captures yet', late: true });
+      assert.match(textOf(mod.SCREENS.cockpit()), /Not kept on the farm \(this device’s worker does not keep captures yet\)/);
+    } finally {
+      mod.state.shots = [];
+      (globalThis as { fetch?: unknown }).fetch = prev;
     }
   });
 

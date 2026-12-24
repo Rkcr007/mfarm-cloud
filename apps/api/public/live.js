@@ -94,6 +94,7 @@ export class LiveSession {
    * @param {(stream: MediaStream, label: string) => void} o.onStream
    * @param {(lines: string[]) => void} [o.onLog]
    * @param {(shot: {data: string, contentType: string, takenAt: string}) => void} [o.onScreenshot]
+   * @param {(kept: {id: string, artifactId: string | null, message?: string}) => void} [o.onScreenshotKept]  #336: stored with the session's evidence, or not
    * @param {(message: string) => void} [o.onNotice]  non-fatal: a dropped log batch, a refused verb
    */
   constructor(o) {
@@ -232,6 +233,10 @@ export class LiveSession {
         if (!r?.silent) this.o.onScreenshot?.(msg);
         return;
       }
+      case 'screenshot-kept':
+        // Stored with the session's evidence, or not (#336). A worker older than this never sends it.
+        this.o.onScreenshotKept?.(msg);
+        return;
       case 'screenshot-error': {
         const r = this.pending.get(msg.id);
         this.pending.delete(msg.id);
@@ -686,7 +691,8 @@ export class LiveSession {
     return new Promise((resolve, reject) => {
       if (this.ws?.readyState !== WebSocket.OPEN) return reject(new Error('Not connected to the device.'));
       this.pending.set(id, { resolve, reject, silent });
-      this.#send({ t: 'screenshot', id });
+      // A capture someone asked for is KEPT with the session's evidence (#336); the M4 frame never is.
+      this.#send({ t: 'screenshot', id, ...(silent ? {} : { keep: true }) });
       setTimeout(() => {
         if (this.pending.delete(id)) reject(new Error('The device did not answer the screenshot in 30s.'));
       }, 30_000);
