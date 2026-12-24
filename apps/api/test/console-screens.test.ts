@@ -7971,6 +7971,18 @@ describe('the AI testing screen', () => {
     assert.ok(findByText(mod.SCREENS.airun(), 'Share'), 'a failed verdict still shares');
   });
 
+  test('a run on an app also exports as an ECR trace and a Maestro flow; one on no app does not (E4.6)', () => {
+    seed({ name: 'airun', id: 'air-1' });
+    mod.state.ai = aiState({ detail: { aiRun: aiRun({ appRef: 'app-1' }), steps: [], fetchedAt: Date.now() }, menu: 'air-1' });
+    assert.match(findByText(mod.SCREENS.airun(), 'Export ECR trace', 'a').getAttribute('href'), /^\/v1\/ai\/runs\/air-1\/script\?lang=ecr&/);
+    assert.match(findByText(mod.SCREENS.airun(), 'Export Maestro flow', 'a').getAttribute('href'), /\?lang=maestro&/);
+    mod.state.ai = aiState({ detail: { aiRun: aiRun({ appRef: 'app-1', status: 'explored', mode: 'explore' }), steps: [], fetchedAt: Date.now() }, menu: 'air-1' });
+    assert.ok(findByText(mod.SCREENS.airun(), 'Export ECR trace', 'a'), 'an exploration’s route too');
+    mod.state.ai = aiState({ detail: { aiRun: aiRun({ appRef: null }), steps: [], fetchedAt: Date.now() }, menu: 'air-1' });
+    assert.ok(!findByText(mod.SCREENS.airun(), 'Export ECR trace', 'a'), 'a trace starts by launching an app');
+    assert.ok(findByText(mod.SCREENS.airun(), 'Export WebdriverIO', 'a'), 'the scripts still are');
+  });
+
   // ------------------------------------------------ what exploring the deployed farm found, 2026-09-26
 
   test('the run page leads back to the list with a button, first on the page — not a 10px crumb', () => {

@@ -6279,4 +6279,15 @@ when the feature is broken. See issues 37 and 38.
       the benchmark build took 40 s: 6 screens, 12 robot steps, cost 0, no model call, one control
       left alone as destructive. The screen map drew all 6 screens in the Crawler's lane. The no-key
       runner start is verified there too: nothing else could have claimed the run.
+185. **E4.6: A ROUTE AS A FILE A TEAM OWNS: AN ECR TRACE AND A MAESTRO FLOW.** 2026-12-24. #418.
+    - `GET /v1/ai/runs/:id/script?lang=ecr|maestro` (`ai/ecr.ts`). The trace is `ecr.trace/0` for
+      ECR's `mobile-maestro` adapter. The flow is compiled the way ECR's compiler does; on ECR's own
+      example trace our body is theirs line for line.
+    - Typed values by name only: a secret is its own parameter, anything else `TYPED_<step>`. The
+      value never leaves the run.
+    - A trace starts by launching the app the session installed, so a run on no app is a 400. What
+      Maestro has no command for (the app switcher) is left out and said.
+    - Validated against ECR's own JSON schemas, vendored unchanged in `test/fixtures/ecr` (Apache-2.0,
+      NOTICE, `LICENSES/Apache-2.0.txt`). `ajv` is now a declared dev dependency of the API.
+    - Console: Export ECR trace / Export Maestro flow under More, for runs on an app.
 

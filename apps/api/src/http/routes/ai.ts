@@ -10,6 +10,7 @@ import { queueAiRun, spendThisMonth } from '../../ai/queue.ts';
 import { aiConfigured, aiStepStore, configuredModel } from '../../ai/runner.ts';
 import { diagnoseSession, diagnosisJson, DIAGNOSIS_SELECT } from '../../ai/diagnose.ts';
 import { exportScript, type ScriptLang, type ExportStep } from '../../ai/export.ts';
+import { toEcrTrace, toMaestroFlow } from '../../ai/ecr.ts';
 import type { Model } from '../../ai/agent.ts';
 import { configuredSlots } from '../../ai/provider.ts';
 import { aiReadiness } from '../../ai/readiness.ts';
@@ -401,7 +402,8 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
   });
 
   /**
-   * C9 — the run as a WebdriverIO or pytest script, from the locators its steps recorded.
+   * C9 — the run as a WebdriverIO or pytest script, from the locators its steps recorded; or (E4.6)
+   * as an Explore-Compile-Replay trace (`ecr`, JSON) or the Maestro flow it compiles to (`maestro`).
    *
    * `origin` is where the CONSOLE is served from, sent by the console, because this farm has no
    * configured public URL and behind its proxy this process sees plain HTTP on an internal host —
@@ -412,19 +414,20 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
     schema: {
       querystring: {
         type: 'object', additionalProperties: false,
-        properties: { lang: { type: 'string', enum: ['webdriverio', 'python'] }, origin: { type: 'string', maxLength: 300 } },
+        properties: { lang: { type: 'string', enum: ['webdriverio', 'python', 'ecr', 'maestro'] }, origin: { type: 'string', maxLength: 300 } },
       },
     },
   }, async (req, reply) => {
     const { orgId } = requireTenant(req);
     const id = uuidParam(req.params.id);
-    const lang: ScriptLang = req.query.lang === 'python' ? 'python' : 'webdriverio';
+    const asked = req.query.lang ?? 'webdriverio';
+    const lang: ScriptLang = asked === 'python' ? 'python' : 'webdriverio';
     let origin = `https://${req.headers.host ?? 'localhost'}`;
     try {
       const u = new URL(req.query.origin ?? '');
       if (u.protocol === 'https:' || u.protocol === 'http:') origin = u.origin;
     } catch { /* keep the default */ }
-    const { run, steps } = await withTenant(orgId, async (c) => {
+    const { run, steps, pkg } = await withTenant(orgId, async (c) => {
       const run = (await c.query<RunRow>(
         `SELECT ${RUN_COLUMNS} FROM ai_runs r LEFT JOIN users u ON u.id = r.created_by WHERE r.org_id = $1 AND r.id = $2`,
         [orgId, id],
@@ -433,8 +436,28 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
       const steps = (await c.query<ExportStep>(
         'SELECT n, phase, action, result FROM ai_steps WHERE org_id = $1 AND ai_run_id = $2 ORDER BY n', [orgId, id],
       )).rows;
-      return { run, steps };
+      const pkg = (await c.query<{ package_name: string }>(
+        `SELECT b.package_name FROM sessions s JOIN app_builds b ON b.id = s.app_build_id WHERE s.org_id = $1 AND s.id = $2`,
+        [orgId, run.session_id])).rows[0]?.package_name ?? null;
+      return { run, steps, pkg };
     });
+    if (asked === 'ecr' || asked === 'maestro') {
+      // A mobile trace starts by launching its app: a run on no uploaded app has nothing to name.
+      const appPackage = pkg ?? (run.app_ref && /^[A-Za-z0-9._-]+$/.test(run.app_ref.split('@')[0]!) ? run.app_ref.split('@')[0]! : null);
+      if (!appPackage) throw badRequest('This run was not on an app MFARM installed, so a trace has no app to launch. Export it as a script instead.');
+      const exportRun = { id: run.id, prompt: run.prompt, platform: run.platform === 'ios' ? 'ios' as const : 'android' as const,
+        region: run.region, appRef: run.app_ref, status: run.status, summary: run.summary, evidence: run.evidence };
+      const { trace, dropped } = toEcrTrace(exportRun, steps, {
+        persona: run.mode === 'explore' ? run.persona as never : null, appPackage,
+        task: redact(run.prompt, secretsIn(run.prompt)) ?? '', startedAt: run.started_at, model: run.model,
+      });
+      const base = `mfarm-ai-${run.id.slice(0, 8)}`;
+      return asked === 'ecr'
+        ? reply.type('application/json; charset=utf-8').header('content-disposition', `attachment; filename="${base}.trace.json"`)
+          .send(`${JSON.stringify(trace, null, 2)}\n`)
+        : reply.type('text/yaml; charset=utf-8').header('content-disposition', `attachment; filename="${base}.flow.yaml"`)
+          .send(toMaestroFlow(trace, dropped));
+    }
     const text = exportScript(lang, {
       id: run.id, prompt: run.prompt, platform: run.platform === 'ios' ? 'ios' : 'android', region: run.region,
       appRef: run.app_ref, status: run.status, summary: run.summary, evidence: run.evidence,

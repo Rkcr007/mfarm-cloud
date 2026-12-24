@@ -14222,6 +14222,12 @@ function aiMoreMenu(r) {
     // C9: the route this run took, as code.
     r.status === 'passed' ? link('Export WebdriverIO', script('webdriverio'), 'This run’s steps as a WebdriverIO script for the hub — deterministic, and no AI cost to run') : null,
     r.status === 'passed' ? link('Export pytest', script('python'), 'This run’s steps as a pytest script for the hub') : null,
+    // E4.6: the route as a file a team owns, on an app MFARM installed (a trace starts by launching it).
+    // Typed values are written by name only. An exploration's route exports too, with no verdict to check.
+    (r.status === 'passed' || r.status === 'explored') && r.appRef
+      ? link('Export ECR trace', script('ecr'), 'This run’s route as an Explore-Compile-Replay trace (JSON); typed values by name only') : null,
+    (r.status === 'passed' || r.status === 'explored') && r.appRef
+      ? link('Export Maestro flow', script('maestro'), 'This run’s route as a Maestro flow, compiled the way Explore-Compile-Replay compiles one') : null,
     r.sessionId
       ? item('Open the device session', () => {
           // Remembered so the session page can lead back here — see `aiRunOfSession`.
