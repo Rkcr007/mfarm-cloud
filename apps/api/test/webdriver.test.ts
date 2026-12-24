@@ -1574,6 +1574,8 @@ describe('mfarm:appId', () => {
       assert.equal(offered[1]!.packageName, 'com.acme.persona');
       const sent = recorded.find((r) => r.method === 'POST' && r.url === '/session')!.body as { capabilities: { alwaysMatch: Record<string, unknown> } };
       assert.ok(!('mfarm:deviceSettings' in sent.capabilities.alwaysMatch), 'ours, never Appium\u2019s');
+      assert.equal(sent.capabilities.alwaysMatch['appium:noReset'], true,
+        'without it UiAutomator2 clears the app as the session starts, and its language with it (the farm, 2026-12-24)');
       const requested = await withSystem(async (c) => (await c.query(
         'SELECT requested FROM sessions WHERE id = $1', [reply.json().value.sessionId])).rows[0].requested);
       assert.deepEqual(requested['mfarm:deviceSettings'], PERSONA, 'recorded on the session, for its page and share link');
@@ -1617,6 +1619,9 @@ describe('mfarm:appId', () => {
       assert.match((await ask(androidCaps({ 'mfarm:deviceSettings': { fontSize: 2 } }))).message, /unknown setting "fontSize"/);
       assert.match((await ask(androidCaps({ 'mfarm:deviceSettings': { fontScale: 3 } }))).message, /fontScale must be a number from 0\.85 to 2\.0/);
       assert.match((await ask(androidCaps({ 'mfarm:deviceSettings': { locale: 'ar-EG' } }))).message, /needs `mfarm:appId`/);
+      const appId = await seedBuild(orgA, { packageName: 'com.acme.reset' });
+      assert.match((await ask(androidCaps({ 'mfarm:appId': appId, 'appium:fullReset': true, 'mfarm:deviceSettings': { locale: 'ar-EG' } }))).message,
+        /would clear the app as the session starts, and its language with it/);
       assert.match((await ask({ capabilities: { alwaysMatch: { platformName: 'iOS', 'appium:automationName': 'XCUITest', 'mfarm:region': REGION, 'mfarm:deviceSettings': { theme: 'dark' } } } })).message, /Android devices only/);
       assert.equal(await deviceState(dev), 'READY');
     });

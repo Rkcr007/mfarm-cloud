@@ -364,6 +364,13 @@ function interpret(
         + 'the language is set for that app, not the whole phone.',
       );
     }
+    if (parsed.settings.locale && (caps['appium:noReset'] === false || caps['appium:fullReset'] === true)) {
+      throw invalidArgument(
+        `\`${MFARM_PREFIX}deviceSettings\` sets the app's language, and \`appium:noReset: false\` or `
+        + '`appium:fullReset: true` would clear the app as the session starts, and its language with it. '
+        + 'Leave both out: the device is reset before every session anyway.',
+      );
+    }
     deviceSettings = parsed.settings;
   }
 
