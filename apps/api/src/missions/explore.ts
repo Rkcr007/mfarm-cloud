@@ -136,24 +136,57 @@ const execute: StageHandler = async ({ mission, stage, outputs, deps }) => {
   return { state: 'done', decidedBy: 'rule', reason: `all ${queued.length} explorations have ended`, output: { runs: results } };
 };
 
-const verify: StageHandler = async ({ outputs }) => {
+/**
+ * The bug drafts these runs touched (E5.2): new ones, written from one of these runs' findings, and
+ * repeats, a draft an earlier run made that one of these found again. Waiting: no person has decided.
+ */
+async function draftsOf(orgId: string, runIds: string[]): Promise<{ new: number; repeats: number; waiting: number }> {
+  if (!runIds.length) return { new: 0, repeats: 0, waiting: 0 };
+  const rows = (await withTenant(orgId, (c) => c.query<{ is_new: boolean; state: string | null }>(
+    `SELECT coalesce(lf.ai_run_id = ANY($1::uuid[]), false) AS is_new,
+            (SELECT a.state FROM approvals a WHERE a.bug_draft_id = d.id ORDER BY a.asked_at DESC LIMIT 1) AS state
+       FROM bug_drafts d LEFT JOIN ai_findings lf ON lf.id = d.lead_finding_id
+      WHERE EXISTS (SELECT 1 FROM bug_draft_findings x JOIN ai_findings f ON f.id = x.finding_id
+                     WHERE x.draft_id = d.id AND f.ai_run_id = ANY($1::uuid[]))`, [runIds]))).rows;
+  return {
+    new: rows.filter((r) => r.is_new).length,
+    repeats: rows.filter((r) => !r.is_new).length,
+    waiting: rows.filter((r) => r.state === 'pending').length,
+  };
+}
+
+const verify: StageHandler = async ({ mission, outputs }) => {
   const runs = (outputs.execute?.runs as RunResult[] | undefined) ?? [];
   if (!runs.length) return { state: 'skipped', reason: 'nothing ran' };
   const explored = runs.filter((r) => r.status === 'explored').length;
   const scores = runs.map((r) => r.score).filter((s): s is number => Number.isInteger(s));
+  const drafts = await draftsOf(mission.org_id, runs.map((r) => r.aiRunId).filter((id): id is string => !!id));
   return {
     state: 'done', decidedBy: 'rule',
     reason: 'what each persona found, counted; an exploration has no verdict to check',
     output: {
       explored, notExplored: runs.length - explored, findings: runs.reduce((n, r) => n + r.findings, 0),
       meanScore: scores.length ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10 : null,
+      drafts,
     },
   };
 };
 
+type Drafts = { new: number; repeats: number; waiting: number };
+
+/** The drafts in words, for the headline. Empty when nothing was drafted. */
+export function draftWords(d: Drafts | undefined): string {
+  if (!d || (!d.new && !d.repeats)) return '';
+  const parts = [
+    d.new ? `${d.new} new bug draft${d.new === 1 ? '' : 's'}` : null,
+    d.repeats ? `${d.repeats} found again` : null,
+  ].filter(Boolean).join(', ');
+  return ` ${parts}; ${d.waiting ? `${d.waiting} wait${d.waiting === 1 ? 's' : ''} for a person in Approvals` : 'none waits for a person'}.`;
+}
+
 const report: StageHandler = async ({ mission, outputs }) => {
   const runs = (outputs.execute?.runs as RunResult[] | undefined) ?? [];
-  const v = outputs.verify as { explored: number; notExplored: number; findings: number; meanScore: number | null } | null | undefined;
+  const v = outputs.verify as { explored: number; notExplored: number; findings: number; meanScore: number | null; drafts?: Drafts } | null | undefined;
   // The build before this one, for the console's side by side (E4.3): the same app, uploaded earlier.
   const before = mission.build_id ? await withTenant(mission.org_id, async (c) => (await c.query<{ id: string }>(
     `SELECT b.id FROM app_builds b, app_builds me
@@ -164,11 +197,12 @@ const report: StageHandler = async ({ mission, outputs }) => {
   const headline = !runs.length ? `Nothing was explored: ${NOBODY}.`
     : v!.notExplored > 0 ? `${v!.notExplored} of ${runs.length} explorations did not finish; ${v!.findings} finding${v!.findings === 1 ? '' : 's'} so far.`
       : `${runs.length} persona${runs.length === 1 ? '' : 's'} explored this build: ${v!.findings} finding${v!.findings === 1 ? '' : 's'}`
-        + `${v!.meanScore !== null ? `, a mean score of ${v!.meanScore}/10` : ''}.`;
+        + `${v!.meanScore !== null ? `, a mean score of ${v!.meanScore}/10` : ''}.${draftWords(v!.drafts)}`;
   return {
     state: 'done', decidedBy: 'rule', reason: headline,
     output: {
       verdict, headline, explored: v?.explored ?? 0, findings: v?.findings ?? 0, meanScore: v?.meanScore ?? null, previousBuild: before,
+      drafts: v?.drafts ?? { new: 0, repeats: 0, waiting: 0 },
       // Each claim cites its run (ADR-0056 §5).
       runs: runs.map((r) => ({ persona: r.persona, aiRunId: r.aiRunId, status: r.status, score: r.score, findings: r.findings })),
     },

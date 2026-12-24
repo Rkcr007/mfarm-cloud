@@ -6390,3 +6390,8 @@ when the feature is broken. See issues 37 and 38.
       `frame-ancestors` and serves a 390 × 844 frame. Local only; the farm's headers are unchanged.
     - Found nothing else: no route overflows sideways at 390, dialogs fit, Launch scrolls 8 px in its column.
 
+197. **A NIGHTLY SAYS WHAT IT DRAFTED.** 2026-12-24. E5.1 × E5.2 (#419, #420). No migration.
+    - An explore mission's verify stage counts the bug drafts its runs touched: new (written from one of its
+      runs' findings), found again, and waiting for a person. In `summary.drafts`, and in the headline
+      ("… 2 new bug drafts; 2 wait for a person in Approvals."). Nothing drafted adds nothing.
+
