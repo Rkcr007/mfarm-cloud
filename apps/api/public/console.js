@@ -13598,7 +13598,7 @@ export const BUG_FILING_WORDS = 'It is being filed in Linear. The link appears h
 
 const BUG_EVIDENCE_WORDS = {
   crash: 'The app crashed', stuck: 'The screen stopped changing', measured: 'Measured on the screen',
-  text_found: 'The words are on the screen', screenshot: 'A screenshot only',
+  text_found: 'The words are on the screen', screenshot: 'A screenshot only', test_failed: 'A test failed',
 };
 
 function askRejectBug(a) {
@@ -13694,7 +13694,11 @@ function bugApprovalCard(a) {
     h('p', { class: 'micro', text: open ? `If nobody decides, it is not filed ${when(a.deadline)}. Found again after that, it is asked about again.`
       : 'Not decided in time: it was not filed.' }),
     h('div', { class: 'row tight' },
-      r.runId ? h('a', { class: 'micro', href: `#/ai/${r.runId}`, text: `Found by ${r.persona || 'an exploration'}: open the run` }) : null,
+      r.diagnosisId
+        // Drafted from a diagnosis a person read (ADR-0065): the run it failed in, when it was an AI run.
+        ? (r.runId ? h('a', { class: 'micro', href: `#/ai/${r.runId}`, text: 'From a diagnosed failure: open the run' })
+          : h('span', { class: 'micro', text: `From a diagnosed failure of ${r.test ? `“${r.test}”` : 'a test'}` }))
+        : r.runId ? h('a', { class: 'micro', href: `#/ai/${r.runId}`, text: `Found by ${r.persona || 'an exploration'}: open the run` }) : null,
       a.bugDraftId ? btn('Copy as Markdown', 'ghost tiny', () => void copyBugMarkdown(a.bugDraftId)) : null),
     open ? h('div', { class: 'row tight' },
       btn('Approve', 'primary tiny', () => void decideFromConsole(a, 'approve', 'once'), { disabled: busy }),
@@ -15643,6 +15647,7 @@ function aiExplainBlock(sessionId) {
         ? h('ul', { class: 'ai-evidence' }, latest.evidence.map((e) => h('li', { class: 'mono', text: e })))
         : null,
       latest.suggestedFix ? h('p', { class: 'caption' }, h('span', { class: 'micro', text: 'Suggested fix ' }), latest.suggestedFix) : null,
+      latest.verdict === 'app_bug' ? draftFromDiagnosisRow(latest, d) : null,
     );
   }
   const price = ai.pricing?.diagnoseEstimateInr;
@@ -15655,6 +15660,37 @@ function aiExplainBlock(sessionId) {
     blocked
       ? h('span', { class: 'caption ai-row-why', text: `Not available right now: ${blocked.message}` })
       : price !== undefined ? h('span', { class: 'caption', text: `About ${aiMoney(price)} from the AI budget` }) : null);
+}
+
+/**
+ * "Draft a bug" (ADR-0065): a person who read an app-bug diagnosis sends it to the approval queue,
+ * where it waits like an exploration's draft. Nothing drafts on its own.
+ */
+export const DRAFTED_WORDS = {
+  created: 'Drafted. It waits for a person in Approvals before anything is filed.',
+  joined: 'It joined the waiting draft of the same failing test, as one more time it was seen.',
+  already: 'This diagnosis is already drafted.',
+};
+function draftFromDiagnosisRow(diag, d) {
+  const done = (d.drafted || {})[diag.id];
+  if (done) return h('p', { class: 'row tight caption' }, DRAFTED_WORDS[done], ' ', h('a', { href: '#/ai/approvals', text: 'Open Approvals' }));
+  return h('p', { class: 'row tight' }, btn(d.drafting ? 'Drafting…' : 'Draft a bug', 'tiny', () => void draftFromDiagnosisFromConsole(diag, d), { disabled: Boolean(d.drafting) }),
+    h('span', { class: 'caption', text: 'A person decides in Approvals; nothing is filed before that.' }));
+}
+
+export async function draftFromDiagnosisFromConsole(diag, d) {
+  d.drafting = true;
+  render();
+  try {
+    const out = await api(`/v1/ai/diagnoses/${encodeURIComponent(diag.id)}/draft`, { method: 'POST' });
+    d.drafted = { ...(d.drafted || {}), [diag.id]: out.outcome };
+    state.ai.approvals = { ...state.ai.approvals, loaded: false };
+  } catch (e) {
+    toast('Could not draft it', e.message, 'bad');
+  } finally {
+    d.drafting = false;
+    render();
+  }
 }
 
 async function loadDiagnoses(sessionId) {

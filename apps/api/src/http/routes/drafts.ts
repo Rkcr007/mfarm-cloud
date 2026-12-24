@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { requireTenant } from '../server.ts';
-import { listDrafts, markKnown, readDraft, retitleDraft } from '../../ai/drafts.ts';
+import { draftFromDiagnosis, listDrafts, markKnown, readDraft, retitleDraft } from '../../ai/drafts.ts';
 
 /**
  * BUG DRAFTS (AI Explore E5.2, migration 087, `ai/drafts.ts`). What an exploration found, one draft per
@@ -13,7 +13,27 @@ import { listDrafts, markKnown, readDraft, retitleDraft } from '../../ai/drafts.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+const VERDICT_WORDS: Record<string, string> = {
+  test_bug: 'a problem with the test', environment: 'a problem with the device or the farm', unknown: 'not known',
+};
+
 export async function draftRoutes(app: FastifyInstance): Promise<void> {
+  // A diagnosed failure becomes a draft when a person asks (ADR-0065): only from an `app_bug` verdict.
+  app.post<{ Params: { id: string } }>('/ai/diagnoses/:id/draft', async (req, reply) => {
+    const { orgId } = requireTenant(req);
+    if (req.principal!.kind !== 'user') {
+      throw forbidden('Only a person signed in to the console drafts a bug from a diagnosis: a person is the one who read it.');
+    }
+    if (!UUID.test(req.params.id)) throw notFound('Diagnosis');
+    const r = await draftFromDiagnosis(orgId, req.params.id);
+    if (r.outcome === 'not_found') throw notFound('Diagnosis');
+    if (r.outcome === 'not_app_bug') {
+      throw conflict('not_app_bug', `The diagnosis says this is ${VERDICT_WORDS[r.verdict] ?? r.verdict}, not the app's bug. Only an app bug is drafted.`);
+    }
+    if (r.outcome === 'no_app') throw conflict('no_app', 'This session has no app build recorded, and a drafted bug belongs to one app.');
+    return reply.code(r.outcome === 'created' ? 201 : 200).send({ outcome: r.outcome, bugDraft: await readDraft(orgId, r.draftId) });
+  });
+
   app.get<{ Querystring: { app?: string; limit?: string } }>('/ai/bug-drafts', async (req) => {
     const { orgId } = requireTenant(req);
     const limit = req.query.limit === undefined ? 50 : Number(req.query.limit);

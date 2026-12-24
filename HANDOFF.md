@@ -6467,3 +6467,21 @@ when the feature is broken. See issues 37 and 38.
       floor fails it.
     - Not built: hub suites (P1-1, #299), and waking a stopped host for the night.
 
+203. **A DIAGNOSED FAILURE BECOMES A DRAFT, WHEN A PERSON ASKS.** 2026-12-24. ADR-0065, Arc P1-6 (#304).
+     Migration 090.
+    - `POST /v1/ai/diagnoses/:id/draft` (a person only) → `draftFromDiagnosis` in `ai/drafts.ts`. It works only on
+      an `app_bug` verdict (anything else is a 409 `not_app_bug`) and only for a session with a build
+      (otherwise 409 `no_app`). The draft's `failure_key` is `ai-test:<id>`, else `test:<first failed
+      name>`, else `session:<id>`. It joins the key's draft only while that draft's latest approval is
+      pending; the same diagnosis twice is `already`.
+    - 090: `bug_drafts.lead_diagnosis_id` and `failure_key`, evidence `test_failed` (the CHECK is
+      rewritten from the live one), and `bug_draft_diagnoses` (RLS). Exploration grouping is unchanged:
+      it compares only drafts that have findings.
+    - Detail: `diagnosis` (test, failure, summary, evidence lines, fix, model, build, device), an AI
+      run's steps, and the session's kept recording and log. The Markdown has "What failed", then "Why,
+      in the diagnosis", labelled as a model's account. The console shows "Draft a bug" on an app-bug
+      diagnosis. The bug card says "From a diagnosed failure".
+    - Tests: `ai-diagnosis-drafts.test.ts` (7) and a console test. Letting a diagnosis join a decided
+      draft fails it.
+    - Real use needs a model (diagnosis is a model call, #397).
+

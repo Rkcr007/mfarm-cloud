@@ -852,6 +852,13 @@ curl -s -X POST https://farm.mfarm.app/v1/approvals/$ID/decision -H "cookie: $SE
   Slack reports channel above. Set `MFARM_CONSOLE_URL` on the API to make that message link the
   mission. Not in it yet: hub suites from CI (P1-1, #299), and starting a stopped device host for the
   night. ADR-0054 stops an idle one; starting one is a cost decision.
+- **Draft a bug from a diagnosed failure** (ADR-0065, migration 090). On a failed result's "Explain
+  this failure" diagnosis that says *Looks like an app bug*, a person presses **Draft a bug**
+  (`POST /v1/ai/diagnoses/:id/draft`; a key gets 403). The draft waits in Approvals with the other
+  bugs. Its evidence is "A test failed". It carries the failure, the diagnosis (labelled as the
+  model's), the session's recording and log, and an AI run's steps. Approving it files it in Linear as
+  above. A second diagnosis of the same failing test joins the draft while it waits. Any other
+  verdict, or a session with no build recorded, is refused with a 409 that says why.
 
 ## Ship a change
 
