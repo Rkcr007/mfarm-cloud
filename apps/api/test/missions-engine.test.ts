@@ -120,8 +120,9 @@ describe('a failure has one category, and the category decides the retry (ADR-00
     assert.equal(p.state, 'pending');
     assert.equal(p.attempts, 1);
     assert.equal(p.failure_category, 'infrastructure');
+    // The time is the database's (Docker's VM), which can run milliseconds ahead of this clock.
     const wait = p.next_attempt_at.getTime() - Date.now();
-    assert.ok(wait > backoffMs(1) - 5_000 && wait <= backoffMs(1), `the first retry waits ~30 s, not ${wait} ms`);
+    assert.ok(wait > backoffMs(1) - 5_000 && wait <= backoffMs(1) + 2_000, `the first retry waits ~30 s, not ${wait} ms`);
     for (let i = 1; i < MAX_ATTEMPTS; i++) { await due(id); await drain(handlers); }
     p = (await stagesOf(id)).find((s) => s.stage === 'prepare')!;
     assert.equal(p.state, 'failed');

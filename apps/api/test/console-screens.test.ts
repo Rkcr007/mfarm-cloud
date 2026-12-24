@@ -8871,10 +8871,11 @@ describe('the AI testing screen', () => {
       mod.state.ai.approvals = queue();
       const dialog = () => (globalThis as any).document.getElementById('dialog');
       findByText(mod.SCREENS.ai(), 'Not a bug…').click();
-      const before = sent.length;
+      const posts = () => sent.filter((x) => x.method === 'POST').length;
+      const before = posts();
       findByText(dialog(), 'Reject').click();
       await settle();
-      assert.equal(sent.length, before, 'no reason, nothing sent');
+      assert.equal(posts(), before, 'no reason, nothing sent');
       assert.match(textOf(dialog()), /Say why it is not a bug/);
       findByClass(dialog(), 'input').value = '  a brand name  ';
       findByText(dialog(), 'Reject').click();
@@ -8893,6 +8894,21 @@ describe('the AI testing screen', () => {
       assert.equal(patch.url, '/v1/ai/bug-drafts/dr-1');
       assert.deepEqual(patch.body, { title: 'Login label in English' });
       mod.closeOverlays();
+
+      // Its detail is read once, and what the farm kept is linked: the recording, the log, what was measured (#304).
+      stubFetch({ '/v1/ai/bug-drafts/dr-1': { bugDraft: { id: 'dr-1', kept: {
+        sessionId: 's1', recording: { id: 'v1', url: '/v1/artifacts/v1/blob', sizeBytes: 9 }, log: null, crash: 'crash',
+        fault: { exception: 'java.lang.IllegalStateException', at: 'com.acme.app.Cart.total' }, frozenMs: null,
+        a11y: { unit: 'dp', min: 48, unnamed: [], small: [{ name: 'Delete', w: 24, h: 24 }] } } } } });
+      mod.state.ai.approvals = queue();
+      mod.SCREENS.ai();
+      await settle();
+      tree = mod.SCREENS.ai();
+      const watch = findByText(tree, 'Watch the recording', 'a');
+      assert.equal(watch?.getAttribute('href'), '/v1/artifacts/v1/blob');
+      assert.equal(findByText(tree, 'The system log'), null, 'no log kept, no link to one');
+      assert.match(textOf(tree), /System log: java\.lang\.IllegalStateException at com\.acme\.app\.Cart\.total/);
+      assert.match(textOf(tree), /1 below 48 dp: Delete/);
 
       // Decided, it reads as a bug with its reason, never as an action class.
       mod.state.ai.approvals = { ...queue(), items: [],

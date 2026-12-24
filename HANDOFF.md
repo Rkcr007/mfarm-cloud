@@ -6395,3 +6395,10 @@ when the feature is broken. See issues 37 and 38.
       runs' findings), found again, and waiting for a person. In `summary.drafts`, and in the headline
       ("… 2 new bug drafts; 2 wait for a person in Approvals."). Nothing drafted adds nothing.
 
+198. **A DRAFT CARRIES ITS EVIDENCE.** 2026-12-24. #304's evidence line, on E5.2's drafts. No migration.
+    - `GET /v1/ai/bug-drafts/:id` → `kept`: the lead run's session, its newest recording and system log
+      (artifact links), and the lead step's signals (crash, fault, frozen ms, the a11y check's own list,
+      at most 8 of each kind). The Markdown gains a "Measured" section and says what is kept in MFARM.
+    - Not the screen's whole accessibility tree: no step stores it. The check's list names what it found.
+    - Console: the bug card reads each draft's detail once per queue load and links the recording and log.
+

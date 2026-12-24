@@ -2225,6 +2225,16 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.match(detail.markdown, /### Steps\n1\. /);
     assert.match(detail.markdown, /### Actual\nIt reads “Log in”/);
     assert.match(detail.markdown, /\*\*Seen:\*\* 2 times/);
+    // What the farm kept (#304): the run's session, and its recording once one is stored for it.
+    assert.ok(detail.kept.sessionId, 'the lead run\'s session');
+    assert.equal(detail.kept.recording, null);
+    await withSystem((c) => c.query(
+      `INSERT INTO artifacts (org_id, session_id, kind, sha256, size_bytes, content_type, filename)
+       VALUES ($1, $2, 'video', repeat('a', 64), 1234, 'video/mp4', 'session.mp4')`, [orgA, detail.kept.sessionId]));
+    const withVideo = (await app.inject({ method: 'GET', url: `/v1/ai/bug-drafts/${login.id}`, headers: auth(keyA) })).json().bugDraft;
+    assert.equal(withVideo.kept.recording.sizeBytes, 1234);
+    assert.match(withVideo.kept.recording.url, /^\/v1\/artifacts\/[0-9a-f-]{36}\/blob$/);
+    assert.match(withVideo.markdown, /A recording of the session is kept in MFARM/);
 
     // A PERSON DECIDES. A key cannot, nor edit; "for the rest of the run" is not a bug's; a "no" says why.
     const person = { cookie: adminCookie, 'x-mfarm-csrf': adminCsrf };

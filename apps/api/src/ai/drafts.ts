@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import { withTenant } from '../db.ts';
 import { approvalOutcomes } from '../metrics.ts';
 import { byEvidence, evidenceRank, groupFindings, type Groupable } from './findings.ts';
+import type { StepSignals } from './signals.ts';
 
 /**
  * BUG DRAFTS (ADR-0060 §1 and §8, migration 087, AI Explore E5.2, MFarm Arc P1-6).
@@ -163,6 +164,7 @@ export async function draftRun(orgId: string, runId: string, env: NodeJS.Process
 const EVIDENCE_ORDER = ['crash', 'stuck', 'measured', 'text_found', 'screenshot'];
 
 type Q = PoolClient;
+type StepSignalsRow = Pick<StepSignals, 'crash' | 'fault' | 'frozen' | 'a11y'>;
 
 async function latestApprovalState(c: Q, draftId: string): Promise<string | null> {
   // A pending bug whose deadline passed is expired: say so on the row before reading it.
@@ -222,12 +224,32 @@ export async function listDrafts(orgId: string, o: { app?: string; limit?: numbe
 }
 
 export interface DraftStep { n: number; words: string }
+
+/**
+ * What the farm kept that backs a draft (P1-6, #304): the run's recording and system log, and what
+ * code measured on the step that found it. The accessibility check's own list, not the screen's whole
+ * tree: the names and sizes of the controls it found, enough to find them on the screenshot.
+ */
+export interface DraftEvidence {
+  sessionId: string | null;
+  recording: { id: string; url: string; sizeBytes: number } | null;
+  log: { id: string; url: string; sizeBytes: number } | null;
+  crash: string | null;
+  fault: { exception: string; at: string | null } | null;
+  frozenMs: number | null;
+  a11y: { unit: string; min: number; unnamed: Array<string | null>; small: Array<{ name: string | null; w: number; h: number }> } | null;
+}
+
+/** At most this many controls of each accessibility kind are listed on a draft. */
+const A11Y_LISTED = 8;
 export interface DraftDetail extends DraftSummary {
   lead: {
     findingId: string; runId: string; step: number; persona: string | null; expected: string; actual: string;
     evidenceDetail: string; build: string | null; device: string | null; screenshotUrl: string | null;
   } | null;
   steps: DraftStep[];
+  /** What the farm kept that backs it. (`evidence` is the grade, from DraftSummary.) */
+  kept: DraftEvidence;
   seen: Array<{ findingId: string; runId: string; persona: string | null; build: string | null; at: string }>;
   markdown: string;
 }
@@ -263,9 +285,10 @@ export async function readDraft(orgId: string, id: string): Promise<DraftDetail 
     if (!d) return null;
     const lead = d.lead_finding_id ? (await c.query<{
       id: string; ai_run_id: string; step_n: number; persona_name: string | null; expected: string; actual: string; evidence_detail: string;
-      version: string | null; device: string | null; has_shot: boolean;
+      version: string | null; device: string | null; has_shot: boolean; session_id: string | null; signals: StepSignalsRow | null;
     }>(
-      `SELECT f.id, f.ai_run_id, f.step_n, f.persona_name, f.expected, f.actual, f.evidence_detail,
+      `SELECT f.id, f.ai_run_id, f.step_n, f.persona_name, f.expected, f.actual, f.evidence_detail, r.session_id,
+              (SELECT st.signals FROM ai_steps st WHERE st.ai_run_id = f.ai_run_id AND st.n = f.step_n) AS signals,
               coalesce(b.version_name, b.version_code::text) AS version,
               (SELECT dv.model FROM sessions s JOIN devices dv ON dv.id = s.device_id WHERE s.id = r.session_id) AS device,
               EXISTS (SELECT 1 FROM ai_steps st WHERE st.ai_run_id = f.ai_run_id AND st.n = f.step_n AND st.screenshot_sha256 IS NOT NULL) AS has_shot
@@ -280,6 +303,27 @@ export async function readDraft(orgId: string, id: string): Promise<DraftDetail 
         if (w && (s.result === null || s.result === 'ok' || s.result === 'done')) steps.push({ n: s.n, words: w });
       }
     }
+    const stored = lead?.session_id ? (await c.query<{ id: string; kind: string; size_bytes: string }>(
+      `SELECT DISTINCT ON (kind) id, kind, size_bytes FROM artifacts
+        WHERE session_id = $1 AND kind IN ('video', 'logcat') ORDER BY kind, created_at DESC`, [lead.session_id])).rows : [];
+    const blob = (kind: string) => {
+      const a = stored.find((k) => k.kind === kind);
+      return a ? { id: a.id, url: `/v1/artifacts/${a.id}/blob`, sizeBytes: Number(a.size_bytes) } : null;
+    };
+    const sig = lead?.signals ?? null;
+    const kept: DraftEvidence = {
+      sessionId: lead?.session_id ?? null,
+      recording: blob('video'),
+      log: blob('logcat'),
+      crash: sig?.crash ?? null,
+      fault: sig?.fault ? { exception: sig.fault.exception, at: sig.fault.at ?? null } : null,
+      frozenMs: typeof sig?.frozen === 'number' ? sig.frozen : null,
+      a11y: sig?.a11y ? {
+        unit: sig.a11y.unit, min: sig.a11y.min,
+        unnamed: sig.a11y.unnamed.slice(0, A11Y_LISTED).map((x) => x.name),
+        small: sig.a11y.small.slice(0, A11Y_LISTED).map((x) => ({ name: x.name, w: x.size?.w ?? x.width, h: x.size?.h ?? x.height })),
+      } : null,
+    };
     const seen = (await c.query<{ id: string; ai_run_id: string; persona_name: string | null; version: string | null; created_at: Date }>(
       `SELECT f.id, f.ai_run_id, f.persona_name, coalesce(b.version_name, b.version_code::text) AS version, f.created_at
          FROM bug_draft_findings x JOIN ai_findings f ON f.id = x.finding_id LEFT JOIN app_builds b ON b.id = f.app_build_id
@@ -292,6 +336,7 @@ export async function readDraft(orgId: string, id: string): Promise<DraftDetail 
         screenshotUrl: lead.has_shot ? `/v1/ai/runs/${lead.ai_run_id}/steps/${lead.step_n}/screenshot` : null,
       } : null,
       steps,
+      kept,
       seen: seen.map((s) => ({ findingId: s.id, runId: s.ai_run_id, persona: s.persona_name, build: s.version, at: s.created_at.toISOString() })),
       markdown: '',
     };
@@ -306,7 +351,7 @@ const EVIDENCE_WORDS: Record<string, string> = {
 };
 
 /** What would be filed: the draft as a tracker's issue body. Plain Markdown, no farm secrets. */
-export function draftMarkdown(d: Pick<DraftDetail, 'title' | 'severity' | 'evidence' | 'occurrences' | 'app' | 'lead' | 'steps' | 'seen'>): string {
+export function draftMarkdown(d: Pick<DraftDetail, 'title' | 'severity' | 'evidence' | 'occurrences' | 'app' | 'lead' | 'steps' | 'seen'> & { kept?: DraftEvidence }): string {
   const l = d.lead;
   const builds = [...new Set(d.seen.map((s) => s.build).filter(Boolean))];
   const lines = [
@@ -322,6 +367,20 @@ export function draftMarkdown(d: Pick<DraftDetail, 'title' | 'severity' | 'evide
   if (l) {
     lines.push('', '### Expected', l.expected || '_Not said._', '', '### Actual', l.actual);
     if (l.evidenceDetail) lines.push('', `_Evidence: ${l.evidenceDetail}_`);
+  }
+  const k = d.kept;
+  const measured = k ? [
+    k.crash ? `- Android: ${k.crash === 'anr' ? 'the app was not responding' : k.crash === 'crash' ? 'the app stopped' : 'the app was not running afterwards'}` : null,
+    k.fault ? `- System log: \`${k.fault.exception}\`${k.fault.at ? ` at \`${k.fault.at}\`` : ''}` : null,
+    k.frozenMs !== null ? `- The screen took ${(k.frozenMs / 1000).toFixed(1)} s to respond` : null,
+    k.a11y?.unnamed.length ? `- No name a screen reader can read: ${k.a11y.unnamed.map((n) => (n ? `“${n}”` : 'an unlabelled control')).join(', ')}` : null,
+    k.a11y?.small.length ? `- Below ${k.a11y.min} ${k.a11y.unit}: ${k.a11y.small.map((s) => `${s.name ? `“${s.name}”` : 'a control'} (${s.w}×${s.h})`).join(', ')}` : null,
+  ].filter(Boolean) as string[] : [];
+  if (measured.length) lines.push('', '### Measured', ...measured);
+  if (k && (k.recording || k.log)) {
+    const what = [k.recording ? 'a recording' : null, k.log ? 'the system log' : null].filter(Boolean) as string[];
+    const said = what.join(' and ');
+    lines.push('', `_${said[0]!.toUpperCase()}${said.slice(1)} of the session ${what.length === 1 ? 'is' : 'are'} kept in MFARM._`);
   }
   lines.push('', '_Drafted by an MFARM exploration and approved by a person._');
   return lines.join('\n');

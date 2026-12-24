@@ -13415,6 +13415,8 @@ function aiMissionDetail(id) {
 export async function loadApprovals() {
   const a = state.ai.approvals;
   if (a.loading) return;
+  // A draft's detail is read again with the queue: a repeat may have brought a newer recording.
+  bugDetails.clear();
   state.ai.approvals = { ...a, loading: true };
   try {
     const [pending, recent, drafts] = await Promise.all([
@@ -13511,9 +13513,34 @@ export async function copyBugMarkdown(draftId) {
   }
 }
 
+/** A draft's detail (#304: its recording, log and what was measured), read once per draft. */
+const bugDetails = new Map();
+export function bugDetailOf(draftId) {
+  if (!draftId) return null;
+  const known = bugDetails.get(draftId);
+  if (known) return known === 'loading' ? null : known;
+  bugDetails.set(draftId, 'loading');
+  api(`/v1/ai/bug-drafts/${encodeURIComponent(draftId)}`)
+    .then((out) => { bugDetails.set(draftId, out.bugDraft); scheduleRender(); })
+    .catch(() => bugDetails.delete(draftId));
+  return null;
+}
+
+function keptLines(k) {
+  if (!k) return [];
+  const lines = [];
+  if (k.fault) lines.push(`System log: ${k.fault.exception}${k.fault.at ? ` at ${k.fault.at}` : ''}`);
+  else if (k.crash) lines.push(k.crash === 'anr' ? 'Android: the app was not responding' : k.crash === 'crash' ? 'Android: the app stopped' : 'The app was not running afterwards');
+  if (k.frozenMs !== null && k.frozenMs !== undefined) lines.push(`The screen took ${(k.frozenMs / 1000).toFixed(1)} s to respond`);
+  if (k.a11y?.unnamed?.length) lines.push(`${k.a11y.unnamed.length} control${k.a11y.unnamed.length === 1 ? '' : 's'} with no name a screen reader can read`);
+  if (k.a11y?.small?.length) lines.push(`${k.a11y.small.length} below ${k.a11y.min} ${k.a11y.unit}: ${k.a11y.small.map((s) => s.name || 'a control').join(', ')}`);
+  return lines;
+}
+
 function bugApprovalCard(a) {
   const r = a.request || {};
   const draft = (state.ai.approvals.drafts || {})[a.bugDraftId] || null;
+  const kept = bugDetailOf(a.bugDraftId)?.kept || null;
   const busy = state.ai.approvals.busy === a.id;
   const open = a.state === 'pending' && new Date(a.deadline).getTime() > Date.now();
   const seen = draft?.occurrences || 1;
@@ -13525,6 +13552,10 @@ function bugApprovalCard(a) {
     h('p', {}, h('strong', { text: draft?.title || r.title || 'A drafted bug' })),
     r.actual ? h('p', { class: 'caption', text: `Expected: ${r.expected || '—'} · Actual: ${r.actual}` }) : null,
     r.evidenceDetail ? h('p', { class: 'caption', text: r.evidenceDetail }) : null,
+    ...keptLines(kept).map((line) => h('p', { class: 'caption mono', text: line })),
+    kept && (kept.recording || kept.log) ? h('div', { class: 'row tight' },
+      kept.recording ? h('a', { class: 'micro', href: kept.recording.url, target: '_blank', rel: 'noopener', text: 'Watch the recording' }) : null,
+      kept.log ? h('a', { class: 'micro', href: kept.log.url, target: '_blank', rel: 'noopener', text: 'The system log' }) : null) : null,
     h('p', { class: 'micro', text: open ? `If nobody decides, it is not filed ${when(a.deadline)}. Found again after that, it is asked about again.`
       : 'Not decided in time: it was not filed.' }),
     h('div', { class: 'row tight' },
