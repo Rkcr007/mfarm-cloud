@@ -46,7 +46,7 @@ export const backoffMs = (attempt: number): number => Math.min(30_000 * 2 ** Mat
 const LEASE_SECONDS = 120;
 
 export interface MissionRow {
-  id: string; org_id: string; kind: 'build_smoke' | 'ticket' | 'explore'; trigger: string; app_package: string;
+  id: string; org_id: string; kind: 'build_smoke' | 'ticket' | 'explore' | 'regression'; trigger: string; app_package: string;
   build_id: string | null; platform: 'android' | 'ios'; region: string | null; environment: 'staging' | 'unknown';
   state: string; created_by: string | null;
   /** An explore mission's who and what (E5.1, migration 086); null for every other kind. */
@@ -91,7 +91,7 @@ export type StageHandler = (ctx: StageContext) => Promise<StageResult>;
 // ---------------------------------------------------------------- start and cancel
 
 export interface StartInput {
-  kind: 'build_smoke' | 'explore';
+  kind: 'build_smoke' | 'explore' | 'regression';
   trigger: 'person' | 'build' | 'schedule';
   appPackage: string;
   buildId: string;

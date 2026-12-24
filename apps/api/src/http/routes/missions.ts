@@ -12,8 +12,9 @@ import { resolvePersona } from './ai-personas.ts';
 /**
  * MISSIONS (ADR-0056, ADR-0058, migration 075, MFarm Arc P1-2 #300).
  *
- * A build smoke test, or an exploration by personas (E5.1, `missions/explore.ts`) — by hand here, or
- * every night by a schedule (`/v1/ai/explore-schedules`). Ticket missions wait for P0-7 (#296).
+ * A build smoke test, a regression (every saved test of the app, P1-8), or an exploration by personas
+ * (E5.1, `missions/explore.ts`) — by hand here, or every night by a schedule (`/v1/ai/explore-schedules`,
+ * `/v1/ai/regression-schedules`). Ticket missions wait for P0-7 (#296).
  *
  * WHO STARTS ONE: a person signed in to the console, or a `full` key. An `automation` key is what a CI
  * job and an AI run hold; CI gets its own door with OIDC (P1-1, #299), and a run must not start
@@ -148,18 +149,78 @@ async function scheduleRoutes(app: FastifyInstance): Promise<void> {
   });
 }
 
+interface RegressionScheduleRow {
+  id: string; app_package: string; hour_utc: number; enabled: boolean; only_new_builds: boolean;
+  last_started_on: Date | string | null; last_mission_id: string | null; last_note: string | null; updated_at: Date;
+}
+const REGRESSION_COLUMNS = 'id, app_package, hour_utc, enabled, only_new_builds, last_started_on::text, last_mission_id, last_note, updated_at';
+const regressionJson = (r: RegressionScheduleRow) => ({
+  id: r.id, appPackage: r.app_package, hourUtc: r.hour_utc, enabled: r.enabled, onlyNewBuilds: r.only_new_builds,
+  lastStartedOn: r.last_started_on ? String(r.last_started_on) : null, lastMissionId: r.last_mission_id,
+  lastNote: r.last_note, updatedAt: r.updated_at.toISOString(),
+});
+
+/**
+ * NIGHTLY REGRESSIONS (MFarm Arc P1-8 #306, migration 089): one schedule per app, which starts a
+ * regression mission (every saved test of the app) once a day at its hour (UTC) on the newest build.
+ *
+ *   GET    /v1/ai/regression-schedules       this org's, by app
+ *   PUT    /v1/ai/regression-schedules       save the app's (a second PUT replaces it)
+ *   DELETE /v1/ai/regression-schedules/:id   stop it; its missions stay
+ */
+async function regressionScheduleRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/ai/regression-schedules', async (req) => {
+    const { orgId } = requireTenant(req);
+    const rows = await withTenant(orgId, async (c) => (await c.query<RegressionScheduleRow>(
+      `SELECT ${REGRESSION_COLUMNS} FROM regression_schedules WHERE org_id = $1 ORDER BY app_package`, [orgId])).rows);
+    return { schedules: rows.map(regressionJson) };
+  });
+
+  app.put<{ Body: { appPackage: string; hourUtc: number; enabled?: boolean; onlyNewBuilds?: boolean } }>('/ai/regression-schedules', {
+    schema: { body: {
+      type: 'object', required: ['appPackage', 'hourUtc'], additionalProperties: false,
+      properties: {
+        appPackage: { type: 'string', minLength: 1, maxLength: 255 },
+        hourUtc: { type: 'integer', minimum: 0, maximum: 23 },
+        enabled: { type: 'boolean' },
+        onlyNewBuilds: { type: 'boolean' },
+      },
+    } },
+  }, async (req) => {
+    const { orgId, userId } = requireStarter(req);
+    const b = req.body;
+    const row = await withTenant(orgId, async (c) => (await c.query<RegressionScheduleRow>(
+      `INSERT INTO regression_schedules (org_id, app_package, hour_utc, enabled, only_new_builds, last_started_on, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6::date, $7)
+       ON CONFLICT (org_id, app_package) DO UPDATE SET hour_utc = EXCLUDED.hour_utc, enabled = EXCLUDED.enabled,
+         only_new_builds = EXCLUDED.only_new_builds, updated_at = now()
+       RETURNING ${REGRESSION_COLUMNS}`,
+      [orgId, b.appPackage, b.hourUtc, b.enabled ?? true, b.onlyNewBuilds ?? false, firstNight(b.hourUtc, new Date()), userId])).rows[0]!);
+    return { schedule: regressionJson(row) };
+  });
+
+  app.delete<{ Params: { id: string } }>('/ai/regression-schedules/:id', async (req, reply) => {
+    const { orgId } = requireStarter(req);
+    if (!UUID.test(req.params.id)) throw notFound('Schedule');
+    const n = await withTenant(orgId, async (c) => (await c.query('DELETE FROM regression_schedules WHERE org_id = $1 AND id = $2', [orgId, req.params.id])).rowCount);
+    if (!n) throw notFound('Schedule');
+    return reply.code(204).send();
+  });
+}
+
 export async function missionRoutes(app: FastifyInstance): Promise<void> {
   await scheduleRoutes(app);
+  await regressionScheduleRoutes(app);
 
   app.post<{ Body: {
-    kind: 'build_smoke' | 'explore'; build: string; environment?: 'staging' | 'unknown'; region?: string;
+    kind: 'build_smoke' | 'explore' | 'regression'; build: string; environment?: 'staging' | 'unknown'; region?: string;
     personas?: string[]; brief?: 'explore' | 'improve' | 'map';
   } }>('/missions', {
     schema: {
       body: {
         type: 'object', required: ['kind', 'build'], additionalProperties: false,
         properties: {
-          kind: { type: 'string', enum: ['build_smoke', 'explore'] },
+          kind: { type: 'string', enum: ['build_smoke', 'explore', 'regression'] },
           personas: { type: 'array', minItems: 1, maxItems: 6, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 64 } },
           brief: { type: 'string', enum: ['explore', 'improve', 'map'] },
           build: { type: 'string', pattern: UUID.source },
