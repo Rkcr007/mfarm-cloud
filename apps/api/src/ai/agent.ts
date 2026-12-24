@@ -5,6 +5,7 @@ import { stripToolMarkup } from './secrets.ts';
 import { modelFailureWords } from './model-error.ts';
 import { fillSecrets, hideSecrets, NO_SECRETS, secretNamesIn, type RunSecrets } from './vault.ts';
 import { coverBoxes, filterColours, shrinkPng, type Box } from './png-cover.ts';
+import { maskCardNumbers } from './pii.ts';
 import { locate, needsElement, type PlanStep } from './plan.ts';
 import { ACTION_CLASSES } from './policy.ts';
 import { SignalTracker, appFault, leavingExplained, type AppState, type StepSignals } from './signals.ts';
@@ -584,8 +585,8 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
    * the list no longer had it.
    */
   const masked = (raw: UiElement[]): { elements: UiElement[]; shown: Box[] } => {
-    if (!Object.keys(secrets.values).length) return { elements: raw, shown: [] };
-    const off = (v: string | null) => (v === null ? null : hide(v));
+    // A card number the app shows is masked to its last four too, secrets or not (ADR-0061 §8, pii.ts).
+    const off = (v: string | null) => (v === null ? null : maskCardNumbers(hide(v)));
     const shown: Box[] = [];
     const elements = raw.map((e) => {
       const seen = { ...e, text: off(e.text), label: off(e.label), id: off(e.id) };

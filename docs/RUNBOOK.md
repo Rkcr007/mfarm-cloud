@@ -820,6 +820,11 @@ curl -s -H "authorization: Bearer $MFARM_KEY" "$FARM/v1/ai/runs/$RUN/trace" | jq
   A fallback's model is a series of its own, so `sum by (model) (rate(mfarm_ai_model_calls_total[1h]))`
   shows how much the fallback carried.
 
+**A card number the app shows** is masked to its last four (`•••• 4242`) in what the model reads, and
+painted over in its screenshot, on every step. A run that checks "the card ending 4242" still can.
+An order number of the same length is left alone, because a card number must have a card network's
+prefix and length and a valid check digit.
+
 ## The benchmark gate (AI Explore E5.3)
 
 A change to the explorer's prompt or model may not find fewer of the benchmark's planted bugs

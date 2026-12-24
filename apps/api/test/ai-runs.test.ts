@@ -1905,6 +1905,31 @@ describe('test accounts, leased to one run at a time (ADR-0066)', () => {
   });
 });
 
+describe('a card number the app shows never reaches the model (ADR-0061 §8)', () => {
+  test('masked to its last four in the element list, and painted over in the screenshot', async () => {
+    await resetFleet();
+    // Visa's published test number, as a saved-card row would show it.
+    source = SOURCE.replace('text="" resource-id="com.acme:id/email"', 'text="Visa 4242 4242 4242 4242" resource-id="com.acme:id/email"');
+    const TASK = 'Check the saved card is the one ending 4242';
+    try {
+      scripts.set(TASK, [{ tool: 'finish', input: { passed: true, summary: 'The card ending 4242 is saved', evidence: 'The card row', why: 'done' } }]);
+      const { body } = await startRun({ prompt: TASK, region: REGION });
+      const done = await settle(body.aiRun.id);
+      assert.equal(done.aiRun.status, 'passed', JSON.stringify(done.aiRun));
+      assert.doesNotMatch(JSON.stringify(calls), /4242 4242 4242|4242424242424242/, 'no request to the model holds the number');
+      const screen = (calls[0]!.messages[0]!.content as { type: string; text?: string }[]).find((b) => b.text?.startsWith('SCREEN'))!.text!;
+      assert.match(screen, /"Visa •••• 4242"/, 'the last four are enough to check the card ending 4242');
+      const image = (calls[0]!.messages[0]!.content as { type: string; source?: { data: string } }[]).find((b) => b.type === 'image')!;
+      const img = decodePng(Buffer.from(image.source!.data, 'base64'))!;
+      const px = (x: number, y: number) => [...img.pixels.subarray((y * img.width + x) * 4, (y * img.width + x) * 4 + 3)];
+      assert.deepEqual([px(50, 45), px(50, 100)], [[0x2a, 0x2a, 0x30], [0xff, 0xff, 0xff]], 'its box painted over, the rest left');
+    } finally {
+      source = SOURCE;
+      scripts.delete(TASK);
+    }
+  });
+});
+
 describe('every model call of a run, traced (Arc P0-6, ADR-0067)', () => {
   test('model, prompt version, tokens, cost and latency per call; a fallback says so; another org sees nothing', async () => {
     await resetFleet();

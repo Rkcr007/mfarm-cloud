@@ -6558,3 +6558,20 @@ when the feature is broken. See issues 37 and 38.
         #281);
       - an input hash per call (§9).
 
+208. **A CARD NUMBER THE APP SHOWS NEVER REACHES THE MODEL.** 2026-12-24. ADR-0061 §8, Arc P0-6 (#295).
+     No migration.
+    - `ai/pii.ts`: `maskCardNumbers` finds digit runs, grouped or not. Each must have a card network's
+      prefix (Visa, Mastercard, Amex, Discover, RuPay, JCB, Diners, UnionPay, Maestro), its length,
+      and a valid Luhn digit. It masks them to `•••• 4242`.
+    - It runs inside `masked()` in `agent.ts` on every observation, secrets or not. A changed element
+      is painted over in the screenshot, as a secret's is.
+    - Order numbers, ids, phone numbers and a wrong check digit are left alone, so a task can still
+      check them.
+    - Tests:
+      - `ai-pii.test.ts` (3): the networks' published test numbers, groupings and look-alikes;
+      - a run in `ai-runs.test.ts`: the model sees `Visa •••• 4242` and a painted box. Removing the
+        mask fails it.
+    - Not covered:
+      - one-time codes and personal data (#281);
+      - a diagnosis's evidence (`diagnose.ts` sends the session's own screenshots and log).
+
