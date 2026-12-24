@@ -19,7 +19,7 @@ import { readFile, readdir, writeFile, rm, mkdtemp } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { installDom, textOf, findByText, findByClass } from './dom-shim.ts';
+import { installDom, textOf, findByText, findByClass, findAllByText } from './dom-shim.ts';
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -192,7 +192,8 @@ describe('AI Explore (E2.5): the lens LOADS what it shows', () => {
     mod.state.route = { name: 'ai', id: null, lens: 'explore', intent: build ? { build } : {} };
     mod.state.ai.personas = { items: [], loaded: false, loading: false };
     mod.state.ai.explore = { form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
-      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false } };
+      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [] };
   }
 
   test('arriving at a build asks for its findings, the runs and the personas, and shows each persona and each problem once', async () => {
@@ -270,5 +271,62 @@ describe('AI Explore (E2.5): the lens LOADS what it shows', () => {
     void mod.loadForRoute();
     assert.equal(mod.state.ai.stepN, null);
     pending = [];
+  });
+});
+
+describe('the screen map (E3.1) LOADS the build’s map and sends a person’s merges', () => {
+  const MAP = {
+    build: 'b1', appPackage: 'dev.mfarm.bench', runs: 2,
+    screens: [
+      { screen: 'aaaaaaaaaaaa', first: { runId: 'air-l', n: 1, screenshotUrl: '/v1/ai/runs/air-l/steps/1/screenshot' }, visits: 3, who: ['Layla', 'Ravi'],
+        reachedBy: null, taps: [{ x: 40, y: 400, width: 1000, height: 100, label: 'Add item', count: 2 }], size: { width: 1080, height: 2400 }, merged: ['eeeeeeeeeeee'] },
+      { screen: 'bbbbbbbbbbbb', first: { runId: 'air-l', n: 2, screenshotUrl: null }, visits: 1, who: ['Layla'],
+        reachedBy: 'Add item', taps: [], size: null, merged: [] },
+    ],
+    moves: [{ from: 'aaaaaaaaaaaa', to: 'bbbbbbbbbbbb', label: 'Add item', count: 1 }],
+    lanes: [{ runId: 'air-l', who: 'Layla', path: ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'] }, { runId: 'air-r', who: 'Ravi', path: ['aaaaaaaaaaaa'] }],
+    unreached: { Layla: [], Ravi: ['bbbbbbbbbbbb'] },
+    merges: [{ id: 'm1', alias: 'eeeeeeeeeeee', into: 'aaaaaaaaaaaa' }],
+  };
+
+  test('each screen with its picture, its taps and who missed it; each lane; and Merge and Split reach the API', async () => {
+    const sent: Array<{ url: string; method: string; body: unknown }> = [];
+    (globalThis as unknown as { fetch: unknown }).fetch = (url: string, init: { method?: string; body?: string } = {}) => {
+      sent.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+      const u = String(url);
+      const body = u.startsWith('/v1/ai/screen-map?') ? MAP : u.startsWith('/v1/ai/findings') ? { findings: [], groups: [] }
+        : u.startsWith('/v1/ai/runs') ? { aiRuns: [] } : u.startsWith('/v1/ai/personas') ? { aiPersonas: [] } : {};
+      return Promise.resolve({ ok: true, status: init.method === 'DELETE' ? 204 : 200, text: async () => (init.method === 'DELETE' ? '' : JSON.stringify(body)) });
+    };
+    fresh({ name: 'ai' });
+    mod.state.route = { name: 'ai', id: null, lens: 'explore', intent: { build: 'b1' } };
+    mod.state.ai.personas = { items: [], loaded: false, loading: false };
+    mod.state.ai.explore = { form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
+      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [] };
+    mod.SCREENS.ai();
+    await settle();
+    assert.ok(sent.some((x) => x.url === '/v1/ai/screen-map?build=b1'), 'the map was asked for');
+    let tree = mod.SCREENS.ai();
+    const text = textOf(tree);
+    assert.match(text, /Screen map · 2 screens/);
+    assert.match(text, /From 2 runs on this build/);
+    assert.match(text, /via “Add item”/);
+    assert.match(text, /3 visits · Layla, Ravi/);
+    assert.match(text, /Not reached by Ravi/);
+    assert.match(text, /Layla: aaaaaa → bbbbbb/);
+    const dot = findByClass(tree, 'ai-map-tap');
+    assert.deepEqual([dot.style.left, dot.style.top], ['50.0%', '18.8%'], 'the dot is where the tap landed');
+
+    findAllByText(tree, 'Pick', 'button')[0].click();
+    findAllByText(mod.SCREENS.ai(), 'Pick', 'button')[0].click();
+    tree = mod.SCREENS.ai();
+    findByText(tree, 'Merge Screen bbbbbb into Screen aaaaaa').click();
+    await settle();
+    assert.deepEqual(sent.find((x) => x.method === 'POST')!.body, { build: 'b1', alias: 'bbbbbbbbbbbb', into: 'aaaaaaaaaaaa' });
+
+    findByText(mod.SCREENS.ai(), 'Split Screen eeeeee').click();
+    await settle();
+    assert.ok(sent.some((x) => x.method === 'DELETE' && x.url === '/v1/ai/screen-map/merges/m1'));
   });
 });

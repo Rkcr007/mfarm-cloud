@@ -314,6 +314,9 @@ export const state = {
     explore: {
       form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
       findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+      /** The build's screen map (E3.1), and the two cards a person picked to merge. */
+      map: { build: null, data: null, loaded: false, loading: false, failed: false },
+      pick: [],
     },
     secretForm: { name: '', value: '', busy: false },
     /** MFarm Arc (P1-2, P1-3): missions, the open one, the start form, and the approval queue. */
@@ -13019,6 +13022,8 @@ function screenAi() {
     const build = aiExploreBuild();
     const f = ai.explore.findings;
     if (build && (f.build !== build || (!f.loaded && !f.loading))) void loadAiFindings(build);
+    const m = ai.explore.map;
+    if (build && (m.build !== build || (!m.loaded && !m.loading))) void loadAiScreenMap(build);
   }
   // Every AI lens reads the queue: the Approvals tab counts what waits, and the mission page shows
   // what waits on its own runs. A count read once and never again would show an expired approval.
@@ -13635,7 +13640,95 @@ function aiExploreSection(off) {
   return h('div', { class: 'stack' },
     aiExploreStart(off),
     build ? aiExploreMatrix(build) : null,
-    build ? aiExploreFindings(build) : null);
+    build ? aiExploreFindings(build) : null,
+    build ? aiScreenMapCard(build) : null);
+}
+
+/**
+ * THE SCREEN MAP (E3.1): every screen the runs on this build reached, as a card with its picture and
+ * where it was tapped; each persona's lane through them; and the screens a persona never reached. A
+ * person may say two cards are one screen (a list empty and full): Merge, and Split to undo it.
+ */
+async function loadAiScreenMap(build) {
+  const m = state.ai.explore.map;
+  if (m.loading && m.build === build) return;
+  state.ai.explore.map = { ...m, build, loading: true, ...(m.build === build ? {} : { data: null, loaded: false }) };
+  try {
+    const data = await api(`/v1/ai/screen-map?build=${encodeURIComponent(build)}`);
+    if (state.ai.explore.map.build !== build) return;
+    state.ai.explore.map = { build, data, loaded: true, loading: false, failed: false };
+  } catch {
+    state.ai.explore.map = { build, data: null, loaded: true, loading: false, failed: true };
+  }
+  scheduleRender();
+}
+
+export async function mergeScreens(build, alias, into) {
+  try {
+    await api('/v1/ai/screen-map/merges', { method: 'POST', body: { build, alias, into } });
+    toast('Merged', 'The two cards are one screen now, on this app’s every build.', 'ok');
+  } catch (e) {
+    toast('Could not merge them', e.message, 'bad');
+  }
+  state.ai.explore.pick = [];
+  await loadAiScreenMap(build);
+}
+
+export async function splitScreens(build, id) {
+  try {
+    await api(`/v1/ai/screen-map/merges/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch (e) {
+    toast('Could not split them', e.message, 'bad');
+  }
+  await loadAiScreenMap(build);
+}
+
+const aiScreenName = (sig) => `Screen ${String(sig).slice(0, 6)}`;
+
+function aiScreenMapCard(build) {
+  const m = state.ai.explore.map;
+  if (m.build !== build || !m.loaded) return card('Screen map', {}, h('p', { class: 'caption', text: 'Loading…' }));
+  if (m.failed || !m.data) return card('Screen map', {}, h('p', { class: 'caption', text: 'The screen map could not be loaded.' }));
+  const d = m.data;
+  if (!d.screens.length) return card('Screen map', {}, h('p', { class: 'caption', text: 'No screens yet: the map is drawn from the runs’ steps.' }));
+  const pick = state.ai.explore.pick;
+  const toggle = (sig) => {
+    state.ai.explore.pick = pick.includes(sig) ? pick.filter((x) => x !== sig) : [...pick, sig].slice(-2);
+    render();
+  };
+  const missedBy = (sig) => Object.entries(d.unreached || {}).filter(([, list]) => list.includes(sig)).map(([who]) => who);
+  const mergeOf = (alias) => (d.merges || []).find((x) => x.alias === alias);
+  return card(`Screen map · ${d.screens.length} screen${d.screens.length === 1 ? '' : 's'}`, {
+    aside: pick.length === 2
+      ? btn(`Merge ${aiScreenName(pick[1])} into ${aiScreenName(pick[0])}`, 'primary', () => void mergeScreens(build, pick[1], pick[0]))
+      : null,
+  },
+    h('p', { class: 'caption', text: `From ${d.runs} run${d.runs === 1 ? '' : 's'} on this build. Dots are where a run tapped; `
+      + 'pick two cards to say they are one screen.' }),
+    h('ul', { class: 'ai-map mt-sm' }, d.screens.map((sc) => {
+      const missed = missedBy(sc.screen);
+      const picked = pick.includes(sc.screen);
+      return h('li', { class: `ai-map-card${picked ? ' on' : ''}` },
+        h('div', { class: 'ai-map-shot' },
+          sc.first.screenshotUrl ? h('img', { src: sc.first.screenshotUrl, alt: aiScreenName(sc.screen), loading: 'lazy' }) : null,
+          sc.size ? sc.taps.map((t) => h('span', {
+            class: 'ai-map-tap', title: `${t.label || 'a control'} ×${t.count}`,
+            style: { left: `${(((t.x + t.width / 2) / sc.size.width) * 100).toFixed(1)}%`, top: `${(((t.y + t.height / 2) / sc.size.height) * 100).toFixed(1)}%` },
+          })) : null),
+        h('strong', { text: aiScreenName(sc.screen) }),
+        sc.reachedBy ? h('p', { class: 'caption', text: `via “${sc.reachedBy}”` }) : null,
+        h('p', { class: 'caption', text: `${sc.visits} visit${sc.visits === 1 ? '' : 's'} · ${sc.who.join(', ')}` }),
+        missed.length ? h('p', { class: 'caption', text: `Not reached by ${missed.join(', ')}` }) : null,
+        sc.merged.length ? h('div', { class: 'row tight' }, sc.merged.map((alias) => {
+          const mg = mergeOf(alias);
+          return mg ? btn(`Split ${aiScreenName(alias)}`, 'ghost', () => void splitScreens(build, mg.id)) : null;
+        })) : null,
+        h('button', { type: 'button', class: 'link', 'aria-pressed': String(picked), onclick: () => toggle(sc.screen) }, picked ? 'Picked' : 'Pick'));
+    })),
+    h('div', { class: 'stack tight mt-md' },
+      h('span', { class: 'micro', text: 'Lanes' }),
+      h('ul', { class: 'stack tight' }, (d.lanes || []).map((l) => h('li', { class: 'caption mono' },
+        `${l.who}: ${l.path.map((x) => String(x).slice(0, 6)).join(' → ')}`)))));
 }
 
 async function loadAiSecrets() {
@@ -16166,7 +16259,10 @@ export async function pollOnce() {
       await loadAiRuns();
       // An exploration being watched: its findings arrive as its personas find them.
       const build = state.route.lens === 'explore' ? aiExploreBuild() : null;
-      if (build && state.ai.runs.some((r) => r.mode === 'explore' && r.appRef === build && AI_ACTIVE.has(r.status))) await loadAiFindings(build);
+      if (build && state.ai.runs.some((r) => r.mode === 'explore' && r.appRef === build && AI_ACTIVE.has(r.status))) {
+        await loadAiFindings(build);
+        await loadAiScreenMap(build);
+      }
     }
     // Every tick while an AI screen is open: a provider limited until 19:23 re-enables Start at
     // 19:23 without anybody reloading, and a host that just stopped disables it within seconds.

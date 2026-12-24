@@ -233,6 +233,8 @@ function aiState(over: Record<string, unknown> = {}) {
     explore: {
       form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
       findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+      map: { build: null, data: null, loaded: false, loading: false, failed: false },
+      pick: [],
     },
     personas: { items: [], loaded: true, loading: false },
     pricing: {
