@@ -11,6 +11,7 @@ import { SignalTracker, appFault, leavingExplained, type AppState, type StepSign
 import {
   END_EXPLORATION_TOOL, REPORT_ISSUE_TOOL, SEVERITIES, exploreSystemPrompt, type ExploreSpec, type Severity,
 } from './explore.ts';
+import { gradeFinding, type Graded } from './findings.ts';
 
 /**
  * THE AI RUN LOOP — observe, decide, act, record (ADR-0043, capabilities C2 and C3).
@@ -88,6 +89,8 @@ export interface StepRecord {
     tool: string; input: Record<string, unknown>; target?: ActionTarget | null; screen?: { width: number; height: number };
     /** Under an action policy (ADR-0060): the class it gave this action, the rule that gave it, the approval asked. */
     policy?: { class: string; rule: string; approval: string | null };
+    /** A finding's evidence, graded by code from what this step recorded (E2.4, `findings.ts`). */
+    evidence?: Graded;
   } | null;
   /** What happened when the action ran: `ok`, or the error, in words. */
   result: string | null;
@@ -649,6 +652,8 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
   const findings: Array<{ step: number; title: string; severity: Severity }> = [];
   /** Explore: the last turn reported a new problem — looking closely at a screen is not going round in circles. */
   let reported = false;
+  /** Turns in a row whose actions left the element list exactly as it was: three make a finding `stuck`. */
+  let fruitless = 0;
 
   const stop = (reason: StopReason, message: string): AgentOutcome =>
     explore && EXPLORE_ENDS.has(reason)
@@ -899,6 +904,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       return stop('looped', `Stopped: ${LOOP_STOP} turns in a row showed nothing this run had not already seen.`);
     }
     const unchanged = actedOn !== null && formatUiTree(obs.elements) === actedOn;
+    if (actedOn !== null) fruitless = unchanged ? fruitless + 1 : 0;
     actedOn = null;
     // Explore: every screen it has not seen before is shown, small — what is wrong with a screen is
     // mostly what the element list cannot say (clipped text, contrast, a layout not mirrored).
@@ -977,6 +983,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
         let result: string;
         let outcome: AgentOutcome | null = null;
         let line: string;
+        let evidence: Graded | undefined;
         if (use.name === 'report_issue') {
           const title = hide(String(input.title ?? '').trim()).slice(0, 200);
           const severity: Severity = (SEVERITIES as readonly unknown[]).includes(input.severity)
@@ -990,6 +997,10 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
             findings.push({ step: n + 1, title, severity });
             reported = true;
             result = 'reported';
+            evidence = gradeFinding(
+              { title, severity, expected: hide(String(input.expected ?? '')), actual: hide(String(input.actual ?? '')) },
+              { elements: obs.elements, signals: obs.signals, screenshot: !!obs.screenshotB64, fruitless },
+            );
           }
           line = `${n + 1}. report_issue [${severity}] “${title}” → ${result}`;
         } else {
@@ -1004,7 +1015,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
         }
         await record({
           phase, thought: [hide(reason), first ? thoughtText : ''].filter(Boolean).join('\n') || null,
-          action: { tool: use.name, input: hideAll(input) as Record<string, unknown>, target: null, screen }, result,
+          action: { tool: use.name, input: hideAll(input) as Record<string, unknown>, target: null, screen, ...(evidence ? { evidence } : {}) }, result,
           screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length, signals: obs.signals,
           usage: first ? usage(m) : { ...NO_USAGE }, model: servedBy(m, modelId), billed: first,
           startedAt, durationMs: Date.now() - t0,

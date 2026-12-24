@@ -1986,6 +1986,61 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.deepEqual(results.results ?? [], [], JSON.stringify(results));
   });
 
+  test('two personas find one problem on one build: kept with their evidence, read back as one group, and only by their org (E2.4)', async () => {
+    await resetFleet();
+    await seedDevice();
+    await canExplore();
+    const up = await upload('dev.mfarm.ai.explore.findings');
+    const buildId = (up.json() as { app: { id: string } }).app.id;
+    scripts.set('You are Layla, on brief “explore”', [
+      { tools: [
+        { tool: 'report_issue', input: { title: 'Login button untranslated', severity: 'major', expected: 'Arabic', actual: 'It reads “Log in”', why: 'seen' } },
+        { tool: 'report_issue', input: { title: 'Feels unfriendly', severity: 'suggestion', expected: 'warmth', actual: 'cold colours', why: 'seen' } },
+        { tool: 'end_exploration', input: { summary: 'English.', score: 5, why: 'done' } },
+      ] },
+    ]);
+    scripts.set('You are Ravi, on brief “explore”', [
+      { tools: [
+        { tool: 'report_issue', input: { title: 'Untranslated login label for Hindi readers', severity: 'minor', expected: 'Hindi', actual: '“Log in” in English', why: 'seen' } },
+        { tool: 'end_exploration', input: { summary: 'English.', score: 6, why: 'done' } },
+      ] },
+    ]);
+    const runs = [
+      await startRun({ mode: 'explore', persona: 'builtin:layla', appId: buildId }),
+      await startRun({ mode: 'explore', persona: 'builtin:ravi', appId: buildId }),
+    ];
+    for (const r of runs) assert.equal(r.status, 201, JSON.stringify(r.body));
+    const done = [await settleDoingActions(runs[0]!.body.aiRun.id), await settleDoingActions(runs[1]!.body.aiRun.id)];
+    assert.deepEqual(done.map((d) => [d.aiRun.status, d.aiRun.findings]), [['explored', 2], ['explored', 1]]);
+
+    // On the run: evidence first. The quoted "Log in" is on the screen; "cold colours" is only a picture.
+    const layla = done[0]!.findings as Array<{ title: string; evidence: string; severity: string; persona: string; screenshotUrl: string | null; stepN: number }>;
+    assert.deepEqual(layla.map((f) => [f.title, f.evidence, f.severity]), [
+      ['Login button untranslated', 'text_found', 'major'], ['Feels unfriendly', 'screenshot', 'suggestion'],
+    ]);
+    assert.equal(layla[0]!.persona, 'Layla');
+    assert.equal(layla[0]!.screenshotUrl, `/v1/ai/runs/${runs[0]!.body.aiRun.id}/steps/${layla[0]!.stepN}/screenshot`);
+
+    // Across the build: Layla's and Ravi's are one group (one screen, the rare word "untranslated").
+    const res = await app.inject({ method: 'GET', url: `/v1/ai/findings?build=${buildId}`, headers: auth(keyA) });
+    assert.equal(res.statusCode, 200, res.body);
+    const { findings, groups } = res.json() as { findings: Array<{ id: string; title: string }>; groups: Array<{ members: string[]; personas: string[]; lead: string; evidence: string }> };
+    assert.equal(findings.length, 3);
+    const title = (id: string) => findings.find((f) => f.id === id)!.title;
+    assert.equal(groups.length, 2);
+    assert.deepEqual(groups[0]!.personas.sort(), ['Layla', 'Ravi']);
+    assert.equal(groups[0]!.evidence, 'text_found');
+    assert.deepEqual(groups[0]!.members.map(title).sort(), ['Login button untranslated', 'Untranslated login label for Hindi readers']);
+
+    // Another org sees none of it, and the question must name one build or one run.
+    const other = (await app.inject({ method: 'GET', url: `/v1/ai/findings?build=${buildId}`, headers: auth(keyB) })).json();
+    assert.deepEqual(other.findings, []);
+    assert.equal((await app.inject({ method: 'GET', url: '/v1/ai/findings', headers: auth(keyA) })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'GET', url: `/v1/ai/findings?build=${buildId}&run=${buildId}`, headers: auth(keyA) })).statusCode, 400);
+    const byRun = (await app.inject({ method: 'GET', url: `/v1/ai/findings?run=${runs[1]!.body.aiRun.id}`, headers: auth(keyA) })).json();
+    assert.equal(byRun.findings.length, 1);
+  });
+
   test('a map brief gets twice the budget, a caller’s cap never more than a map’s, and the person’s words are kept', async () => {
     await resetFleet();
     await seedDevice(); // two runs, and no worker here to bring a released device back

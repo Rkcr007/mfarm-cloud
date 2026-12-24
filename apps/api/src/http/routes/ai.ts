@@ -20,6 +20,7 @@ import { diffRoutes, type PlanStep } from '../../ai/plan.ts';
 import { BRIEFS, BRIEFS_WITH_FOCUS, defaultExplorePrompt, isBrief, type Brief } from '../../ai/explore.ts';
 import { BUILT_IN_PERSONAS, personaJson } from '../../ai/personas.ts';
 import { resolvePersona } from './ai-personas.ts';
+import { byEvidence, groupFindings } from '../../ai/findings.ts';
 
 /**
  * `/v1/ai` — AI runs: describe a test in English, a real device does it (ADR-0043, C2–C5).
@@ -55,13 +56,14 @@ interface RunRow {
   ai_test_id: string | null; trigger: string; test_name: string | null; plan_version: number | null;
   mission_id: string | null;
   mode: string; brief: string | null; persona: { id?: string; name?: string; settingsText?: string } | null;
-  score: number | null;
+  score: number | null; finding_count: number;
 }
 
 const RUN_COLUMNS = `r.id, r.prompt, r.profile, r.platform, r.region, r.app_ref, r.step_cap, r.status,
   r.stop_reason, r.summary, r.evidence, r.model, r.session_id, r.run_id, r.steps, r.cost_inr,
   r.created_at, r.started_at, r.ended_at, r.cancel_requested_at, u.email AS created_by_email,
-  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
+  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score,
+  (SELECT count(*)::int FROM ai_findings f WHERE f.ai_run_id = r.id) AS finding_count, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
   (SELECT p.version FROM ai_test_plans p WHERE p.id = r.plan_id) AS plan_version`;
 
 /**
@@ -109,6 +111,8 @@ function runJson(r: RunRow) {
     persona: r.persona ? { id: r.persona.id ?? null, name: r.persona.name ?? null, settingsText: r.persona.settingsText ?? null } : null,
     /** The persona's score out of 10, when it ended the exploration itself. */
     score: r.score,
+    /** Findings an exploration reported (E2.4); 0 for a task. */
+    findings: r.finding_count ?? 0,
   };
 }
 
@@ -232,6 +236,42 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
     },
   );
 
+  /**
+   * FINDINGS ACROSS RUNS (E2.4): every finding on one build, or of one run, evidence first, with the
+   * duplicate groups across personas computed as it is read (`groupFindings`).
+   */
+  app.get<{ Querystring: { build?: string; run?: string } }>(
+    '/ai/findings',
+    { schema: { querystring: { type: 'object', additionalProperties: false, properties: {
+      build: { type: 'string', minLength: 1, maxLength: 64 }, run: { type: 'string', minLength: 1, maxLength: 64 },
+    } } } },
+    async (req) => {
+      const { orgId } = requireTenant(req);
+      const { build, run } = req.query;
+      if (!build === !run) throw badRequest('Say whose findings: build=<app build id> or run=<AI run id>, one of them.');
+      const id = uuidParam(build ?? run!);
+      const rows = await withTenant(orgId, async (c) => (await c.query<FindingRow>(
+        `SELECT ${FINDING_COLUMNS} FROM ai_findings f JOIN ai_runs r ON r.id = f.ai_run_id
+           LEFT JOIN ai_steps s ON s.ai_run_id = f.ai_run_id AND s.n = f.step_n
+          WHERE f.org_id = $1 AND ${build ? 'f.app_build_id' : 'f.ai_run_id'} = $2
+          ORDER BY f.created_at, f.step_n LIMIT 1000`, [orgId, id],
+      )).rows);
+      const findings = rows.map(findingJson);
+      const groups = groupFindings(findings.map((f) => ({ id: f.id, title: f.title, screen: f.screen })));
+      const byId = new Map(findings.map((f) => [f.id, f]));
+      return {
+        findings: [...findings].sort(byEvidence),
+        // Each group led by its best-evidenced finding, and the groups in that order too.
+        groups: groups.map((g) => {
+          const members = g.members.map((m) => byId.get(m)!).sort(byEvidence);
+          return { id: g.id, lead: members[0]!.id, members: members.map((m) => m.id),
+            personas: [...new Set(members.map((m) => m.persona).filter(Boolean))], maybe: g.maybe,
+            evidence: members[0]!.evidence, severity: members[0]!.severity };
+        }).sort((a, b) => byEvidence(byId.get(a.lead)!, byId.get(b.lead)!)),
+      };
+    },
+  );
+
   app.get<{ Querystring: { limit?: number } }>(
     '/ai/runs',
     { schema: { querystring: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 200 } } } } },
@@ -282,7 +322,14 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
             ...ch, before: redact(ch.before, secrets), after: redact(ch.after, secrets),
           }))
         : null;
+      const found = (await c.query<FindingRow>(
+        `SELECT ${FINDING_COLUMNS} FROM ai_findings f JOIN ai_runs r ON r.id = f.ai_run_id
+           LEFT JOIN ai_steps s ON s.ai_run_id = f.ai_run_id AND s.n = f.step_n
+          WHERE f.org_id = $1 AND f.ai_run_id = $2`, [orgId, id],
+      )).rows;
       return {
+        /** What an exploration found (E2.4), evidence first and severity second; [] for a task. */
+        findings: found.map(findingJson).sort(byEvidence),
         /** The route version this run kept for its saved test, or null. */
         routeKept: kept?.version ?? null,
         /** What its repair of the replayed route changed, step by step; null when it repaired none. */
@@ -672,4 +719,37 @@ async function exploreOf(
   const p = await resolvePersona(orgId, body.persona);
   if (!p) throw badRequest(`No persona "${body.persona}": use a built-in's id (builtin:anna …) or one of your live personas' (GET /v1/ai/personas).`);
   return { persona: { ...personaJson(p) }, brief };
+}
+
+interface FindingRow {
+  id: string; ai_run_id: string; step_n: number; title: string; severity: string; expected: string; actual: string;
+  evidence: string; evidence_detail: string; screen: string | null; app_build_id: string | null;
+  persona_name: string | null; created_at: Date; prompt: string; has_shot: boolean;
+}
+
+const FINDING_COLUMNS = `f.id, f.ai_run_id, f.step_n, f.title, f.severity, f.expected, f.actual, f.evidence,
+  f.evidence_detail, f.screen, f.app_build_id, f.persona_name, f.created_at, r.prompt,
+  (s.screenshot_sha256 IS NOT NULL) AS has_shot`;
+
+/** A finding as the API shows it: what the model said, masked like its run's steps, and what code graded it. */
+function findingJson(f: FindingRow) {
+  const secrets = secretsIn(f.prompt);
+  return {
+    id: f.id,
+    aiRunId: f.ai_run_id,
+    stepN: f.step_n,
+    title: redact(f.title, secrets),
+    /** The model's, as it said it. */
+    severity: f.severity,
+    expected: redact(f.expected, secrets),
+    actual: redact(f.actual, secrets),
+    /** Code's: crash, stuck, measured, text_found, screenshot or none (`ai/findings.ts`). */
+    evidence: f.evidence,
+    evidenceDetail: f.evidence_detail,
+    screen: f.screen,
+    buildId: f.app_build_id,
+    persona: f.persona_name,
+    screenshotUrl: f.has_shot ? `/v1/ai/runs/${f.ai_run_id}/steps/${f.step_n}/screenshot` : null,
+    createdAt: f.created_at.toISOString(),
+  };
 }

@@ -245,3 +245,70 @@ test('a colour-blind persona is shown the screen through their eyes; the run kee
   assert.match(systemOf(model.calls[0]!), /red-green colour blind \(deuteranopia\): every screenshot you are shown is shown as you see it/);
   assert.equal(filterColours('not a png', 'protanopia'), null);
 });
+
+// ---------------------------------------------------------------- evidence, planted (E2.4)
+
+/** The evidence code graded the finding of a run's first report with. */
+const evidenceOf = (s: { steps: StepRecord[] }) => s.steps.find((x) => x.action?.tool === 'report_issue' && x.result === 'reported')?.action?.evidence;
+
+test('planted crash: the log names the exception, so the finding is crash-backed whatever the model calls it', async () => {
+  const device = phone(PANTRY, [{ box: [40, 400, 1040, 500], to: ADD }]);
+  let crashed = false;
+  device.logs = async () => (crashed ? [
+    '12-24 00:25:47.248  3194  3194 E AndroidRuntime: FATAL EXCEPTION: main',
+    '12-24 00:25:47.248  3194  3194 E AndroidRuntime: Process: dev.mfarm.bench, PID: 3194',
+    '12-24 00:25:47.248  3194  3194 E AndroidRuntime: java.lang.NullPointerException: x',
+    '12-24 00:25:47.248  3194  3194 E AndroidRuntime: \tat dev.mfarm.bench.AddActivity.onSave(AddActivity.java:42)',
+  ] : []);
+  const tap = device.tap.bind(device);
+  device.tap = async (x, y) => { await tap(x, y); crashed = true; };
+  const model = scripted([[{ tool: 'tap_element', input: { index: 1 } }], [issue('The form flashed and reset', 'suggestion'), end(3)]]);
+  const s = sink();
+  await explore(device, model, s, { appId: 'dev.mfarm.bench' });
+  assert.deepEqual(evidenceOf(s), { evidence: 'crash', detail: 'The system log shows java.lang.NullPointerException at AddActivity.java:42.' });
+});
+
+test('planted stuck: three turns of taps that change nothing, then the report', async () => {
+  const tapNothing = { tool: 'tap_element', input: { index: 2 } }; // "Rice — 2 kg" goes nowhere
+  const model = scripted([[tapNothing], [tapNothing], [tapNothing], [issue('Tapping an item does nothing'), end(2)]]);
+  const s = sink();
+  await explore(phone(PANTRY), model, s);
+  assert.equal(evidenceOf(s)?.evidence, 'stuck');
+  // Two is not three.
+  const s2 = sink();
+  await explore(phone(PANTRY), scripted([[tapNothing], [tapNothing], [issue('Tapping an item does nothing'), end(2)]]), s2);
+  assert.equal(evidenceOf(s2)?.evidence, 'screenshot');
+});
+
+test('planted unlabelled icon: the a11y check agrees with a finding about it, and only with one about it', async () => {
+  const ICON = xml(
+    node({ class: 'android.widget.TextView', text: 'Pantry', bounds: '[40,100][900,200]' }),
+    node({ class: 'android.widget.ImageButton', clickable: 'true', 'resource-id': 'dev.mfarm.bench:id/settings', bounds: '[920,100][1040,220]' }),
+  );
+  const s = sink();
+  await explore(phone(ICON), scripted([[issue('Settings icon has no label for a screen reader'), end(5)]]), s);
+  assert.equal(evidenceOf(s)?.evidence, 'measured');
+  assert.match(String(evidenceOf(s)?.detail), /1 control with no name a screen reader can read/);
+  const other = sink();
+  await explore(phone(ICON), scripted([[issue('Title is in English'), end(5)]]), other);
+  assert.equal(evidenceOf(other)?.evidence, 'screenshot');
+});
+
+test('planted untranslated text: the quote is on the screen the finding was reported on; a made-up quote is not', async () => {
+  const s = sink();
+  await explore(phone(PANTRY), scripted([[{ tool: 'report_issue', input: {
+    title: 'Button not translated', severity: 'major', expected: 'Arabic', actual: 'The button reads “Add item”' } }, end(4)]]), s);
+  assert.deepEqual(evidenceOf(s), { evidence: 'text_found', detail: '“Add item” is on this screen.' });
+  const made = sink();
+  await explore(phone(PANTRY), scripted([[{ tool: 'report_issue', input: {
+    title: 'Button not translated', severity: 'major', expected: 'Arabic', actual: 'The button reads “Ajouter”' } }, end(4)]]), made);
+  assert.equal(evidenceOf(made)?.evidence, 'screenshot');
+});
+
+test('no screenshot and nothing else: none', async () => {
+  const device = phone(PANTRY);
+  device.screenshot = async () => '';
+  const s = sink();
+  await explore(device, scripted([[issue('Feels slow'), end(6)]]), s);
+  assert.equal(evidenceOf(s)?.evidence, 'none');
+});

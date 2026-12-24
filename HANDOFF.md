@@ -6172,3 +6172,22 @@ when the feature is broken. See issues 37 and 38.
       session with no `noReset` from the caller opened in 18 s with Pantry in Arabic ("المؤن", "ابدأ")
       and "font 200%, dark theme, app language ar-EG" on the session. The device was READY 60 s after
       release, not quarantined. That closes entry 177's last open step.
+179. **E2.4: FINDINGS, GRADED BY CODE, GROUPED ACROSS PERSONAS.** 2026-12-24. #407.
+    - Migration 080 `ai_findings`: one row per finding the loop accepted, written by the runner's sink
+      in the same transaction as its step. Severity is the model's; `evidence` and its one-line
+      `evidence_detail` are code's, graded in the agent at the moment of the report, from the screen
+      the model decided on (`ai/findings.ts` `gradeFinding`).
+    - **Stuck is not "same signature".** The first draft counted three actions on one screen
+      signature. A signature ignores text, so typing into three fields of one form would have graded
+      an unrelated finding there `stuck`. It now counts turns whose actions left the element list
+      exactly as it was (the loop's existing "did not change the screen" test).
+    - **Turkish broke word matching.** `"İ".toLowerCase()` is `i` + U+0307, a combining mark, and a
+      letters-only match cut "İstanbul" to "stanbul". Title words now keep marks (`\p{M}`), which
+      Hindi's vowel signs need too. A test planted it.
+    - Groups are computed when read, not stored, so a new finding can never leave an old group stale.
+      Same screen + a rare shared title word = one group; a rare word on different screens = "maybe
+      the same", kept apart. `GET /v1/ai/findings?build=<id>` (or `run=`) returns findings evidence
+      first and the groups led by their best-evidenced member; a run's page carries its `findings`.
+    - Tests: `ai-findings.test.ts` (8), five planted bugs in `ai-explore.test.ts` (a logged NPE, three
+      fruitless turns, an unlabelled icon, an untranslated button, no screenshot), and an API test with
+      Layla and Ravi on one build (one group, both personas, evidence, RLS, the 400s).
