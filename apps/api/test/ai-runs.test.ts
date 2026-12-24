@@ -2041,6 +2041,50 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.equal(byRun.findings.length, 1);
   });
 
+  test('the screen map of a build is drawn from its runs’ steps, and a person can merge two cards and split them (E3.1)', async () => {
+    await resetFleet();
+    await canExplore();
+    const up = await upload('dev.mfarm.ai.explore.screenmap');
+    const buildId = (up.json() as { app: { id: string } }).app.id;
+    scripts.set('You are Layla, on brief “explore”', [
+      { tool: 'tap_element', input: { index: 1, why: 'in', risk: 'navigate' } },
+      { tool: 'end_exploration', input: { summary: 'Seen.', score: 7, why: 'done' } },
+    ]);
+    const r = await startRun({ mode: 'explore', persona: 'builtin:layla', appId: buildId });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    await settleDoingActions(r.body.aiRun.id);
+
+    const get = (key = keyA) => app.inject({ method: 'GET', url: `/v1/ai/screen-map?build=${buildId}`, headers: auth(key) });
+    const res = await get();
+    assert.equal(res.statusCode, 200, res.body);
+    const map = res.json() as { appPackage: string; runs: number; screens: Array<{ screen: string; who: string[]; taps: Array<{ count: number }>; first: { screenshotUrl: string | null } }>; lanes: Array<{ who: string; path: string[] }>; merges: unknown[] };
+    assert.equal(map.appPackage, 'dev.mfarm.ai.explore.screenmap');
+    assert.equal(map.runs, 1);
+    assert.equal(map.screens.length, 1, 'the fake phone never changes screen');
+    const screen = map.screens[0]!.screen;
+    assert.match(screen, /^[0-9a-f]{12}$/);
+    assert.deepEqual(map.screens[0]!.who, ['Layla']);
+    assert.equal(map.screens[0]!.taps[0]!.count, 1, 'the tap is on the heat map');
+    assert.match(String(map.screens[0]!.first.screenshotUrl), /^\/v1\/ai\/runs\/.+\/steps\/\d+\/screenshot$/);
+    assert.deepEqual(map.lanes, [{ runId: r.body.aiRun.id, who: 'Layla', path: [screen] }]);
+
+    const merge = (body: Record<string, unknown>) => app.inject({ method: 'POST', url: '/v1/ai/screen-map/merges', headers: auth(keyA), payload: body });
+    const made = await merge({ build: buildId, alias: 'ffffffffffff', into: screen });
+    assert.equal(made.statusCode, 201, made.body);
+    assert.equal((await merge({ build: buildId, alias: 'ffffffffffff', into: screen })).statusCode, 409, 'merged already');
+    assert.equal((await merge({ build: buildId, alias: screen, into: screen })).statusCode, 400);
+    assert.equal((await merge({ build: buildId, alias: screen, into: 'ffffffffffff' })).statusCode, 400, 'into itself the long way round');
+    assert.equal((await merge({ build: buildId, alias: 'nothex', into: screen })).statusCode, 400);
+    assert.deepEqual((await get()).json().merges, [{ id: made.json().merge.id, alias: 'ffffffffffff', into: screen }]);
+    // Another org: neither the build nor its merges.
+    assert.equal((await get(keyB)).statusCode, 404);
+    const split = await app.inject({ method: 'DELETE', url: `/v1/ai/screen-map/merges/${made.json().merge.id}`, headers: auth(keyA) });
+    assert.equal(split.statusCode, 204);
+    assert.deepEqual((await get()).json().merges, []);
+    assert.equal((await app.inject({ method: 'DELETE', url: `/v1/ai/screen-map/merges/${made.json().merge.id}`, headers: auth(keyA) })).statusCode, 404);
+    await withSystem((c) => c.query('DELETE FROM ai_screen_merges WHERE org_id = ANY($1)', [[orgA, orgB]]));
+  });
+
   test('a map brief gets twice the budget, a caller’s cap never more than a map’s, and the person’s words are kept', async () => {
     await resetFleet();
     await seedDevice(); // two runs, and no worker here to bring a released device back

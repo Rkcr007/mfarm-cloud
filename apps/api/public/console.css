@@ -3444,6 +3444,13 @@ button.shot { padding: 0; background: none; cursor: zoom-in; }
 .ai-explore-focus { width: 100%; resize: vertical; font: var(--ty-body); line-height: 1.5; }
 .ai-finding { padding-top: 10px; border-top: 1px solid var(--b-row, #151517); overflow-wrap: anywhere; }
 .ai-finding:first-child { padding-top: 0; border-top: 0; }
+/* The screen map (E3.1): a grid of screens, each its first picture with a dot where runs tapped. */
+.ai-map { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.ai-map-card { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--b-row, #151517); border-radius: 8px; }
+.ai-map-card.on { border-color: var(--mf-accent-line, rgba(117, 94, 184, .42)); }
+.ai-map-shot { position: relative; aspect-ratio: 9 / 20; overflow: hidden; border-radius: 4px; background: var(--b-row, #151517); }
+.ai-map-shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ai-map-tap { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--bad-dot, #E0505F); opacity: 0.8; box-shadow: 0 0 0 2px var(--s-inset, #050506); }
 .ai-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 /* What a route repair changed (ADR-0046): one line a step, the kind in the left rule. */
 .ai-route-diff { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }

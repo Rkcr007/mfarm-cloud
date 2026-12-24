@@ -6209,3 +6209,24 @@ when the feature is broken. See issues 37 and 38.
       an unawaited promise and the test sees only that nothing happened.
     - Not watched: the Phase 2 farm check (four personas on the benchmark, recall, false findings,
       cost and minutes per persona, no leaked profile) needs a model (#397).
+181. **E3.1: THE SCREEN MAP.** 2026-12-24. #409.
+    - `ai/screen-map.ts` draws the map from the steps already recorded; no new store. A screen is a
+      step's `signals.screen`, a move is a step's action followed by the next step's screen, and a
+      tap is its `target`.
+    - A finding is not a move: it is anchored to the screen the model decided on, which may be the
+      one before that turn's tap. But the screen a run ENDED on is known only from its last step,
+      often `end_exploration`, so that one counts as an arrival. The first draft dropped it, and a
+      unit test caught the lost last move.
+    - `GET /v1/ai/screen-map?build=<id>` covers the build's last 100 runs, task runs too (named
+      "Task: …", masked). It returns screens, moves, lanes and, per persona, the screens others
+      reached and they did not.
+    - A person's merge is the only thing stored (migration 081, `ai_screen_merges`, per app package
+      so it carries to the next build). A merge into a merged screen goes to its end, a cycle is
+      refused, and what pointed at the alias is re-pointed (hence the UPDATE grant). Split deletes
+      the row.
+    - Console: the Explore build page gains a Screen map card. Each screen has its first screenshot
+      with a dot per tap that worked, its visits and who, "via “…”", "Not reached by …", Pick two
+      to Merge, Split on a merged card, and the lanes.
+    - Process note: a background suite command chained `tsc && …; npm test`, so a failing typecheck
+      still ran the suite, and its output went unread; #431 went to CI with two TS2304s. The
+      typecheck now runs in the foreground before any suite.
