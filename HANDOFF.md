@@ -6039,3 +6039,20 @@ when the feature is broken. See issues 37 and 38.
     - Corrections to carry: the CPU quota is **16**, not 12, so a second 8-vCPU device host (18)
       still does not fit. `gcloud compute snapshots list` is empty, and no disk has a snapshot
       schedule.
+172. **AI EXPLORE IS PLANNED, AND ITS DECISION IS ADR-0064.** 2026-12-24.
+    - pierridotite/mobile-agent-testers (MIT) and explore-compile-replay (Apache-2.0) were evaluated.
+      Their ideas are taken and their code is not, because their agents get raw `adb` (ADR-0057 §A2).
+      The plan is `docs/AI_EXPLORATION_PLAN.md` (#422). Its tracker is #396, with tasks #398–#421 and
+      the label `explore`. Which model explores is the owner's open call, #397.
+    - The owner decided: a product-line capability first (C14), joining Arc in Phase 5 (it carries
+      P2-2, #311); our own benchmark app; no device profiles on physical phones yet. The owner also
+      said: build, verify, merge and continue until a real blocker; they verify at the end.
+    - ADR-0064 settles it:
+      - explore is a mode of an AI run, with no verdict;
+      - `report_issue` is anchored to its step;
+      - evidence is graded by code;
+      - every run's steps carry no-model signals, and 12 turns of nothing new stop a run as `looped`;
+      - a device profile is the worker's, only on devices whose reset restores settings, read back
+        on apply and after reset.
+    - The benchmark app is Java against the Android framework, built by a script, not Kotlin. This
+      Mac and CI have no Kotlin compiler and no Gradle.

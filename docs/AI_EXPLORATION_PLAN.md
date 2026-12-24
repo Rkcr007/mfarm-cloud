@@ -1,6 +1,6 @@
 # MFARM AI Explore — persona testers on the farm
 
-> **Status: proposed, 2026-12-24.** Nothing here is built. This is the plan and its tracker (§9).
+> **Status: accepted, 2026-12-24 ([ADR-0064](adrs/0064-an-exploration-run-reports-findings-and-the-worker-proves-a-profile-undone.md)); being built.** This is the plan and its tracker (§9).
 > When a task ships, its row here and a capability row in [AI_PRODUCT_LINE.md](AI_PRODUCT_LINE.md)
 > change in the same PR, at the same bar: merged, deployed, and exercised on the farm.
 
@@ -127,7 +127,7 @@ the agent's own opinion.
 | Device profile applied and reverted | **The worker** (`workers/agent/src/devices/*`), before the grant opens the session | The only trusted place with `adb`. See §5.3 |
 | Profile requested | Allocation: a capability `mfarm:profile`, recorded on the session | The session page and share link show which profile a device had |
 | Explore mode, briefs, `report_issue` tool, stop rules | `apps/api/src/ai/agent.ts` + a new `ai/explore.ts` | Same loop, same metering, same guard |
-| a11y check, screen signature, loop detection | `@mfarm/protocol` (next to `parseUiTree`) | Pure functions, so the hub, the AI and the console share them |
+| a11y check, screen signature, novelty, crash/ANR signals, loop rule | `apps/api/src/ai/signals.ts`, called by the loop on every step | Pure functions over `parseUiTree`'s elements. Not in `@mfarm/protocol`: its UI-tree region is vendored into the zero-dependency CLI, and the console is plain JS that cannot import it |
 | Findings, evidence, groups, explorations | New tables from migration 076, with RLS like every tenant table | `apps/api/src/ai/findings.ts` |
 | Screen map and map diff | Computed from `ai_steps` (signature + transition) | No new store; a query and a console view |
 | Robot crawler | `ai/crawl.ts`, a hub client like the runner, guarded by `ai/policy.ts` | Uses `policy.ts` to skip destructive controls; MAT uses a word list |
@@ -317,8 +317,8 @@ Tracked on GitHub as #396 (label `explore`); the open model decision is #397.
 
 | ID | Task | Issue | Status | PR | Farm evidence |
 |---|---|---|---|---|---|
-| E0.1 | ADR-0064: exploration runs and device profiles | #398 | Planned | | |
-| E0.2 | Hardware spike: profile settings apply and revert on Cuttlefish | #399 | Planned | | |
+| E0.1 | ADR-0064: exploration runs and device profiles | #398 | Merged | this PR | Docs only; its "Measured" section waits for E0.2 |
+| E0.2 | Hardware spike: profile settings apply and revert on Cuttlefish | #399 | Shipped | #423 | 2026-12-24 on `cf-1`: font, theme, contrast, app locale and screen size applied in under 160 ms, seen live by Settings, all undone by powerwash (READY 43 s after release). System locale cannot be set live. Snapshot mode not measured |
 | E0.3 | Planted-bug benchmark app + scorer + baseline | #400 | Planned | | |
 | E1.1 | a11y check on every step | #401 | Planned | | |
 | E1.2 | Screen signature + loop rule | #402 | Planned | | |
