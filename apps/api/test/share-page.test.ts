@@ -32,7 +32,10 @@ const PAYLOAD = {
     steps: [
       { n: 1, phase: 'plan', tool: null, input: {}, thought: '1. Log in', result: null, screenshot: true },
       { n: 2, phase: 'act', tool: 'type_text', input: { typedLength: 8, submit: true, why: 'password' }, thought: 'Fill the password', result: 'ok', screenshot: true },
-      { n: 3, phase: 'act', tool: 'finish', input: { passed: true }, thought: 'Done', result: 'passed', screenshot: false },
+      // E4.4: as `publicAiStep` sends it — the kind and the step, no app text.
+      { n: 3, phase: 'verify', tool: 'replay_stopped', input: { kind: 'renamed', step: 2, app: 'foreground', keyboard: false, renamedBy: 'place' },
+        thought: 'At step 2 the element is there under another name.', result: 'stopped', screenshot: false },
+      { n: 4, phase: 'act', tool: 'finish', input: { passed: true }, thought: 'Done', result: 'passed', screenshot: false },
     ],
   },
   share: { expiresAt: new Date(Date.now() + 86_400_000).toISOString(), createdAt: new Date().toISOString() },
@@ -66,6 +69,7 @@ test('an AI run reads as the task, the verdict and each step with its screen', (
   assert.match(text, /The agent concluded:\s+Settings opened/);
   assert.match(text, /Typed 8 characters into a field and pressed Enter/);
   assert.match(text, /Text the agent typed is not shown/);
+  assert.match(text, /The saved route stopped at step 2: the element is there under another name/);
   // `share.js` sets `class` with setAttribute (its own tiny `h`), so find by the attribute.
   const find = (n: any): any => {
     if (!n) return null;

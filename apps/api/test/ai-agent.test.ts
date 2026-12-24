@@ -645,13 +645,38 @@ test('where the app no longer matches the route, the model takes over from that 
     plan: ROUTE, secrets: SECRETS });
   assert.equal(out.status, 'passed');
   assert.equal(model.calls.length, 2, 'the model only for what the route could not do');
-  // Two route steps, one scroll down looking for the button (the list did not move), then the model.
-  assert.deepEqual(s.steps.map((x) => x.model), ['replay', 'replay', 'replay', 'm', 'm']);
+  // Two route steps, one scroll down looking for the button (the list did not move), why it stopped, then the model.
+  assert.deepEqual(s.steps.map((x) => x.model), ['replay', 'replay', 'replay', 'replay', 'm', 'm']);
   assert.equal(s.steps[2]!.action?.tool, 'scroll');
+  // E4.4: the stop is a step of its own, billed nothing — the button is where it was, reworded.
+  const stop = s.steps[3]!;
+  assert.deepEqual([stop.action?.tool, stop.phase, stop.result, stop.billed], ['replay_stopped', 'verify', 'stopped', false]);
+  assert.deepEqual(stop.action?.input, { kind: 'renamed', step: 3, foreground: null, app: 'unknown', keyboard: null,
+    renamed: { by: 'place', was: 'Log in', now: 'Sign in' } });
+  assert.match(stop.thought ?? '', /At step 3 the element is there under another name: “Log in” is now “Sign in” \(same place\)/);
   const told = textOf(model.calls[0]!);
   assert.match(told, /replayed this test's saved route, without you, until step 3 \(log in\): “Log in” is not on the screen/);
+  assert.match(told, /“Log in” is now “Sign in”/, 'and the model is told why');
   assert.match(told, /type "asha@example\.test" into \[0\].*\(replayed\)/);
   assert.doesNotMatch(told, /hunter2/, 'the secret is not in what the model reads');
+});
+
+test('a replay that stops because another app came to the front says so — and asks the device about the keyboard', async () => {
+  // A browser opened over the app (a link in the form, say): the page source is the browser's.
+  const BROWSER = xml(node({ class: 'android.widget.TextView', text: 'example.test', package: 'com.android.chrome', bounds: '[0,100][1080,200]' }));
+  const device = phone(BROWSER);
+  let asked = 0;
+  (device as typeof device & { keyboardShown(): Promise<boolean> }).keyboardShown = async () => { asked++; return false; };
+  const model = scripted([[{ tool: 'finish', input: { passed: false, summary: 'Left the app', evidence: 'browser', expect: 'example.test' } }]]);
+  const s = sink();
+  await runAgent({ task: 'Log in', profile: 'flash', device, sink: s, model, modelId: 'm', timing: FAST,
+    plan: ROUTE, secrets: SECRETS, appId: 'com.acme' });
+  const stop = s.steps.find((x) => x.action?.tool === 'replay_stopped')!;
+  assert.equal(stop.action?.input.kind, 'other_app');
+  assert.equal(stop.action?.input.foreground, 'com.android.chrome');
+  assert.equal(stop.action?.input.keyboard, false);
+  assert.equal(asked, 1);
+  assert.match(textOf(model.calls[0]!), /another app was in front \(com\.android\.chrome\), not the app under test/);
 });
 
 test('a route that ends without its expect on the screen is judged by the model, not passed', async () => {

@@ -6290,4 +6290,13 @@ when the feature is broken. See issues 37 and 38.
     - Validated against ECR's own JSON schemas, vendored unchanged in `test/fixtures/ecr` (Apache-2.0,
       NOTICE, `LICENSES/Apache-2.0.txt`). `ajv` is now a declared dev dependency of the API.
     - Console: Export ECR trace / Export Maestro flow under More, for runs on an app.
+186. **E4.4: WHY A SAVED ROUTE STOPPED.** 2026-12-24. #416.
+    - A replay that hands over to the model records a `replay_stopped` step (`ai/replay-stop.ts`),
+      billed nothing. The reason, most fundamental first: a crash or ANR dialog, the app not running,
+      another app in front, the element there under another name (same id, or same place), the
+      keyboard up, else missing / failed / refused / the `expect` absent. The model is told the same.
+    - The data is what the hub already had: every page-source node's `package`, `queryAppState`, the
+      system dialogs' resource ids, and Appium's `is_keyboard_shown` (new on the runner's device).
+    - A share link shows the kind and the step only: never the old and new names, never the package.
+    - Farm check still owed: a reworded button on the benchmark (needs a model to take over, #397).
 

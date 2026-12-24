@@ -93,7 +93,7 @@ export function toEcrTrace(run: ExportRun, steps: Array<ExportStep & { screen?: 
     const a = s.action;
     if (!a || s.phase === 'plan') continue;
     if (a.tool === 'finish') { if (typeof a.input.expect === 'string' && a.input.expect.trim()) expect = a.input.expect.trim(); continue; }
-    if (['report_issue', 'end_exploration', 'wait'].includes(a.tool)) continue;
+    if (['report_issue', 'end_exploration', 'wait', 'replay_stopped'].includes(a.tool)) continue;
     if (s.result !== 'ok') continue;
     const id = `s${s.n}`;
     const screen = (s.action as { screen?: { width: number; height: number } }).screen ?? null;

@@ -7810,6 +7810,23 @@ describe('the AI testing screen', () => {
     assert.match(page, /Ended the exploration — 4\/10/);
   });
 
+  test('a replay that stopped says why on its own step line, the owner seeing the app\'s words (E4.4)', () => {
+    seed({ name: 'airun', id: 'r' });
+    const run = aiRun({ id: 'r', status: 'passed', planVersion: 2, prompt: 'Log in' });
+    mod.state.ai = aiState({ detail: { aiRun: run, fetchedAt: Date.now(), steps: [
+      { n: 1, phase: 'verify', thought: 'At step 3 the element is there under another name: “Log in” is now “Sign in” (same place).',
+        action: { tool: 'replay_stopped', input: { kind: 'renamed', step: 3, foreground: 'com.acme', app: 'foreground', keyboard: false,
+          renamed: { by: 'place', was: 'Log in', now: 'Sign in' } } },
+        result: 'stopped', screenshotUrl: null, elementCount: 3, priceInr: 0, by: 'replay', signals: null },
+      { n: 2, phase: 'verify', thought: null, action: { tool: 'replay_stopped', input: { kind: 'app_gone', step: null, app: 'not_running' } },
+        result: 'stopped', screenshotUrl: null, elementCount: 0, priceInr: 0, by: 'replay', signals: null },
+    ] } });
+    const page = textOf(mod.SCREENS.airun());
+    assert.match(page, /Replay stopped at step 3: the element is there under another name — “Log in” is now “Sign in”/);
+    assert.match(page, /Replay stopped at the end: the app was not running/);
+    assert.doesNotMatch(page, /did not work/, 'a stop is not a failed action');
+  });
+
   test('a crawl reads as mapped, never as a score or a verdict, and its page is the crawler’s map with its model calls counted apart (E3.3)', () => {
     seed({ name: 'ai' });
     const crawled = aiRun({ id: 'c', status: 'explored', mode: 'crawl', score: null, persona: null, appRef: 'app-1', stopReason: null,

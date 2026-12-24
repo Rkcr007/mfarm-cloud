@@ -12832,6 +12832,14 @@ function aiWaitWords(secs) {
  * failure as `failed: <why>`; `finish(passed=false)` writes the bare word, and that is the run's
  * answer about the APP, not a step going wrong — the two used to be drawn the same.
  */
+/** Why a saved route's replay stopped (E4.4), by the kind `replay-stop.ts` gives it. */
+const AI_REPLAY_STOP = {
+  crash: 'the app had crashed', anr: 'the app was not responding', app_gone: 'the app was not running',
+  other_app: 'another app was in front', keyboard: 'the keyboard was up', renamed: 'the element is there under another name',
+  missing: 'the element was not on the screen', failed: 'the step did not work', refused: 'the policy refused the step',
+  not_expected: 'the expected text was not on the screen',
+};
+
 const aiStepFailed = (s) => /^failed:/.test(String(s?.result || ''));
 
 /** What the agent touched, by the words on the screen — "Display", not "element [22]". */
@@ -12869,6 +12877,8 @@ function aiActionText(action, failed = false) {
     case 'report_issue': return said(`Reported${i.severity ? ` (${i.severity})` : ''}: “${String(i.title ?? '').slice(0, 120)}”`,
       `Tried to report “${String(i.title ?? '').slice(0, 120)}”`);
     case 'end_exploration': return `Ended the exploration${Number.isInteger(i.score) ? ` — ${i.score}/10` : ''}`;
+    case 'replay_stopped': return `Replay stopped${Number.isInteger(i.step) ? ` at step ${i.step}` : ' at the end'}: ${AI_REPLAY_STOP[i.kind] || i.kind}`
+      + (i.renamed ? ` — “${i.renamed.was}” is now “${i.renamed.now}”` : '');
     default: return action.tool;
   }
 }
