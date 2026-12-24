@@ -11,6 +11,7 @@ import { appStore } from '../../appstore.ts';
 import { requireTenant } from '../server.ts';
 import { badRequest, notFound } from '../errors.ts';
 import { sendBlob } from '../blobRange.ts';
+import { publicReplayStop, publicStopWords, type ReplayStop } from '../../ai/replay-stop.ts';
 import {
   createShare, listShares, revokeShare, resolveShare, windowedSteps,
   shareJson, sharePath, ShareError,
@@ -91,6 +92,13 @@ async function aiRunFor(sessionId: string) {
 }
 
 export function publicAiStep(s: { n: number; phase: string; thought: string | null; action: { tool: string; input: Record<string, unknown> } | null; result: string | null; screenshot_sha256: string | null }, hasShot: boolean, secrets: string[] = []) {
+  // Why a replay stopped (E4.4) quotes the app's own words — "“Sign in” is now “Log in”" — and names
+  // the app in front: a stranger gets the kind and the step, in words written for them.
+  if (s.action?.tool === 'replay_stopped') {
+    const stop = publicReplayStop(s.action.input as unknown as ReplayStop);
+    return { n: s.n, phase: s.phase, tool: 'replay_stopped', input: stop as unknown as Record<string, unknown>,
+      thought: publicStopWords(stop), result: s.result, screenshot: hasShot };
+  }
   const input = { ...(s.action?.input ?? {}) } as Record<string, unknown>;
   if (s.action?.tool === 'type_text') {
     const len = String(input.text ?? '').length;

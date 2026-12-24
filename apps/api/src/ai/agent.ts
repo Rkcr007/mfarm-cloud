@@ -8,6 +8,7 @@ import { coverBoxes, filterColours, shrinkPng, type Box } from './png-cover.ts';
 import { locate, needsElement, type PlanStep } from './plan.ts';
 import { ACTION_CLASSES } from './policy.ts';
 import { SignalTracker, appFault, leavingExplained, type AppState, type StepSignals } from './signals.ts';
+import { explainReplayStop, stopWords, type StopContext } from './replay-stop.ts';
 import {
   END_EXPLORATION_TOOL, REPORT_ISSUE_TOOL, SEVERITIES, exploreSystemPrompt, type ExploreSpec, type Severity,
 } from './explore.ts';
@@ -63,6 +64,11 @@ export interface Device {
    * farm restarts a crashed app silently, so the log is the only witness. Optional, as `appState`.
    */
   logs?(): Promise<string[]>;
+  /**
+   * Whether the on-screen keyboard is up (Appium's `is_keyboard_shown`), for why a replay stopped (E4.4).
+   * Optional; null when the device could not say.
+   */
+  keyboardShown?(): Promise<boolean | null>;
 }
 
 export type StepPhase = 'plan' | 'act' | 'verify';
@@ -579,8 +585,11 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
   };
   // What the log held before the run began is not this run's: read once, and dropped.
   await readLog();
+  /** The last page source read, for the package in front when a replay stops (E4.4). */
+  let lastXml = '';
   const see = async (afterAction: boolean): Promise<Observation> => {
     const o = await observe(device, timing, afterAction);
+    lastXml = o.xml;
     const { elements, shown } = masked(parseUiTree(o.xml));
     const log = await readLog();
     const signals = tracker.read(elements, await appState(), leavingExplained(sinceSeen), {
@@ -755,6 +764,29 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
     from: Observation,
   ): Promise<AgentOutcome | { missed: string; screen: Observation }> => {
     let obs = from;
+    /**
+     * WHERE AND WHY IT STOPPED (E4.4): recorded as a step of its own, on the screen it stopped at, and
+     * told to the model taking over. Nothing billed; the device is asked two cheap questions.
+     */
+    const stopped = async (
+      missed: string, step: number | null, why: StopContext['why'], target: ActionTarget | null,
+    ): Promise<{ missed: string; screen: Observation }> => {
+      const screenNow = await see(false);
+      let keyboard: boolean | null = null;
+      if (device.keyboardShown) { try { keyboard = await device.keyboardShown(); } catch { keyboard = null; } }
+      const stop = explainReplayStop({
+        step, why, target, elements: screenNow.elements, xml: lastXml,
+        appId: opts.appId ?? null, appState: await appState(), keyboard,
+      });
+      const words = hide(stopWords(stop));
+      await record({
+        phase: 'verify', thought: words,
+        action: { tool: 'replay_stopped', input: hideAll({ ...stop }) as Record<string, unknown>, target: null, screen },
+        result: 'stopped', screenshotB64: screenNow.screenshotB64 || null, elementCount: screenNow.elements.length,
+        signals: screenNow.signals, usage: { ...NO_USAGE }, model: 'replay', billed: false, startedAt: new Date(), durationMs: 0,
+      });
+      return { missed: `${missed}. ${words}`, screen: screenNow };
+    };
     /** A step the replay took on its own — a scroll looking for an element — recorded like a route step. */
     const own = async (tool: string, input: Record<string, unknown>, why: string): Promise<string> => {
       const startedAt = new Date();
@@ -801,7 +833,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
         }
         if (!el) {
           const looked = scrolled ? ` — not after ${scrolled} scroll${scrolled === 1 ? '' : 's'} down either` : '';
-          return { missed: `step ${i + 1} (${ps.intent || ps.tool}): “${what}” is not on the screen${looked}`, screen: await see(false) };
+          return stopped(`step ${i + 1} (${ps.intent || ps.tool}): “${what}” is not on the screen${looked}`, i + 1, 'missing', ps.target);
         }
       }
       const input = el ? { ...ps.input, index: el.index } : ps.input;
@@ -828,7 +860,10 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
         usage: { ...NO_USAGE }, model: 'replay', billed: false, startedAt, durationMs: Date.now() - t0,
       });
       history.push(`${n}. ${describeAction(ps.tool, input, obs.elements)} — ${ps.intent} → ${result} (replayed)`);
-      if (result !== 'ok') return { missed: `step ${i + 1} (${ps.intent || ps.tool}) ${result}`, screen: await see(false) };
+      if (result !== 'ok') {
+        return stopped(`step ${i + 1} (${ps.intent || ps.tool}) ${result}`, i + 1,
+          verdict && !verdict.allowed ? 'refused' : 'failed', el ? targetOf(el, obs.elements) : ps.target);
+      }
       obs = await clearInterruptions(await see(true));
     }
     if (await lookFor(plan.expect, obs.elements)) {
@@ -842,7 +877,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       });
       return { status: 'passed', summary, evidence: `“${plan.expect}” on the screen`, steps: n };
     }
-    return { missed: `the end of the route, where “${plan.expect}” was expected but is not on the screen`, screen: await see(false) };
+    return stopped(`the end of the route, where “${plan.expect}” was expected but is not on the screen`, null, 'not_expected', null);
   };
 
   let start: Observation;

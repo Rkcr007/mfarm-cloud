@@ -430,6 +430,11 @@ function hubDevice(call: ReturnType<typeof hubCaller>, sessionId: string, platfo
       const v = await call('POST', `${s}/se/log`, { type: 'logcat' });
       return Array.isArray(v) ? v.map((e) => String((e as { message?: unknown })?.message ?? '')) : [];
     },
+    // Both drivers answer it (UiAutomator2, XCUITest); anything else is "could not say".
+    async keyboardShown() {
+      const v = await call('GET', `${s}/appium/device/is_keyboard_shown`);
+      return typeof v === 'boolean' ? v : null;
+    },
   };
 }
 

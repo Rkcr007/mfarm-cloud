@@ -241,6 +241,13 @@ function screenshotCard(d, token) {
  * Typed values never reach this page (the API sends only their length). The screenshots are reached
  * through the token and a step number, like the failure screenshot above.
  */
+const SHARE_REPLAY_STOP = {
+  crash: 'the app had crashed', anr: 'the app was not responding', app_gone: 'the app was not running',
+  other_app: 'another app was in front', keyboard: 'the keyboard was up', renamed: 'the element is there under another name',
+  missing: 'the element was not on the screen', failed: 'the step did not work', refused: 'the policy refused the step',
+  not_expected: 'the expected text was not on the screen',
+};
+
 function aiStepText(s) {
   const i = s.input || {};
   switch (s.tool) {
@@ -252,6 +259,8 @@ function aiStepText(s) {
     case 'launch_app': return `Opened ${i.app_id}`;
     case 'wait': return `Waited ${i.seconds}s`;
     case 'finish': return i.passed ? 'Concluded: passed' : 'Concluded: failed';
+    // Why the saved route stopped (E4.4): the kind only — the API sends no app text for it.
+    case 'replay_stopped': return `The saved route stopped${Number.isInteger(i.step) ? ` at step ${i.step}` : ' at the end'}: ${SHARE_REPLAY_STOP[i.kind] || 'see the screen'}`;
     default: return s.tool ? s.tool : 'Planned the checkpoints';
   }
 }

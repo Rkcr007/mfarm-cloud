@@ -748,8 +748,13 @@ describe('a saved test keeps its route, and the next run replays it without AI (
       const healed = await runTest(t.id);
       assert.equal(healed.aiRun.status, 'passed', JSON.stringify(healed.aiRun));
       assert.equal(calls.length, 2, 'the model for the one step the route could not do, and the verdict');
-      // The e-mail, one scroll down looking for the button, then the model.
-      assert.deepEqual((healed.steps as Array<{ by?: string }>).map((x) => x.by), ['replay', 'replay', 'claude-opus-5', 'claude-opus-5']);
+      // The e-mail, one scroll down looking for the button, why the replay stopped, then the model.
+      const hs = healed.steps as unknown as Array<{ by?: string; result?: string; action?: { tool: string; input: Record<string, unknown> } }>;
+      assert.deepEqual(hs.map((x) => x.by), ['replay', 'replay', 'replay', 'claude-opus-5', 'claude-opus-5']);
+      // E4.4: the button is where it was, under another name — said on the run, through the API.
+      assert.equal(hs[2]!.action?.tool, 'replay_stopped');
+      assert.equal(hs[2]!.result, 'stopped');
+      assert.deepEqual(hs[2]!.action?.input.renamed, { by: 'place', was: 'Log in', now: 'Sign in' });
       const kept = await plans(t.id);
       assert.deepEqual(kept.map((p) => p.version), [1, 2]);
       assert.equal(kept[1]!.expect, 'Sign in');
