@@ -58,7 +58,8 @@ import { buildApk } from './fixtures/apk.ts';
 import { seal, vaultKey } from '../src/ai/vault.ts';
 import { decodePng, encodePng } from '../src/ai/png-cover.ts';
 import { tickMissions } from '../src/missions/engine.ts';
-import { SMOKE_STAGES } from '../src/missions/smoke.ts';
+import { MISSION_STAGES } from '../src/missions/kinds.ts';
+import { startDueSchedules } from '../src/missions/schedule.ts';
 
 const REGION = 'ai-test';
 let app: FastifyInstance;
@@ -1766,7 +1767,7 @@ describe('a build smoke mission (MFarm Arc P1-2, ADR-0056/0058): its runs are re
     const deadline = Date.now() + 20_000;
     await canInstall();
     for (;;) {
-      await tickMissions(SMOKE_STAGES, { gate: () => ({ slots: [], injected: true }), recheckMs: 20 });
+      await tickMissions(MISSION_STAGES, { gate: () => ({ slots: [], injected: true }), recheckMs: 20 });
       await installPending();
       const m = (await app.inject({ method: 'GET', url: `/v1/missions/${id}`, headers: auth(keyA) })).json().mission;
       if (m.state !== 'running') return m;
@@ -1865,7 +1866,7 @@ describe('a build smoke mission (MFarm Arc P1-2, ADR-0056/0058): its runs are re
     const id = (await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyA), payload: { kind: 'build_smoke', build: buildId } })).json().mission.id;
     await canInstall();
     for (let i = 0; i < 200; i++) {
-      await tickMissions(SMOKE_STAGES, { gate: () => ({ slots: [], injected: true }), recheckMs: 20 });
+      await tickMissions(MISSION_STAGES, { gate: () => ({ slots: [], injected: true }), recheckMs: 20 });
       await installPending();
       const ex = (await app.inject({ method: 'GET', url: `/v1/missions/${id}`, headers: auth(keyA) })).json().mission.stages[5];
       if (ex.output?.runs) break;
@@ -1895,6 +1896,109 @@ describe('a build smoke mission (MFarm Arc P1-2, ADR-0056/0058): its runs are re
     assert.equal(person.json().mission.createdBy, ADMIN);
     assert.equal((await app.inject({ method: 'GET', url: `/v1/missions/${person.json().mission.id}`, headers: auth(keyB) })).statusCode, 404);
     await app.inject({ method: 'POST', url: `/v1/missions/${person.json().mission.id}/cancel`, headers: auth(keyA) });
+  });
+});
+
+describe('an exploration as a mission, and every night (AI Explore E5.1)', () => {
+  const upload = (pkg: string, v: string) => app.inject({
+    method: 'POST', url: '/v1/apps?filename=app.apk',
+    headers: { ...auth(keyA), 'content-type': 'application/vnd.android.package-archive' }, payload: buildApk({ packageName: pkg, versionName: v }),
+  });
+  const canExplore = () => withSystem((c) => c.query(
+    `UPDATE devices SET capabilities = capabilities || '["app-install","device-settings"]'::jsonb WHERE host_id = $1`, [hostId]));
+  async function runMission(id: string) {
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      await tickMissions(MISSION_STAGES, { gate: () => ({ slots: [], injected: true }), recheckMs: 20 });
+      await withSystem((c) => c.query(`UPDATE app_actions SET state = 'DONE', finished_at = now() WHERE org_id = $1 AND state = 'PENDING'`, [orgA]));
+      const m = (await app.inject({ method: 'GET', url: `/v1/missions/${id}`, headers: auth(keyA) })).json().mission;
+      if (m.state !== 'running') return m;
+      if (Date.now() > deadline) throw new Error(`mission ${id} never finished: ${JSON.stringify(m.stages.map((s: { stage: string; state: string }) => `${s.stage}:${s.state}`))}`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  const at = (iso: string) => new Date(iso);
+
+  test('eight stages: one exploration per persona against THIS build, findings counted, and no verdict on the app', async () => {
+    await resetFleet();
+    await seedDevice(); await seedDevice();
+    await canExplore();
+    const up = await upload('dev.mfarm.ai.nightly', '1.0');
+    const build = up.json().app.id;
+    // A refusal in words: an explore mission needs personas, and only an explore mission takes them.
+    assert.equal((await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyA), payload: { kind: 'explore', build } })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyA), payload: { kind: 'build_smoke', build, personas: ['builtin:layla'] } })).statusCode, 400);
+    const unknown = await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyA), payload: { kind: 'explore', build, personas: ['builtin:nobody'] } });
+    assert.equal(unknown.statusCode, 400);
+    assert.match(unknown.json().error.message, /No persona "builtin:nobody"/);
+
+    scripts.set('You are Layla, on brief “explore”', [
+      { tool: 'report_issue', input: { title: 'Title is in English', severity: 'major', expected: 'Arabic', actual: 'Log in', why: 'seen' } },
+      { tool: 'end_exploration', input: { summary: 'Mostly English.', score: 4, why: 'done' } },
+    ]);
+    scripts.set('You are Ravi, on brief “explore”', [{ tool: 'end_exploration', input: { summary: 'Fine.', score: 8, why: 'done' } }]);
+    const res = await app.inject({ method: 'POST', url: '/v1/missions', headers: auth(keyA), payload: { kind: 'explore', build, personas: ['builtin:layla', 'builtin:ravi'] } });
+    assert.equal(res.statusCode, 201, res.body);
+    assert.deepEqual(res.json().mission.explore, { personas: ['builtin:layla', 'builtin:ravi'], brief: 'explore', scheduleId: null });
+    const m = await runMission(res.json().mission.id);
+    assert.equal(m.state, 'passed', JSON.stringify(m.stages));
+    assert.deepEqual(m.stages.map((s: { stage: string; state: string }) => `${s.stage}:${s.state}`), [
+      'intake:done', 'understand:skipped', 'plan:done', 'prepare:done', 'author:skipped', 'execute:done', 'verify:done', 'report:done',
+    ]);
+    const runs = m.stages[5].output.runs as Array<{ aiRunId: string; persona: string; status: string; findings: number }>;
+    assert.deepEqual(runs.map((r) => [r.persona, r.status]), [['Layla', 'explored'], ['Ravi', 'explored']]);
+    const rows = await withSystem(async (c) => (await c.query('SELECT mode, trigger, mission_id, app_ref, brief FROM ai_runs WHERE id = ANY($1::uuid[]) ORDER BY created_at', [runs.map((r) => r.aiRunId)])).rows);
+    for (const row of rows) assert.deepEqual([row.mode, row.trigger, row.mission_id, row.app_ref, row.brief], ['explore', 'mission', res.json().mission.id, build, 'explore']);
+    const summary = m.summary as { verdict: string; headline: string; findings: number; meanScore: number; previousBuild: string | null };
+    assert.ok(summary.findings >= 1, 'Layla\'s finding is counted');
+    assert.equal(summary.meanScore, 6);
+    assert.match(summary.headline, /2 personas explored this build: \d+ findings?, a mean score of 6\/10/);
+    assert.equal(summary.previousBuild, null, 'the first build of the app has none before it');
+  });
+
+  test('a schedule starts one mission a night at its hour, on the newest build, and not again for the same build', async () => {
+    await resetFleet();
+    const pkg = `dev.mfarm.ai.sched${Date.now()}`;
+    // Saved by an automation key: refused, as a mission is. By a full key: kept, one per app.
+    const body = { appPackage: pkg, personas: ['builtin:layla'], hourUtc: 2 };
+    assert.equal((await app.inject({ method: 'PUT', url: '/v1/ai/explore-schedules', headers: auth(automationKeyA), payload: body })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'PUT', url: '/v1/ai/explore-schedules', headers: auth(keyA), payload: { ...body, brief: 'reproduce' } })).statusCode, 400, 'a nightly has no report to reproduce');
+    const saved = await app.inject({ method: 'PUT', url: '/v1/ai/explore-schedules', headers: auth(keyA), payload: body });
+    assert.equal(saved.statusCode, 200, saved.body);
+    const id = saved.json().schedule.id as string;
+    const again = await app.inject({ method: 'PUT', url: '/v1/ai/explore-schedules', headers: auth(keyA), payload: { ...body, hourUtc: 3 } });
+    assert.equal(again.json().schedule.id, id, 'a second save replaces the app\'s schedule');
+    assert.equal((await app.inject({ method: 'GET', url: '/v1/ai/explore-schedules', headers: auth(keyB) })).json().schedules.length, 0, 'another org sees none');
+    // Wound to a known night: the clock is the test's, never the wall's.
+    await withSystem((c) => c.query('UPDATE explore_schedules SET last_started_on = NULL WHERE id = $1', [id]));
+    const mine = (started: string[]) => withSystem(async (c) => (await c.query<{ id: string; build_id: string; trigger: string; spec: { scheduleId: string } }>(
+      'SELECT id, build_id, trigger, spec FROM missions WHERE id = ANY($1::uuid[]) AND spec->>\'scheduleId\' = $2', [started, id])).rows);
+    const note = async () => (await app.inject({ method: 'GET', url: '/v1/ai/explore-schedules', headers: auth(keyA) })).json().schedules.find((s: { id: string }) => s.id === id);
+
+    assert.deepEqual(await mine(await startDueSchedules(at('2027-01-05T02:30:00Z'))), [], 'before its hour: nothing');
+    assert.deepEqual(await mine(await startDueSchedules(at('2027-01-05T03:10:00Z'))), [], 'no build yet');
+    assert.match((await note()).lastNote, /No Android build of dev\.mfarm\.ai\.sched\d+ has been uploaded yet/);
+    assert.deepEqual(await mine(await startDueSchedules(at('2027-01-05T09:00:00Z'))), [], 'claimed once a day: not again that day');
+
+    const b1 = (await upload(pkg, '1.0')).json().app.id;
+    const n1 = await mine(await startDueSchedules(at('2027-01-06T03:00:00Z')));
+    assert.equal(n1.length, 1);
+    assert.deepEqual([n1[0]!.build_id, n1[0]!.trigger], [b1, 'schedule']);
+    assert.equal((await note()).lastMissionId, n1[0]!.id);
+    await app.inject({ method: 'POST', url: `/v1/missions/${n1[0]!.id}/cancel`, headers: auth(keyA) });
+
+    assert.deepEqual(await mine(await startDueSchedules(at('2027-01-07T03:00:00Z'))), [], 'the same newest build: skipped');
+    assert.match((await note()).lastNote, /already explored/);
+    const b2 = (await upload(pkg, '1.1')).json().app.id;
+    const n3 = await mine(await startDueSchedules(at('2027-01-08T03:00:00Z')));
+    assert.deepEqual(n3.map((m) => m.build_id), [b2], 'a new build: the newest one');
+    await app.inject({ method: 'POST', url: `/v1/missions/${n3[0]!.id}/cancel`, headers: auth(keyA) });
+
+    // Switched off, nothing; deleted, gone, and its missions stay.
+    await app.inject({ method: 'PUT', url: '/v1/ai/explore-schedules', headers: auth(keyA), payload: { ...body, hourUtc: 3, enabled: false, onlyNewBuilds: false } });
+    assert.deepEqual(await mine(await startDueSchedules(at('2027-01-09T03:00:00Z'))), []);
+    assert.equal((await app.inject({ method: 'DELETE', url: `/v1/ai/explore-schedules/${id}`, headers: auth(keyA) })).statusCode, 204);
+    assert.equal((await app.inject({ method: 'GET', url: `/v1/missions/${n3[0]!.id}`, headers: auth(keyA) })).statusCode, 200);
   });
 });
 

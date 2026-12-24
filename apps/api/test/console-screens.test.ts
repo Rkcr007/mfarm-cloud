@@ -8737,6 +8737,30 @@ describe('the AI testing screen', () => {
       assert.match(textOf(tree), /All 1 smoke test passed/);
     });
 
+    test('an explore mission reads as an exploration: explored, never passed, each persona with its findings (E5.1)', () => {
+      seed({ name: 'ai', lens: 'missions' });
+      const explored = mission({
+        kind: 'explore', trigger: 'schedule', state: 'passed', finishedAt: new Date().toISOString(),
+        explore: { personas: ['builtin:layla'], brief: 'explore', scheduleId: 's1' },
+        summary: { verdict: 'passed', headline: '1 persona explored this build: 2 findings, a mean score of 4/10.' },
+        stages: [
+          stage('plan', 3, { output: { picks: [{ id: 'builtin:layla', name: 'Layla', persona: {} }], dropped: [] } }),
+          stage('execute', 6, { output: { runs: [{ personaId: 'builtin:layla', persona: 'Layla', aiRunId: RUN, status: 'explored', findings: 2 }] } }),
+        ],
+      });
+      mod.state.ai.missions = { items: [explored], loaded: true, loading: false };
+      const list = textOf(mod.SCREENS.ai());
+      assert.match(list, /Explored/);
+      assert.match(list, /nightly exploration/);
+      assert.doesNotMatch(list, /Passed/, 'an exploration has no verdict');
+      mod.state.route = { ...mod.state.route, intent: { m: MID } };
+      mod.state.ai.mission = { id: MID, mission: explored, loaded: true, missing: false };
+      const page = textOf(mod.SCREENS.ai());
+      assert.match(page, /Exploration of com\.acme\.app/);
+      assert.match(page, /Layla\s+— explored\s+· 2 findings/);
+      assert.doesNotMatch(page, /undefined/);
+    });
+
     test('what a mission\'s run waits on is on the mission page, with the same buttons as the queue', () => {
       seed({ name: 'ai', lens: 'missions' });
       mod.state.route = { ...mod.state.route, intent: { m: MID } };

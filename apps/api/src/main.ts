@@ -69,6 +69,8 @@ export async function start(cfg: Config): Promise<Service> {
     aiRunnerIntervalMs: cfg.aiRunnerIntervalMs,
     aiMaxConcurrentRuns: cfg.aiMaxConcurrentRuns,
     aiModelId: cfg.aiModel,
+    // The nightly explorations (E5.1): each schedule is looked at once a minute, and starts once a day.
+    scheduleIntervalMs: 60_000,
   });
 
   // The metrics listener binds BEFORE the API does, and that order is deliberate in both halves.

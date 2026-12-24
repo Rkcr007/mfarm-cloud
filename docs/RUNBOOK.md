@@ -728,6 +728,39 @@ Sampled at scrape: `mfarm_missions_running`, `mfarm_mission_overdue_seconds_max`
 `mfarm_ai_runs_running`. A mission's page and `GET /v1/missions/$ID` show its `modelCost`. The
 alerts are under "Alerts and what to do".
 
+## Explore a build every night (AI Explore E5.1)
+
+An **explore mission** runs the same eight stages around one exploration per persona. It has no
+ticket to understand and nothing to author. Its report gives findings and scores, never a verdict:
+
+- **`passed`** means every exploration ran.
+- **`error`** means one did not.
+
+Whether the app is any good is in the findings (AI → Explore, on the build).
+
+**By hand:**
+```bash
+curl -s -X POST https://farm.mfarm.app/v1/missions -H "authorization: Bearer $MFARM_KEY" -H 'content-type: application/json' -d "{\"kind\":\"explore\",\"build\":\"$BUILD_ID\",\"personas\":[\"builtin:layla\",\"builtin:ravi\"]}" | jq '.mission | {id, state}'
+```
+
+**Every night.** Open AI → Explore and pick the build. Choose the personas and an explore, improve or
+map brief in the form, then press **Explore every night** on the "Every night" card. From a script:
+`PUT /v1/ai/explore-schedules` with `{"appPackage", "personas", "hourUtc", "brief"?, "enabled"?, "onlyNewBuilds"?}`.
+
+- There is one schedule per app; a second PUT replaces it.
+- `DELETE /v1/ai/explore-schedules/$ID` stops it. Its missions stay.
+- Each schedule starts one mission a day, at its hour (UTC), on the newest Android build of the app.
+- A night whose newest build was already explored by the schedule's last mission starts nothing
+  (`onlyNewBuilds`, the default).
+- A schedule saved after its hour has gone first runs the next day.
+- `lastNote` says why a night started nothing: no build yet, the same build, or a refusal.
+- The schedules are looked at once a minute by the API (`scheduleIntervalMs`, set in `main.ts`).
+- Two API processes still start a night once: the claim is one UPDATE of `last_started_on`.
+
+A nightly costs what its explorations use: each persona up to its brief's turn budget (30, or 60 for
+a map). The farm needs a model: without one, the prepare stage fails `model_error`, and the mission
+says so.
+
 ## Decide a risky action: the approval queue (ADR-0060)
 
 An agent run with an action policy (an MFarm Arc mission) classifies every action before it reaches

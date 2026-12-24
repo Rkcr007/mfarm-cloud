@@ -628,7 +628,7 @@ export const approvalOutcomes = c(
  * after it commits, so a stage is counted once however many processes run the loop. Every label is
  * one of a fixed few, so every series is published at zero.
  */
-export const MISSION_KINDS = ['build_smoke', 'ticket'] as const;
+export const MISSION_KINDS = ['build_smoke', 'ticket', 'explore'] as const;
 export const MISSION_OUTCOMES = ['passed', 'failed', 'error', 'cancelled'] as const;
 export const MISSION_STAGE_NAMES = ['intake', 'understand', 'plan', 'prepare', 'author', 'execute', 'verify', 'report'] as const;
 export const MISSION_STAGE_OUTCOMES = ['done', 'skipped', 'retry', 'failed'] as const;

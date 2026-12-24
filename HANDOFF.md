@@ -6335,4 +6335,12 @@ when the feature is broken. See issues 37 and 38.
       unclear; kept on `ai_runs.reproduced` / `reproduced_step`. The report is quoted as data.
     - Console: a "Does it happen?" card on the build, one table per report.
     - Farm check owed: a benchmark bug reproduced on the personas it should, not the others (model, #397).
+191. **E5.1: AN EXPLORATION EVERY NIGHT.** 2026-12-24. #419 (carries Arc P2-2, #311). Migration 086.
+    - `explore` is a mission kind (`missions/explore.ts`, dispatched by `missions/kinds.ts`): eight stages
+      around one exploration per persona; its `passed` means they all ran, never that the app is good.
+    - `explore_schedules` + `missions/schedule.ts`: once a day at an hour (UTC), the newest build, one
+      UPDATE claims the night; the same build twice is skipped and `last_note` says so.
+    - The schedule loop runs only when `scheduleIntervalMs` is given (`main.ts`: 60 s), so a test server
+      never starts another file's schedule.
+    - Farm check owed: a nightly exploration that ran by itself (needs a model, #397).
 
