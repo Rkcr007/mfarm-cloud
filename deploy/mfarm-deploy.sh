@@ -38,6 +38,12 @@ note() { printf '  %s\n' "$*"; }
 die()  { printf '\n\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
 
 [ $# -ge 1 ] || die "usage: $0 <sha|latest> [--worker]"
+
+# One deploy at a time on this machine (D126): a person's and the auto-deployer's raced on 2026-12-24.
+# shellcheck source=deploy/lib/deploy-lock.sh
+. "$REPO_ROOT/deploy/lib/deploy-lock.sh"
+mkdir -p "$STATE_DIR"
+take_deploy_lock "$STATE_DIR/deploy.lock" 1200 || die "Another deploy held this machine for 20 minutes. Look at it before deploying again."
 VERSION="$1"; shift
 WORKER=0
 for arg in "$@"; do

@@ -963,6 +963,12 @@ and the densest forms were looked at.
 |---|---|---|
 | D125 | **On a phone there was no way to sign out, or to search.** Below 980 px the console stops drawing the who block, and the Sign out beside it, and the palette carries Sign out instead (`paletteItems`: "This is how you still leave"). Below 760 px the palette's button was `display: none` as well, and the CSS said why: "NOTHING HERE HIDES A CAPABILITY … ⌘K still opens the palette". A phone has no ⌘K. At 390 px nothing on any page signed out or opened the palette, and Settings has no Sign out. | Fixed 2026-12-24: below 760 px the button is its magnifier alone, named "Search or run a command". **Watched** at 390 px on a local console: the magnifier opened the palette, "sign out" found Sign out, and Enter signed out. A `ui.test` fails if any breakpoint hides the button again; putting the old rule back fails it. |
 
+## Found deploying #454, 2026-12-24
+
+| ID | Defect | Status |
+|---|---|---|
+| D126 | **Two deploys at once raced on a migration.** Since 2026-12-23 `mfarm-cp` runs an auto-deployer every 5 minutes. After #454 merged, a person's `mfarm-deploy.sh` and the auto-deployer's ran within the same minute. Both read 090 as not applied. One applied it; the other ran it again, failed with `column "lead_diagnosis_id" … already exists`, and stopped before restarting anything. No harm came of it: 090 is one transaction, the winner finished the deploy, and the farm served 6e6c182, healthy. But nothing told either deploy that the other existed. The migrator took no lock and read what was applied before running anything; the deploy script took no lock either. The script that ran the person's deploy piped it through `tail`, so it even read as a success. | **Fixed.** `migrate.mjs` takes `pg_advisory_lock` before it reads what is applied, so a second migrator waits, then skips what the first applied (`migrate-lock.test.ts`, which runs the migrator; without the lock it fails). `mfarm-deploy.sh` takes a file lock first (`deploy/lib/deploy-lock.sh`, a `flock -n` retried each second for up to 20 minutes), executed by `deploy-lock.test.mjs` on Linux. A merge no longer needs a manual deploy at all: wait for the auto-deployer's `deployed and healthy` line. |
+
 ## Suite health
 
 **2026-10-09, a test that could not hold still made `main` red.** `infra-enrolled-hosts.test.ts`

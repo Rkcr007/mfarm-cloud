@@ -10,6 +10,12 @@ const client = new pg.Client({
 });
 
 await client.connect();
+// ONE MIGRATOR AT A TIME (D126). Two deploys at once (a person's and the auto-deployer's, 2026-12-24)
+// both read 090 as not applied; one applied it, the other ran it again and failed on its own column.
+// The lock is taken BEFORE reading what is applied, so the second waits, then reads 090 as done and
+// skips it. Held for this connection's life: it ends with the process, however that ends.
+const MIGRATE_LOCK = 'mfarm migrate';
+await client.query('SELECT pg_advisory_lock(hashtext($1))', [MIGRATE_LOCK]);
 await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
   name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
 

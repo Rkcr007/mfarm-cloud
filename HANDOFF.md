@@ -6499,3 +6499,18 @@ when the feature is broken. See issues 37 and 38.
     - The gate runs after a deploy, not before a merge, because the farm measures the prompt it runs.
       The first score waits on a model key (#397).
 
+205. **ONE DEPLOY AND ONE MIGRATOR AT A TIME (D126).** 2026-12-24. No migration.
+    - #454's merge was deployed twice in the same minute: once by me with `mfarm-deploy.sh`, once by
+      the auto-deployer. Both migrators read 090 as unapplied. The auto-deployer's applied it and
+      deployed 6e6c182, healthy. Mine failed on 090's column and stopped. My script piped the remote
+      run through `tail`, so it printed `exit=0`.
+    - `migrate.mjs` takes `pg_advisory_lock(hashtext('mfarm migrate'))` before reading
+      `schema_migrations`. `mfarm-deploy.sh` takes `deploy/lib/deploy-lock.sh`'s lock, a `flock -n`
+      retried each second (BusyBox's flock has no `-w`), up to 20 minutes.
+    - Tests:
+      - `migrate-lock.test.ts` runs the migrator while the lock is held; it fails without the lock.
+      - `deploy-lock.test.mjs` runs the lock on Linux. It was run here in `node:22-alpine`, and a lock
+        that never waits fails it.
+    - The way to ship changes: after a merge, wait for `auto-deploy: deployed and healthy: <sha>` in
+      `~/autodeploy.log` on `mfarm-cp` rather than deploying by hand (RUNBOOK, "Ship a change").
+

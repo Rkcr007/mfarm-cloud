@@ -896,6 +896,12 @@ curl -s -X POST https://farm.mfarm.app/v1/approvals/$ID/decision -H "cookie: $SE
 
 ## Ship a change
 
+**After a merge, let the auto-deployer deploy it.** `mfarm-cp` deploys main's newest Release image
+every 5 minutes and logs `auto-deploy: deployed and healthy: <sha>` in `~/autodeploy.log`. A
+`mfarm-deploy.sh` run by hand at the same time waits for it (D126): one deploy at a time, and one
+migrator at a time. Deploy by hand only for a commit the auto-deployer will not take (a `blocked` one,
+after a person has looked).
+
 ```bash
 git push origin main            # CI runs; on green, Release publishes ghcr.io/rkcr007/mfarm-api:<sha>
 gh run list --limit 3           # watch it
