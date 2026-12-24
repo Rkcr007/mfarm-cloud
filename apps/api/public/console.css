@@ -3440,6 +3440,10 @@ button.shot { padding: 0; background: none; cursor: zoom-in; }
 }
 .ai-metric { font: var(--ty-display-md); letter-spacing: var(--tr-display-md); color: var(--t-primary, #F1F1F1); }
 .ai-row-prompt { color: var(--t-body, #D4D4D4); overflow-wrap: anywhere; }
+/* AI Explore (E2.5): the focus box, and one problem per item, the strongest evidence first. */
+.ai-explore-focus { width: 100%; resize: vertical; font: var(--ty-body); line-height: 1.5; }
+.ai-finding { padding-top: 10px; border-top: 1px solid var(--b-row, #151517); overflow-wrap: anywhere; }
+.ai-finding:first-child { padding-top: 0; border-top: 0; }
 .ai-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 /* What a route repair changed (ADR-0046): one line a step, the kind in the left rule. */
 .ai-route-diff { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
