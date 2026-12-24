@@ -68,6 +68,7 @@ function roleOf(e: UiElement): string {
 
 class Connection {
   private session: string | null = null;
+  private closed = false;
   private platform: 'android' | 'ios' = 'android';
   private viewport = { width: 0, height: 0 };
   private lastInput = 0;
@@ -91,7 +92,7 @@ class Connection {
       // One command at a time, in order, as Roadie answers them.
       this.queue = this.queue.then(() => this.handle(String(data)));
     });
-    ws.on('close', () => { clearTimeout(this.idle); void this.end('socket closed'); });
+    ws.on('close', () => { this.closed = true; clearTimeout(this.idle); void this.end('socket closed'); });
   }
 
   private send(r: Reply): void { this.ws.send(JSON.stringify(r)); }
@@ -163,12 +164,21 @@ class Connection {
     const caps = {
       platformName,
       'appium:automationName': this.platform === 'ios' ? 'XCUITest' : 'UiAutomator2',
-      'mfarm:queueTimeoutSeconds': 180,
+      // Under Vibium's own 60 s wait for session.new: past it Vibium hangs up, so a longer queue only
+      // turns a clear "no device free" into a bare timeout (seen on the farm: 77 s while devices reset).
+      'mfarm:queueTimeoutSeconds': 50,
       'mfarm:name': 'vibium (bidi spike)',
       ...EXTRA_CAPS,
       ...passed,
     };
     const s = await this.hub.newSession(caps);
+    if (this.closed) {
+      // The caller hung up while the farm was still finding a device. Nobody will ever end this
+      // session, so release it now: on the farm this orphan held a device until the hub's idle reaper.
+      await this.hub.deleteSession(s.sessionId).catch(() => undefined);
+      log({ event: 'released', why: 'caller left before session.new finished' });
+      throw new BidiError('session not created', 'the connection closed before a device was ready');
+    }
     this.session = s.sessionId;
     await this.screenshot();
     return {
@@ -233,7 +243,14 @@ class Connection {
       };
     });
     const key = JSON.stringify(nodes);
-    if (key !== this.lastTreeKey) { this.lastTreeKey = key; this.generation += 1; }
+    if (key !== this.lastTreeKey) {
+      this.lastTreeKey = key; this.generation += 1;
+      // BIDI_LOG_TREE=1 prints each new tree once, so a miss in `vibium find` can be read against it.
+      if (process.env.BIDI_LOG_TREE) {
+        console.log(`[tree g${this.generation}] ` + nodes.map((n) =>
+          `${n.role}${n.clickable ? '*' : ''} "${n.name}" ${n.hints.class}${n.hints.id ? '#' + n.hints.id : ''} @${n.bounds.x},${n.bounds.y} ${n.bounds.width}x${n.bounds.height}`).join('\n  '));
+      }
+    }
     return {
       platform: this.platform,
       provider: this.platform === 'ios' ? 'wda' : 'uiautomator',
