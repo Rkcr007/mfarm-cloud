@@ -6415,3 +6415,22 @@ when the feature is broken. See issues 37 and 38.
     - Owed: the owner's Linear key and team (RUNBOOK "File approved bugs in Linear"); missions from Linear
       tickets stay P1-5 (#303, needs #283).
 
+200. **SHADOW MODE IS MEASURED, WEEK BY WEEK.** 2026-12-24. MFarm Arc P2-1 (#310). Migration 088.
+    - `missions/targets.ts`, `GET /v1/missions/targets?weeks=` (default 5: four complete weeks and this
+      one). It reads the plan's §8 targets from what the farm keeps, with no model. Bug precision is
+      approved over judged, by the week a draft was first seen, read from its latest approval. Replay
+      stability counts a saved test (with a route, `replay` on) in a week it ran: its last 3 finished runs
+      must pass, or meet their known bug, with no step whose `model` is not `replay`/`rule`. Mission
+      p50/p90 is per kind; only `ticket` has a target. Model cost per mission is priced as the mission's
+      own settlement is, and checked against `MFARM_MISSION_BUDGET_INR` (unset means "no budget agreed").
+      `weeksOfResults` counts complete weeks in a row with anything measured.
+    - 088 `bug_drafts.already_known` (null, nobody said; true, known; false, new). It is the one answer
+      only a person has. `PATCH /v1/ai/bug-drafts/:id {"alreadyKnown"}` is a person only, at any time,
+      even after the decision. Real value counts approved drafts in the first 30 days not marked known.
+    - Console: a "Shadow mode targets" card on Missions (a row per target, a column per week). The
+      Decided list gets "We already knew this" / "No, it was new" on an approved bug.
+    - Tests: `missions-targets.test.ts` (11, two complete weeks seeded so the weekday cannot matter); a
+      console test. Counting a run in which a model took a step as a clean replay fails the replay test.
+    - Not built: the weekly Slack post (no Slack sender yet; P1-4 #302 and D119), and unattended days
+      (P2-6, #315).
+

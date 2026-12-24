@@ -6,6 +6,7 @@ import { clientGone } from '../clientGone.ts';
 import { cancelMission, missionModelCostOn, startMission } from '../../missions/engine.ts';
 import { missionEvents, subscribeMission, type MissionEvent } from '../../missions/events.ts';
 import { firstNight } from '../../missions/schedule.ts';
+import { MAX_TARGET_WEEKS, missionTargets, TARGETS } from '../../missions/targets.ts';
 import { resolvePersona } from './ai-personas.ts';
 
 /**
@@ -201,6 +202,14 @@ export async function missionRoutes(app: FastifyInstance): Promise<void> {
     const rows = await withTenant(orgId, async (c) => (await c.query<MissionDbRow>(
       `${MISSION_SQL} ORDER BY m.created_at DESC LIMIT $1`, [limit])).rows);
     return { missions: rows.map(missionJson) };
+  });
+
+  // Shadow mode's targets, week by week (Arc P2-1, #310): read-only, from what the farm already keeps.
+  app.get<{ Querystring: { weeks?: string } }>('/missions/targets', async (req) => {
+    const { orgId } = requireTenant(req);
+    const weeks = req.query.weeks === undefined ? TARGETS.weeksBeforeAutonomy + 1 : Number(req.query.weeks);
+    if (!Number.isInteger(weeks) || weeks < 1 || weeks > MAX_TARGET_WEEKS) throw badRequest(`weeks is between 1 and ${MAX_TARGET_WEEKS}.`);
+    return { targets: await missionTargets(orgId, weeks) };
   });
 
   app.get<{ Params: { id: string } }>('/missions/:id', async (req) => {

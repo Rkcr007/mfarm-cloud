@@ -192,22 +192,24 @@ export async function expireDueBugs(c: Q, draftId?: string): Promise<void> {
 export interface DraftSummary {
   id: string; app: string; title: string; severity: string; evidence: string; occurrences: number;
   firstSeenAt: string; lastSeenAt: string;
+  /** A person's answer (088, Arc P2-1): true, people already knew it; false, new to us; null, nobody said. */
+  alreadyKnown: boolean | null;
   approval: { id: string; state: string; deadline: string; decidedByEmail: string | null; decidedAt: string | null; reason: string | null } | null;
 }
 
-const SUMMARY = `d.id, d.app_package, d.title, d.severity, d.evidence, d.occurrences, d.first_seen_at, d.last_seen_at,
+const SUMMARY = `d.id, d.app_package, d.title, d.severity, d.evidence, d.occurrences, d.first_seen_at, d.last_seen_at, d.already_known,
   a.id AS approval_id, a.state, a.deadline, a.decided_by_email, a.decided_at, a.reason`;
 const LATEST = `LEFT JOIN LATERAL (SELECT * FROM approvals x WHERE x.bug_draft_id = d.id ORDER BY x.asked_at DESC LIMIT 1) a ON true`;
 
 interface SummaryRow {
   id: string; app_package: string; title: string; severity: string; evidence: string; occurrences: number;
-  first_seen_at: Date; last_seen_at: Date; approval_id: string | null; state: string | null; deadline: Date | null;
+  first_seen_at: Date; last_seen_at: Date; already_known: boolean | null; approval_id: string | null; state: string | null; deadline: Date | null;
   decided_by_email: string | null; decided_at: Date | null; reason: string | null;
 }
 
 const summaryOf = (r: SummaryRow): DraftSummary => ({
   id: r.id, app: r.app_package, title: r.title, severity: r.severity, evidence: r.evidence, occurrences: r.occurrences,
-  firstSeenAt: r.first_seen_at.toISOString(), lastSeenAt: r.last_seen_at.toISOString(),
+  firstSeenAt: r.first_seen_at.toISOString(), lastSeenAt: r.last_seen_at.toISOString(), alreadyKnown: r.already_known,
   approval: r.approval_id ? {
     id: r.approval_id, state: r.state!, deadline: r.deadline!.toISOString(), decidedByEmail: r.decided_by_email,
     decidedAt: r.decided_at?.toISOString() ?? null, reason: r.reason,
@@ -436,5 +438,16 @@ export async function retitleDraft(orgId: string, id: string, title: string): Pr
     if (last !== 'pending') return 'decided';
     await c.query('UPDATE bug_drafts SET title = $2 WHERE id = $1', [id, title]);
     return 'ok';
+  });
+}
+
+/**
+ * Whether people already knew this bug (088, Arc P2-1): only a person can say, and they may say it at any
+ * time, before the decision or long after it — a team often finds its old ticket only once this is filed.
+ */
+export async function markKnown(orgId: string, id: string, known: boolean | null): Promise<'ok' | 'not_found'> {
+  return withTenant(orgId, async (c) => {
+    const r = await c.query('UPDATE bug_drafts SET already_known = $2 WHERE id = $1', [id, known]);
+    return r.rowCount ? 'ok' : 'not_found';
   });
 }
