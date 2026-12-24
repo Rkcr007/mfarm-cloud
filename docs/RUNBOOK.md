@@ -758,8 +758,10 @@ map brief in the form, then press **Explore every night** on the "Every night" c
 - Two API processes still start a night once: the claim is one UPDATE of `last_started_on`.
 
 A nightly costs what its explorations use: each persona up to its brief's turn budget (30, or 60 for
-a map). The farm needs a model: without one, the prepare stage fails `model_error`, and the mission
-says so.
+a map). The farm needs a model. Without one, the prepare stage fails with category `environment`
+and the reason "AI runs are not switched on for this farm: it has no model key". `environment` is
+retried (30 s, doubling, five attempts), so the mission ends `error` after about eight minutes, as a
+smoke mission does. Seen on the farm, 2026-12-24.
 
 ## Decide a risky action: the approval queue (ADR-0060)
 
