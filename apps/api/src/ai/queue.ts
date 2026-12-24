@@ -7,6 +7,7 @@ import { aiModelId, type ModelSlot } from './provider.ts';
 import { latestPlan } from './plan-store.ts';
 import { fleetRegions } from './fleet.ts';
 import { EXPLORE_BUDGET, exploreBudget, type Brief } from './explore.ts';
+import { CRAWL_BUDGET, CRAWL_MAX_STEPS } from './crawl.ts';
 
 /**
  * PUTTING AN AI RUN IN THE QUEUE — the one writer, whoever asks (ADR-0043).
@@ -33,6 +34,8 @@ export interface QueueInput {
   missionId?: string | null;
   /** An exploration (E2.3, migration 079): who explores, as they are now, and on what brief. */
   explore?: { persona: Record<string, unknown>; brief: Brief } | null;
+  /** A crawl (E3.3, migration 082): a robot maps the app; `stallCalls` forms it may hand to the model. */
+  crawl?: { stallCalls: number } | null;
 }
 
 /**
@@ -95,8 +98,10 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
   const profile: AiProfile = isAiProfile(input.profile) ? input.profile : 'flash';
   const spec = AI_PROFILES[profile];
   // An exploration's budget is its brief's (ADR-0064 §3), never more than a map's; a task's is its profile's.
-  const ceiling = input.explore ? EXPLORE_BUDGET.map : spec.stepCap;
-  const stepCap = Math.min(input.stepCap ?? (input.explore ? exploreBudget(input.explore.brief) : spec.stepCap), ceiling);
+  // A crawl's steps are a robot's, free but for the device's time (E3.3).
+  const ceiling = input.crawl ? CRAWL_MAX_STEPS : input.explore ? EXPLORE_BUDGET.map : spec.stepCap;
+  const stepCap = Math.min(input.stepCap ?? (input.crawl ? CRAWL_BUDGET
+    : input.explore ? exploreBudget(input.explore.brief) : spec.stepCap), ceiling);
   const platform = input.platform ?? 'android';
   const region = await resolveRegion(orgId, platform, input.region);
 
@@ -104,9 +109,11 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
     const r = await aiReadiness(orgId, { platform, region, slots: gate.slots, injected: gate.injected });
     // A saved test with a route replays it without a model (ADR-0046 phase 2): when the model is all
     // that says no, it is let through — the devices and the budget still decide.
-    const replayable = r.blocking === 'model' && input.aiTestId
-      ? Boolean(await latestPlan(orgId, input.aiTestId, input.prompt, platform))
-      : false;
+    // So is a crawl: the robot needs no model, and one that is down only leaves its stalled forms unhanded.
+    const replayable = input.crawl && (r.blocking === 'model' || r.blocking === 'configured') ? true
+      : r.blocking === 'model' && input.aiTestId
+        ? Boolean(await latestPlan(orgId, input.aiTestId, input.prompt, platform))
+        : false;
     const blocking = replayable ? (r.checks.devices.ok ? null : 'devices') : r.blocking;
     const deferrable = gate.mode === 'defer' && blocking === 'model';
     // Budget keeps its own 409 below, which callers already branch on.
@@ -120,8 +127,9 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
 
   // Refused up front when the budget cannot pay for even one typical call. A run that would run out
   // part-way is allowed to start and stops cleanly at the call that would overspend.
+  // A crawl is let through: its robot is free, and each call it would hand to the model is asked then.
   const { spentInr, budgetInr } = await spendThisMonth(orgId);
-  if (spentInr + estimateInr(profile, aiModelId()) > budgetInr) {
+  if (!input.crawl && spentInr + estimateInr(profile, aiModelId()) > budgetInr) {
     throw conflict('ai_budget_exhausted',
       `This organisation has spent ${AI_CURRENCY}${spentInr} of its ${AI_CURRENCY}${budgetInr} monthly AI budget. `
       + 'Raise the budget or wait for next month.');
@@ -130,12 +138,12 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
   return withTenant(orgId, async (c) => {
     const { rows } = await c.query<{ id: string }>(
       `INSERT INTO ai_runs (org_id, created_by, prompt, profile, platform, region, app_ref, step_cap,
-                            ai_test_id, trigger, mission_id, mode, brief, persona)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb) RETURNING id`,
+                            ai_test_id, trigger, mission_id, mode, brief, persona, stall_calls)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15) RETURNING id`,
       [orgId, input.createdBy ?? null, input.prompt.trim(), profile, platform,
        region, input.appRef ?? null, stepCap, input.aiTestId ?? null, input.trigger ?? 'manual', input.missionId ?? null,
-       input.explore ? 'explore' : 'task', input.explore?.brief ?? null,
-       input.explore ? JSON.stringify(input.explore.persona) : null],
+       input.crawl ? 'crawl' : input.explore ? 'explore' : 'task', input.explore?.brief ?? null,
+       input.explore ? JSON.stringify(input.explore.persona) : null, input.crawl ? input.crawl.stallCalls : null],
     );
     return rows[0]!.id;
   });

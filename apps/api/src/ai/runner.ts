@@ -16,6 +16,7 @@ import { COLOUR_FILTERS, type ColourFilter } from './personas.ts';
 import { approvalTiming } from './approvals.ts';
 import { loadRunSecrets } from './secret-store.ts';
 import { hasRouteSql, keepRoute, latestPlan } from './plan-store.ts';
+import { ROBOT, STALL_STEPS, STALL_TASK, crawl, type StallHelp } from './crawl.ts';
 
 /**
  * THE AI RUN RUNNER — takes queued AI runs and drives each to a verdict (ADR-0043).
@@ -89,8 +90,10 @@ export interface ClaimedRun {
   /** The mission that queued it (migration 075). Its actions go through the action policy (ADR-0060). */
   mission_id: string | null;
   /** `explore` (E2.3, migration 079): a persona with a brief, ending in findings and a score. */
-  mode?: 'task' | 'explore';
+  mode?: 'task' | 'explore' | 'crawl';
   brief?: string | null;
+  /** A crawl's (E3.3, migration 082): forms its robot may hand to the model. */
+  stall_calls?: number | null;
   /** The persona as it was when the run was queued (`personaJson`). */
   persona?: { name?: string; about?: string; goal?: string; settings?: Record<string, unknown>; colourFilter?: unknown } | null;
 }
@@ -121,7 +124,11 @@ export function startAiRunner(app: FastifyInstance, opts: AiRunnerOptions): void
    * rest wait. Found on the farm 2026-09-27: the provider's daily allowance ran out and a replayable run
    * was refused like any other.
    */
-  const readyToClaim = async (): Promise<'all' | 'replayable' | false> => {
+  /**
+   * …AND A CRAWL (E3.3): its robot needs no model at all, so a farm with none still runs one, and
+   * claims nothing else.
+   */
+  const readyToClaim = async (): Promise<Claimable | false> => {
     if (!(await anyQueued())) return false;
     if (await ensureModelReady(slots)) return 'all';
     await giveUpWaiting(maxWaitMs, modelUnavailable(slots).message);
@@ -133,9 +140,10 @@ export function startAiRunner(app: FastifyInstance, opts: AiRunnerOptions): void
     ticking = true;
     try {
       while (!closing && inFlight.size < opts.maxConcurrent) {
-        const may = slots.length ? await readyToClaim() : 'all';
+        const may: Claimable | false = !model ? ((await anyQueued()) ? 'crawl' : false)
+          : slots.length ? await readyToClaim() : 'all';
         if (!may) break;
-        const run = await claimNext(may === 'replayable');
+        const run = await claimNext(may);
         if (!run) break;
         const p = driveRun(app, run, { model, modelId: opts.modelId, store, isClosing: () => closing })
           .catch((err: Error) => app.log.error({ err, aiRun: run.id }, 'ai run crashed'))
@@ -235,21 +243,26 @@ async function giveUpWaiting(maxWaitMs: number, why: string): Promise<void> {
   await withSystem((c) => c.query(
     `UPDATE ai_runs r SET status = 'error', stop_reason = 'model_error', ended_at = now(), summary = $2
       WHERE status = 'queued' AND created_at < now() - make_interval(secs => $1::double precision)
-        AND NOT ${hasRouteSql('r')}`,
+        AND NOT ${hasRouteSql('r')} AND r.mode <> 'crawl'`,
     [maxWaitMs / 1000, `Not started: the AI model stayed unavailable for ${maxWaitMs < 3_600_000 ? 'too long' : `${hours} hour${hours === 1 ? '' : 's'}`}, `
       + `so this run was given up. Nothing was billed. ${why}`.slice(0, 1000)],
   ));
 }
 
-async function claimNext(replayableOnly = false): Promise<ClaimedRun | null> {
+/** What may be claimed: anything; only what needs no model now (a saved route, a crawl); only crawls (no model at all). */
+type Claimable = 'all' | 'replayable' | 'crawl';
+
+async function claimNext(may: Claimable = 'all'): Promise<ClaimedRun | null> {
+  const only = may === 'replayable' ? `AND (${hasRouteSql('r')} OR r.mode = 'crawl')`
+    : may === 'crawl' ? `AND r.mode = 'crawl'` : '';
   return withSystem(async (c) => {
     const { rows } = await c.query<ClaimedRun>(
       `UPDATE ai_runs SET status = 'running', started_at = now()
         WHERE id = (SELECT id FROM ai_runs r WHERE status = 'queued'
-                       ${replayableOnly ? `AND ${hasRouteSql('r')}` : ''}
+                       ${only}
                      ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
         RETURNING id, org_id, prompt, profile, platform, region, app_ref, step_cap, ai_test_id, mission_id,
-                  mode, brief, persona`,
+                  mode, brief, persona, stall_calls`,
     );
     return rows[0] ?? null;
   });
@@ -456,7 +469,8 @@ async function finishRun(
 
 export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: DriveContext): Promise<void> {
   const orgId = run.org_id;
-  if (!ctx.model) {
+  const isCrawl = run.mode === 'crawl';
+  if (!ctx.model && !isCrawl) {
     await finishRun(orgId, run.id, { status: 'error', stop_reason: 'not_configured', summary: 'AI runs are not configured on this farm.' });
     return;
   }
@@ -467,8 +481,10 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     expiresAt: new Date(Date.now() + RUN_KEY_TTL_MS),
   });
   await withSystem((c) => c.query('UPDATE api_keys SET ai_run_id = $1 WHERE prefix = $2', [run.id, key.prefix]));
+  // A crawl with no model to hand a form to is the robot's alone (E3.3).
+  const stallModel = isCrawl && ctx.model && (run.stall_calls ?? 0) > 0 ? ctx.model : null;
   await withTenant(orgId, (c) => c.query(
-    'UPDATE ai_runs SET model = $3 WHERE org_id = $1 AND id = $2', [orgId, run.id, ctx.modelId],
+    'UPDATE ai_runs SET model = $3 WHERE org_id = $1 AND id = $2', [orgId, run.id, isCrawl && !stallModel ? ROBOT : ctx.modelId],
   ));
 
   const call = hubCaller(app, key.plaintext);
@@ -524,6 +540,8 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     // A call is priced from what it used, once it has answered (ADR-0046 §6); before it, the budget is
     // asked whether a TYPICAL call would fit.
     const estimate = estimateInr(profile, ctx.modelId);
+    // A crawl's robot is free: the budget is asked only while the model has a stalled form (E3.3).
+    let paying = !isCrawl;
     const sink: Sink = {
       async beforeStep(): Promise<StopReason | null> {
         // A deploy is not a person pressing Cancel; the run reads as interrupted, like the boot sweep's.
@@ -533,6 +551,7 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
           [orgId, run.id],
         )).rows[0]?.cancelled ?? true);
         if (cancelled) return 'cancelled';
+        if (!paying) return null;
         // The same sum the routes quote from — one definition of "spent this month" (queue.ts).
         const { spentInr, budgetInr } = await spendThisMonth(orgId);
         if (spentInr + estimate > budgetInr) return 'budget';
@@ -591,7 +610,34 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
         'UPDATE ai_runs SET plan_id = $3 WHERE org_id = $1 AND id = $2', [orgId, run.id, plan.id],
       ));
     }
-    outcome = await runAgent({
+    const device = hubDevice(call, sessionId, run.platform);
+    if (isCrawl) {
+      if (!appId) throw new Error('A crawl needs an app, and this session has none.');
+      // The model, for a form the robot cannot get past: a few steps under the policy, numbered after the
+      // crawl's own, each call billed and counted (E3.3).
+      const help: StallHelp | undefined = stallModel ? async (offset) => {
+        let last = 0;
+        let calls = 0;
+        paying = true;
+        try {
+          await runAgent({
+            task: STALL_TASK, profile: 'flash', device, model: stallModel, modelId: ctx.modelId, stepCap: STALL_STEPS,
+            sink: {
+              beforeStep: (k) => sink.beforeStep(offset + k),
+              async record(s) { last = Math.max(last, s.n); if (s.billed) calls += 1; await sink.record({ ...s, n: offset + s.n }); },
+            },
+            guard: runGuard(orgId, run.id, 'unknown', appId), timing: agentTiming(), parallelTools: aiParallelTools(),
+            appId, density,
+          });
+        } finally {
+          paying = false;
+        }
+        return { steps: last, calls };
+      } : undefined;
+      outcome = await crawl({
+        device, sink, appId, stepCap: run.step_cap, timing: agentTiming(), density, help, stallCalls: run.stall_calls ?? 0,
+      });
+    } else outcome = await runAgent({
       plan,
       // An exploration decides its own actions on an app nobody scripted, so it acts under the policy
       // as a mission does: nothing is taken to be staging, and leaving the app is leaving its package.
@@ -608,9 +654,9 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
       task: run.prompt,
       secrets,
       profile,
-      device: hubDevice(call, sessionId, run.platform),
+      device,
       sink,
-      model: ctx.model,
+      model: ctx.model!,
       modelId: ctx.modelId,
       stepCap: run.step_cap,
       timing: agentTiming(),

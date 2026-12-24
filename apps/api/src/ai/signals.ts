@@ -101,6 +101,8 @@ export const MIN_TARGET_PT = 44;
 const NOT_THE_APP = /^(com\.android\.systemui|com\.google\.android\.inputmethod|com\.android\.inputmethod|com\.google\.android\.apps\.inputmethod|com\.samsung\.android\.honeyboard):/;
 
 const isSystem = (e: UiElement) => e.id !== null && NOT_THE_APP.test(e.id);
+/** Whether an element is the system's or a keyboard's, not the app's: the crawler never taps one (E3.3). */
+export const isSystemElement = isSystem;
 
 /** Ids a screen needs before its signature is built from them rather than from its layout. */
 const MIN_IDS = 3;

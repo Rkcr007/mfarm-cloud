@@ -21,6 +21,7 @@ import { BRIEFS, BRIEFS_WITH_FOCUS, defaultExplorePrompt, isBrief, type Brief } 
 import { BUILT_IN_PERSONAS, personaJson } from '../../ai/personas.ts';
 import { resolvePersona } from './ai-personas.ts';
 import { byEvidence, groupFindings } from '../../ai/findings.ts';
+import { CRAWL_MAX_STALL_CALLS, CRAWL_MAX_STEPS, CRAWL_PROMPT, CRAWL_STALL_CALLS } from '../../ai/crawl.ts';
 
 /**
  * `/v1/ai` — AI runs: describe a test in English, a real device does it (ADR-0043, C2–C5).
@@ -56,13 +57,14 @@ interface RunRow {
   ai_test_id: string | null; trigger: string; test_name: string | null; plan_version: number | null;
   mission_id: string | null;
   mode: string; brief: string | null; persona: { id?: string; name?: string; settingsText?: string } | null;
-  score: number | null; finding_count: number;
+  score: number | null; finding_count: number; stall_calls: number | null; model_calls: number | null;
 }
 
 const RUN_COLUMNS = `r.id, r.prompt, r.profile, r.platform, r.region, r.app_ref, r.step_cap, r.status,
   r.stop_reason, r.summary, r.evidence, r.model, r.session_id, r.run_id, r.steps, r.cost_inr,
   r.created_at, r.started_at, r.ended_at, r.cancel_requested_at, u.email AS created_by_email,
-  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score,
+  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, r.stall_calls,
+  CASE WHEN r.mode = 'crawl' THEN (SELECT count(*)::int FROM ai_steps st WHERE st.ai_run_id = r.id AND st.input_tokens > 0) END AS model_calls,
   (SELECT count(*)::int FROM ai_findings f WHERE f.ai_run_id = r.id) AS finding_count, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
   (SELECT p.version FROM ai_test_plans p WHERE p.id = r.plan_id) AS plan_version`;
 
@@ -104,8 +106,10 @@ function runJson(r: RunRow) {
     test: r.ai_test_id ? { id: r.ai_test_id, name: r.test_name } : null,
     /** The saved route this run replayed (ADR-0046 phase 2), or null: the model drove it from the start. */
     planVersion: r.plan_version ?? null,
-    /** `task` (a verdict) or `explore` (findings and a score, E2.3). */
+    /** `task` (a verdict), `explore` (findings and a score, E2.3) or `crawl` (a robot's map, E3.3). */
     mode: r.mode,
+    /** A crawl's: the forms it may hand to the model, and the model calls it has made (the robot's steps are free). */
+    crawl: r.mode === 'crawl' ? { stallCalls: r.stall_calls ?? 0, modelCalls: r.model_calls ?? 0 } : null,
     brief: r.brief,
     /** Who explored, as they were when the run started; null for a task. */
     persona: r.persona ? { id: r.persona.id ?? null, name: r.persona.name ?? null, settingsText: r.persona.settingsText ?? null } : null,
@@ -189,7 +193,7 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
 
   app.post<{ Body: {
     prompt?: string; profile?: string; platform?: string; region?: string; appId?: string; stepCap?: number;
-    mode?: 'task' | 'explore'; persona?: string; brief?: string;
+    mode?: 'task' | 'explore' | 'crawl'; persona?: string; brief?: string; stallCalls?: number;
   } }>(
     '/ai/runs',
     {
@@ -199,37 +203,41 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
           additionalProperties: false,
           properties: {
             prompt: { type: 'string', minLength: 1, maxLength: 4000 },
-            mode: { type: 'string', enum: ['task', 'explore'] },
+            mode: { type: 'string', enum: ['task', 'explore', 'crawl'] },
+            stallCalls: { type: 'integer', minimum: 0, maximum: CRAWL_MAX_STALL_CALLS },
             persona: { type: 'string', minLength: 1, maxLength: 80 },
             brief: { type: 'string', enum: [...BRIEFS] },
             profile: { type: 'string', enum: ['flash', 'pro'] },
             platform: { type: 'string', enum: ['android', 'ios'] },
             region: { type: 'string', minLength: 1, maxLength: 64 },
             appId: { type: 'string', minLength: 1, maxLength: 300 },
-            stepCap: { type: 'integer', minimum: 1, maximum: 200 },
+            stepCap: { type: 'integer', minimum: 1, maximum: Math.max(200, CRAWL_MAX_STEPS) },
           },
         },
       },
     },
     async (req, reply) => {
       const { orgId, userId } = requireSpender(req);
-      if (!configured()) {
+      // A crawl's robot needs no model (E3.3): it is the one run a farm without one can still start.
+      const crawl = req.body.mode === 'crawl' ? crawlOf(req.body, configured()) : null;
+      if (!crawl && !configured()) {
         throw unavailable('AI runs are not configured on this farm (no model credential). Nothing was queued.');
       }
       const platform = (req.body.platform as 'android' | 'ios') ?? 'android';
       const explore = req.body.mode === 'explore' ? await exploreOf(orgId, req.body, platform) : null;
+      if (!crawl && req.body.stallCalls !== undefined) throw badRequest('stallCalls belongs to a crawl: send mode "crawl" with it.');
       if (!explore && (req.body.persona || req.body.brief)) {
         throw badRequest('persona and brief belong to an exploration: send mode "explore" with them.');
       }
       const said = req.body.prompt?.trim() ?? '';
-      if (!explore && !said) throw badRequest('The prompt is empty.');
-      const prompt = said || defaultExplorePrompt(String(explore!.persona.name), explore!.brief);
+      if (!explore && !crawl && !said) throw badRequest('The prompt is empty.');
+      const prompt = crawl ? CRAWL_PROMPT : said || defaultExplorePrompt(String(explore!.persona.name), explore!.brief);
       refuseMaskedPrompt(prompt);
       await refuseUnknownSecrets(orgId, prompt);
       const id = await queueAiRun(orgId, {
         prompt, profile: req.body.profile, platform,
         region: req.body.region ?? null, appRef: req.body.appId ?? null, stepCap: req.body.stepCap,
-        createdBy: userId, explore,
+        createdBy: userId, explore, crawl,
       }, gateFor(opts, 'require'));
       const row = await readRun(orgId, id);
       return reply.code(201).send({ aiRun: runJson(row) });
@@ -719,6 +727,25 @@ async function exploreOf(
   const p = await resolvePersona(orgId, body.persona);
   if (!p) throw badRequest(`No persona "${body.persona}": use a built-in's id (builtin:anna …) or one of your live personas' (GET /v1/ai/personas).`);
   return { persona: { ...personaJson(p) }, brief };
+}
+
+/**
+ * A CRAWL, AS ASKED (E3.3): Android, an app, and how many forms it may hand to the model — by default
+ * a few when the farm has a model and none when it does not; more than none without one is refused,
+ * so nobody waits for help that cannot come.
+ */
+function crawlOf(
+  body: { platform?: string; appId?: string; prompt?: string; persona?: string; brief?: string; stallCalls?: number },
+  haveModel: boolean,
+): { stallCalls: number } {
+  if ((body.platform ?? 'android') !== 'android') throw badRequest('A crawl runs on Android: it goes Back with the system key, which iOS has not got.');
+  if (!body.appId) throw badRequest('A crawl needs the app to map: send appId.');
+  if (body.persona || body.brief) throw badRequest('A crawl is a robot, not a persona: send persona and brief with mode "explore" instead.');
+  if (body.prompt?.trim()) throw badRequest('A crawl takes no prompt: it taps every control it may, and maps what it reaches.');
+  if (!haveModel && (body.stallCalls ?? 0) > 0) {
+    throw badRequest('This farm has no AI model, so a crawl cannot hand it a form: send stallCalls 0, or leave it out.');
+  }
+  return { stallCalls: body.stallCalls ?? (haveModel ? CRAWL_STALL_CALLS : 0) };
 }
 
 interface FindingRow {

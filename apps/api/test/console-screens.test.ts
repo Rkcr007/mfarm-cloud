@@ -7810,6 +7810,25 @@ describe('the AI testing screen', () => {
     assert.match(page, /Ended the exploration — 4\/10/);
   });
 
+  test('a crawl reads as mapped, never as a score or a verdict, and its page is the crawler’s map with its model calls counted apart (E3.3)', () => {
+    seed({ name: 'ai' });
+    const crawled = aiRun({ id: 'c', status: 'explored', mode: 'crawl', score: null, persona: null, appRef: 'app-1', stopReason: null,
+      prompt: 'Map the app: tap every control the action policy allows, and go back when a screen is done.',
+      summary: 'The crawler reached 4 screens in 12 robot steps.', crawl: { stallCalls: 3, modelCalls: 2 } });
+    mod.state.ai = aiState({ runs: [crawled] });
+    const list = textOf(mod.SCREENS.ai());
+    assert.match(list, /\bmapped\b/);
+    assert.doesNotMatch(list, /explored|no verdict/);
+    seed({ name: 'airun', id: 'c' });
+    mod.state.ai = aiState({ detail: { aiRun: crawled, fetchedAt: Date.now(), steps: [], findings: [] } });
+    const page = textOf(mod.SCREENS.airun());
+    assert.match(page, /The crawler’s map/);
+    assert.match(page, /reached 4 screens in 12 robot steps/);
+    assert.match(page, /Model calls on forms it could not get past: 2 \(at most 3 forms\)/);
+    assert.match(page, /This build’s screen map/);
+    assert.doesNotMatch(page, /Verdict/);
+  });
+
   test('an exploration’s page is its persona’s report: words, score, its findings evidence first, each opening its step; Run again explores again (E2.5)', () => {
     seed({ name: 'airun', id: 'x' });
     const explored = aiRun({ id: 'x', status: 'explored', score: 4, mode: 'explore', brief: 'reproduce', appRef: 'app-1',
