@@ -25,6 +25,7 @@ import { SETUP_SCHEMA, setupJson, setupOf, type RunSetup, type SetupBody } from 
 import { latestPlan, writePlan } from '../../ai/plan-store.ts';
 import { BRIEFS, BRIEFS_WITH_FOCUS, defaultExplorePrompt, isBrief, type Brief } from '../../ai/explore.ts';
 import { BUILT_IN_PERSONAS, personaJson } from '../../ai/personas.ts';
+import { BENCH_APP, benchScore } from '../../ai/bench.ts';
 import { resolvePersona } from './ai-personas.ts';
 import { byEvidence, groupFindings } from '../../ai/findings.ts';
 import { CRAWL_MAX_STALL_CALLS, CRAWL_MAX_STEPS, CRAWL_PROMPT, CRAWL_STALL_CALLS } from '../../ai/crawl.ts';
@@ -357,6 +358,42 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
       findings.map((f) => ({ id: f.id, run: f.aiRunId, build: f.buildId!, title: f.title, screen: f.screen, persona: f.persona, check: f.check })));
     const kept = new Set(cmp.groups.flatMap((g) => [...g.base, ...g.build]));
     return { build, base, appPackage: head.pkg, ...cmp, findings: findings.filter((f) => kept.has(f.id)) };
+  });
+
+  /**
+   * THE BENCHMARK, SCORED (E0.3 → E5.3, `ai/bench.ts`): on a build of the planted-bug app, every
+   * finding against the answer key — recall, each planted bug found and by what, each one missed, and
+   * the findings that match nothing planted — for the build, and for each exploration of it.
+   */
+  app.get<{ Querystring: { build?: string } }>('/ai/bench', {
+    schema: { querystring: { type: 'object', additionalProperties: false, properties: { build: { type: 'string', minLength: 1, maxLength: 64 } } } },
+  }, async (req) => {
+    const { orgId } = requireTenant(req);
+    const build = uuidParam(req.query.build ?? '', 'build');
+    const { pkg, runs, rows } = await withTenant(orgId, async (c) => {
+      const pkg = (await c.query<{ package_name: string }>('SELECT package_name FROM app_builds WHERE org_id = $1 AND id = $2', [orgId, build])).rows[0]?.package_name;
+      if (!pkg || pkg !== BENCH_APP) return { pkg, runs: [], rows: [] };
+      const runs = (await c.query<{ id: string; persona: { name?: string } | null; status: string; mode: string; created_at: Date }>(
+        `SELECT r.id, r.persona, r.status, r.mode, r.created_at FROM ai_runs r JOIN sessions s ON s.id = r.session_id
+          WHERE r.org_id = $1 AND s.app_build_id = $2 AND r.mode IN ('explore', 'crawl') ORDER BY r.created_at LIMIT 500`, [orgId, build])).rows;
+      const rows = (await c.query<{ id: string; ai_run_id: string; title: string; expected: string | null; actual: string | null }>(
+        'SELECT id, ai_run_id, title, expected, actual FROM ai_findings WHERE org_id = $1 AND app_build_id = $2 ORDER BY created_at LIMIT 2000',
+        [orgId, build])).rows;
+      return { pkg, runs, rows };
+    });
+    if (!pkg) throw notFound('App build');
+    if (pkg !== BENCH_APP) throw badRequest(`Only a build of the benchmark app (${BENCH_APP}) has an answer key; this is ${pkg}.`);
+    const findings = rows.map((f) => ({ id: f.id, run: f.ai_run_id, title: f.title, expected: f.expected, actual: f.actual }));
+    return {
+      build, app: pkg, ...benchScore(findings),
+      // The screen is not checked here: a finding knows its screen by signature, the key by title.
+      screenChecked: false,
+      runs: runs.map((r) => {
+        const own = benchScore(findings.filter((f) => f.run === r.id));
+        return { aiRunId: r.id, persona: r.persona?.name ?? null, mode: r.mode, status: r.status, recall: own.recall, found: own.found,
+          findings: findings.filter((f) => f.run === r.id).length };
+      }),
+    };
   });
 
   app.get<{ Querystring: { limit?: number } }>(
