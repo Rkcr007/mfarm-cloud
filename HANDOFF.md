@@ -6485,3 +6485,17 @@ when the feature is broken. See issues 37 and 38.
       draft fails it.
     - Real use needs a model (diagnosis is a model call, #397).
 
+204. **THE BENCHMARK GATES THE EXPLORER'S PROMPT.** 2026-12-24. AI Explore E5.3, Arc P2-3 (#312, #421).
+    - `ai/prompt-fingerprint.ts` hashes what the explorer is told: the task and explore system prompts
+      (every brief, with placeholders for a persona), the tools and their schemas, the crawl prompt and
+      a run's limits. The model and the environment are not in the hash. `bench/baseline.json` keeps
+      that hash beside the last measured score.
+    - CI: `bench-gate.test.ts` fails when the code's hash is not the recorded one.
+      `npm run -s bench:fingerprint -w apps/api` records a deliberate change and marks the old score stale.
+    - `GET /v1/ai/bench` now returns `promptFingerprint` and `model`.
+    - `deploy/bench-gate.mjs bench.json [--record]` refuses a score in these cases: of another prompt,
+      lower recall, more than 2 extra unmatched findings, a changed key, or nothing found. On PASS,
+      `--record` rewrites the baseline. RUNBOOK "The benchmark gate".
+    - The gate runs after a deploy, not before a merge, because the farm measures the prompt it runs.
+      The first score waits on a model key (#397).
+

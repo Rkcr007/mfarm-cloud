@@ -12,7 +12,8 @@
     "db:down": "docker compose down -v",
     "migrate": "node scripts/migrate.mjs",
     "test": "node --test --test-concurrency=1 --experimental-strip-types test/*.test.ts",
-    "verify": "npm run db:up && npm run migrate && npm test"
+    "verify": "npm run db:up && npm run migrate && npm test",
+    "bench:fingerprint": "node --no-warnings --experimental-strip-types scripts/bench-fingerprint.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.128.0",
