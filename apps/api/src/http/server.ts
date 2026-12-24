@@ -49,7 +49,8 @@ import { integrationRoutes } from './routes/integrations.ts';
 import { approvalRoutes } from './routes/approvals.ts';
 import { missionRoutes } from './routes/missions.ts';
 import { startMissionLoop } from '../missions/engine.ts';
-import { SMOKE_STAGES } from '../missions/smoke.ts';
+import { MISSION_STAGES } from '../missions/kinds.ts';
+import { startScheduleLoop } from '../missions/schedule.ts';
 import { sendDue } from '../integrations/outbox.ts';
 import { loadConfig } from '../config.ts';
 import { startAiRunner, aiConfigured } from '../ai/runner.ts';
@@ -336,6 +337,11 @@ export interface ServerOptions {
    */
   missionIntervalMs?: number;
   missionRecheckMs?: number;
+  /**
+   * How often the nightly exploration schedules are looked at (E5.1). Off unless given: a test's
+   * server never starts a mission from another file's schedule. `main.ts` passes one minute.
+   */
+  scheduleIntervalMs?: number;
   /**
    * Mark the browser session cookie `Secure`.
    *
@@ -840,10 +846,15 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
     app.addHook('onClose', async () => clearInterval(outbox));
 
     /** MISSIONS (ADR-0058 §8): one claimer per process, rows and SKIP LOCKED for correctness beyond one. */
-    const stopMissions = startMissionLoop(SMOKE_STAGES, {
+    // Each mission kind its own stages (E5.1): a build smoke test's, or an exploration's.
+    const stopMissions = startMissionLoop(MISSION_STAGES, {
       gate: () => app.aiGate(), recheckMs: opts.missionRecheckMs, log: app.log,
     }, opts.missionIntervalMs ?? 2_000);
     app.addHook('onClose', async () => stopMissions());
+    if (opts.scheduleIntervalMs && opts.scheduleIntervalMs > 0) {
+      const stopSchedules = startScheduleLoop(opts.scheduleIntervalMs, app.log);
+      app.addHook('onClose', async () => stopSchedules());
+    }
   }
 
   return app;

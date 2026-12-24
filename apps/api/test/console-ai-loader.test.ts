@@ -28,14 +28,14 @@ let mod: any;
 let dir = '';
 
 /** Every request the console has made and nobody has answered yet. */
-interface Pending { url: string; answer(body: unknown): void }
+interface Pending { url: string; method: string; body: unknown; answer(body: unknown): void }
 let pending: Pending[] = [];
 
 function stubFetch() {
   pending = [];
-  (globalThis as unknown as { fetch: unknown }).fetch = (url: string) => new Promise((res) => {
+  (globalThis as unknown as { fetch: unknown }).fetch = (url: string, init: { method?: string; body?: string } = {}) => new Promise((res) => {
     pending.push({
-      url: String(url),
+      url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null,
       answer: (body) => res({ ok: true, status: 200, text: async () => JSON.stringify(body) }),
     });
   });
@@ -249,6 +249,39 @@ describe('AI Explore (E2.5): the lens LOADS what it shows', () => {
     assert.match(text, /trying…/);
     assert.equal(findByText(tree, 'step 6', 'a').getAttribute('href'), '#/ai/air-1?step=6');
     assert.equal(findByText(tree, 'step 9', 'a').getAttribute('href'), '#/ai/air-2?step=9');
+  });
+
+  test('the Explore tab reads the app\'s nightly schedule, and saves one from the form\'s personas and brief (E5.1)', async () => {
+    arrive('b1');
+    // An earlier test's schedules request was never answered: this one starts from none.
+    mod.state.ai.schedules = { items: [], loaded: false, loading: false };
+    mod.state.apps = [{ id: 'b1', packageName: 'dev.mfarm.bench', versionName: '1.0', platform: 'android' }];
+    mod.SCREENS.ai();
+    take('/v1/ai/findings?build=b1').answer({ findings: [], groups: [] });
+    take('/v1/ai/runs?limit=100').answer({ aiRuns: [] });
+    take('/v1/ai/personas').answer({ aiPersonas: [{ id: 'builtin:layla', name: 'Layla', about: 'a', settingsText: 's' }] });
+    take('/v1/ai/explore-schedules').answer({ schedules: [{ id: 's1', appPackage: 'dev.mfarm.bench', personas: ['builtin:layla'], brief: 'explore',
+      hourUtc: 2, enabled: true, onlyNewBuilds: true, lastStartedOn: '2027-01-06', lastMissionId: 'm1', lastNote: null }] });
+    await settle();
+    let tree = mod.SCREENS.ai();
+    assert.match(textOf(tree), /Every night/);
+    assert.match(textOf(tree), /02:00 UTC · Layla · brief “explore”/);
+    assert.equal(findByText(tree, '2027-01-06', 'a').getAttribute('href'), '#/ai/missions?m=m1');
+    assert.equal(findByText(tree, 'Save with the personas above').disabled, true, 'no persona picked in the form');
+    // A reproduce brief has nothing to do at night.
+    mod.state.ai.explore.form = { ...mod.state.ai.explore.form, personas: ['builtin:layla'], brief: 'reproduce' };
+    assert.equal(findByText(mod.SCREENS.ai(), 'Save with the personas above').disabled, true);
+    mod.state.ai.explore.form = { ...mod.state.ai.explore.form, brief: 'map' };
+    findByText(mod.SCREENS.ai(), 'Save with the personas above').click();
+    const put = take('/v1/ai/explore-schedules');
+    assert.equal(put.method, 'PUT');
+    assert.deepEqual(put.body, { appPackage: 'dev.mfarm.bench', personas: ['builtin:layla'], brief: 'map', hourUtc: 2, enabled: true });
+    put.answer({ schedule: {} });
+    await settle();
+    take('/v1/ai/explore-schedules').answer({ schedules: [] });
+    await settle();
+    tree = mod.SCREENS.ai();
+    assert.ok(findByText(tree, 'Explore every night'), 'none saved: offered');
   });
 
   test('Start explores with each persona chosen: one run each, as an exploration, then the build’s page', async () => {

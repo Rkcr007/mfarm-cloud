@@ -46,10 +46,15 @@ export const backoffMs = (attempt: number): number => Math.min(30_000 * 2 ** Mat
 const LEASE_SECONDS = 120;
 
 export interface MissionRow {
-  id: string; org_id: string; kind: 'build_smoke' | 'ticket'; trigger: string; app_package: string;
+  id: string; org_id: string; kind: 'build_smoke' | 'ticket' | 'explore'; trigger: string; app_package: string;
   build_id: string | null; platform: 'android' | 'ios'; region: string | null; environment: 'staging' | 'unknown';
   state: string; created_by: string | null;
+  /** An explore mission's who and what (E5.1, migration 086); null for every other kind. */
+  spec: ExploreMissionSpec | null;
 }
+
+/** Who explores and on what brief: persona ids as asked, resolved to snapshots at `plan`. */
+export interface ExploreMissionSpec { personas: string[]; brief: 'explore' | 'improve' | 'map'; scheduleId?: string | null }
 
 export interface ClaimedStage {
   mission_id: string; org_id: string; stage: StageName; ord: number; attempts: number;
@@ -86,7 +91,7 @@ export type StageHandler = (ctx: StageContext) => Promise<StageResult>;
 // ---------------------------------------------------------------- start and cancel
 
 export interface StartInput {
-  kind: 'build_smoke';
+  kind: 'build_smoke' | 'explore';
   trigger: 'person' | 'build' | 'schedule';
   appPackage: string;
   buildId: string;
@@ -94,16 +99,18 @@ export interface StartInput {
   region: string | null;
   environment: 'staging' | 'unknown';
   createdBy: string | null;
+  /** Required for `explore`, refused for the rest (the database's missions_spec_is_explore). */
+  spec?: ExploreMissionSpec | null;
 }
 
 /** The mission, its eight stages and its first event, in one transaction. */
 export async function startMission(orgId: string, input: StartInput): Promise<string> {
   const { id, event } = await withTenant(orgId, async (c) => {
     const missionId = (await c.query<{ id: string }>(
-      `INSERT INTO missions (org_id, kind, trigger, app_package, build_id, platform, region, environment, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      `INSERT INTO missions (org_id, kind, trigger, app_package, build_id, platform, region, environment, created_by, spec)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb) RETURNING id`,
       [orgId, input.kind, input.trigger, input.appPackage, input.buildId, input.platform, input.region,
-        input.environment, input.createdBy])).rows[0]!.id;
+        input.environment, input.createdBy, input.spec ? JSON.stringify(input.spec) : null])).rows[0]!.id;
     await c.query(
       `INSERT INTO mission_stages (mission_id, org_id, stage, ord)
        SELECT $1, $2, s.stage, s.ord FROM unnest($3::text[]) WITH ORDINALITY AS s(stage, ord)`,
@@ -343,7 +350,7 @@ export async function settleStage(s: ClaimedStage, result: StageResult): Promise
 async function contextOf(s: ClaimedStage): Promise<{ mission: MissionRow; outputs: StageContext['outputs'] } | null> {
   return withSystem(async (c) => {
     const m = (await c.query<MissionRow>(
-      `SELECT id, org_id, kind, trigger, app_package, build_id, platform, region, environment, state, created_by
+      `SELECT id, org_id, kind, trigger, app_package, build_id, platform, region, environment, state, created_by, spec
          FROM missions WHERE id = $1`, [s.mission_id])).rows[0];
     if (!m) return null;
     const rows = (await c.query<{ stage: StageName; output: Record<string, unknown> | null }>(

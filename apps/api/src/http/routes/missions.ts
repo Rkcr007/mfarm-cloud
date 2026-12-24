@@ -5,11 +5,14 @@ import { requireTenant } from '../server.ts';
 import { clientGone } from '../clientGone.ts';
 import { cancelMission, missionModelCostOn, startMission } from '../../missions/engine.ts';
 import { missionEvents, subscribeMission, type MissionEvent } from '../../missions/events.ts';
+import { firstNight } from '../../missions/schedule.ts';
+import { resolvePersona } from './ai-personas.ts';
 
 /**
  * MISSIONS (ADR-0056, ADR-0058, migration 075, MFarm Arc P1-2 #300).
  *
- * Only a build smoke test can be started for now: ticket missions wait for P0-7 (#296).
+ * A build smoke test, or an exploration by personas (E5.1, `missions/explore.ts`) — by hand here, or
+ * every night by a schedule (`/v1/ai/explore-schedules`). Ticket missions wait for P0-7 (#296).
  *
  * WHO STARTS ONE: a person signed in to the console, or a `full` key. An `automation` key is what a CI
  * job and an AI run hold; CI gets its own door with OIDC (P1-1, #299), and a run must not start
@@ -22,6 +25,7 @@ interface MissionDbRow {
   id: string; kind: string; trigger: string; app_package: string; build_id: string | null; platform: string;
   region: string | null; environment: string; state: string; summary: Record<string, unknown> | null;
   created_at: Date; finished_at: Date | null; created_by_email: string | null;
+  spec: { personas: string[]; brief: string; scheduleId?: string | null } | null;
 }
 interface StageDbRow {
   stage: string; ord: number; state: string; decided_by: string | null; attempts: number; failure_category: string | null;
@@ -33,6 +37,8 @@ const missionJson = (m: MissionDbRow) => ({
   id: m.id, kind: m.kind, trigger: m.trigger, appPackage: m.app_package, buildId: m.build_id, platform: m.platform,
   region: m.region, environment: m.environment, state: m.state, summary: m.summary,
   createdAt: m.created_at.toISOString(), finishedAt: m.finished_at?.toISOString() ?? null, createdBy: m.created_by_email,
+  /** An exploration's personas (as asked) and brief, and the schedule that started it; null for the rest. */
+  explore: m.spec ? { personas: m.spec.personas, brief: m.spec.brief, scheduleId: m.spec.scheduleId ?? null } : null,
 });
 const stageJson = (s: StageDbRow) => ({
   stage: s.stage, ord: s.ord, state: s.state, decidedBy: s.decided_by, attempts: s.attempts, failureCategory: s.failure_category,
@@ -41,7 +47,7 @@ const stageJson = (s: StageDbRow) => ({
 });
 
 const MISSION_SQL = `SELECT m.id, m.kind, m.trigger, m.app_package, m.build_id, m.platform, m.region, m.environment, m.state,
-  m.summary, m.created_at, m.finished_at, u.email AS created_by_email
+  m.summary, m.created_at, m.finished_at, u.email AS created_by_email, m.spec
   FROM missions m LEFT JOIN users u ON u.id = m.created_by`;
 
 async function readMission(orgId: string, id: string) {
@@ -57,13 +63,104 @@ async function readMission(orgId: string, id: string) {
   });
 }
 
+/** Every persona named is a built-in or one of the org's live ones, or the request says which is not. */
+async function refuseUnknownPersonas(orgId: string, ids: string[]): Promise<void> {
+  for (const id of ids) {
+    if (!(await resolvePersona(orgId, id))) {
+      throw badRequest(`No persona "${id}": use a built-in's id (builtin:anna …) or one of your live personas' (GET /v1/ai/personas).`);
+    }
+  }
+}
+
+/** Starting or scheduling a mission: a person, or a `full` key — never what a CI job or a run holds. */
+function requireStarter(req: Parameters<typeof requireTenant>[0]): { orgId: string; userId: string | null } {
+  const { orgId } = requireTenant(req);
+  const p = req.principal!;
+  if (p.kind === 'tenant' && p.scope !== 'full') {
+    throw forbidden('An `automation`-scope key cannot start a mission. Use a `full` key, or start it from the console.');
+  }
+  return { orgId, userId: p.kind === 'user' ? p.userId : null };
+}
+
+interface ScheduleRow {
+  id: string; app_package: string; personas: string[]; brief: string; hour_utc: number; enabled: boolean; only_new_builds: boolean;
+  last_started_on: Date | string | null; last_mission_id: string | null; last_note: string | null; updated_at: Date;
+}
+const SCHEDULE_COLUMNS = 'id, app_package, personas, brief, hour_utc, enabled, only_new_builds, last_started_on::text, last_mission_id, last_note, updated_at';
+const scheduleJson = (r: ScheduleRow) => ({
+  id: r.id, appPackage: r.app_package, personas: r.personas, brief: r.brief, hourUtc: r.hour_utc, enabled: r.enabled,
+  onlyNewBuilds: r.only_new_builds, lastStartedOn: r.last_started_on ? String(r.last_started_on) : null,
+  lastMissionId: r.last_mission_id, lastNote: r.last_note, updatedAt: r.updated_at.toISOString(),
+});
+
+/**
+ * NIGHTLY EXPLORATIONS (E5.1, migration 086): one schedule per app, which starts an explore mission
+ * once a day at its hour (UTC) on the newest build (`missions/schedule.ts`).
+ *
+ *   GET    /v1/ai/explore-schedules       this org's, by app
+ *   PUT    /v1/ai/explore-schedules       save the app's (one per app: a second PUT replaces it)
+ *   DELETE /v1/ai/explore-schedules/:id   stop it; its missions stay
+ */
+async function scheduleRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/ai/explore-schedules', async (req) => {
+    const { orgId } = requireTenant(req);
+    const rows = await withTenant(orgId, async (c) => (await c.query<ScheduleRow>(
+      `SELECT ${SCHEDULE_COLUMNS} FROM explore_schedules WHERE org_id = $1 ORDER BY app_package`, [orgId])).rows);
+    return { schedules: rows.map(scheduleJson) };
+  });
+
+  app.put<{ Body: { appPackage: string; personas: string[]; brief?: 'explore' | 'improve' | 'map'; hourUtc: number; enabled?: boolean; onlyNewBuilds?: boolean } }>(
+    '/ai/explore-schedules', {
+      schema: { body: {
+        type: 'object', required: ['appPackage', 'personas', 'hourUtc'], additionalProperties: false,
+        properties: {
+          appPackage: { type: 'string', minLength: 1, maxLength: 255 },
+          personas: { type: 'array', minItems: 1, maxItems: 6, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 64 } },
+          brief: { type: 'string', enum: ['explore', 'improve', 'map'] },
+          hourUtc: { type: 'integer', minimum: 0, maximum: 23 },
+          enabled: { type: 'boolean' },
+          onlyNewBuilds: { type: 'boolean' },
+        },
+      } },
+    }, async (req) => {
+      const { orgId, userId } = requireStarter(req);
+      const b = req.body;
+      await refuseUnknownPersonas(orgId, b.personas);
+      const row = await withTenant(orgId, async (c) => (await c.query<ScheduleRow>(
+        // A new schedule whose hour has gone today starts tomorrow; a changed one keeps its last night.
+        `INSERT INTO explore_schedules (org_id, app_package, personas, brief, hour_utc, enabled, only_new_builds, last_started_on, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9)
+         ON CONFLICT (org_id, app_package) DO UPDATE SET personas = EXCLUDED.personas, brief = EXCLUDED.brief,
+           hour_utc = EXCLUDED.hour_utc, enabled = EXCLUDED.enabled, only_new_builds = EXCLUDED.only_new_builds, updated_at = now()
+         RETURNING ${SCHEDULE_COLUMNS}`,
+        [orgId, b.appPackage, b.personas, b.brief ?? 'explore', b.hourUtc, b.enabled ?? true, b.onlyNewBuilds ?? true,
+          firstNight(b.hourUtc, new Date()), userId])).rows[0]!);
+      return { schedule: scheduleJson(row) };
+    });
+
+  app.delete<{ Params: { id: string } }>('/ai/explore-schedules/:id', async (req, reply) => {
+    const { orgId } = requireStarter(req);
+    if (!UUID.test(req.params.id)) throw notFound('Schedule');
+    const n = await withTenant(orgId, async (c) => (await c.query('DELETE FROM explore_schedules WHERE org_id = $1 AND id = $2', [orgId, req.params.id])).rowCount);
+    if (!n) throw notFound('Schedule');
+    return reply.code(204).send();
+  });
+}
+
 export async function missionRoutes(app: FastifyInstance): Promise<void> {
-  app.post<{ Body: { kind: 'build_smoke'; build: string; environment?: 'staging' | 'unknown'; region?: string } }>('/missions', {
+  await scheduleRoutes(app);
+
+  app.post<{ Body: {
+    kind: 'build_smoke' | 'explore'; build: string; environment?: 'staging' | 'unknown'; region?: string;
+    personas?: string[]; brief?: 'explore' | 'improve' | 'map';
+  } }>('/missions', {
     schema: {
       body: {
         type: 'object', required: ['kind', 'build'], additionalProperties: false,
         properties: {
-          kind: { type: 'string', enum: ['build_smoke'] },
+          kind: { type: 'string', enum: ['build_smoke', 'explore'] },
+          personas: { type: 'array', minItems: 1, maxItems: 6, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 64 } },
+          brief: { type: 'string', enum: ['explore', 'improve', 'map'] },
           build: { type: 'string', pattern: UUID.source },
           environment: { type: 'string', enum: ['staging', 'unknown'] },
           region: { type: 'string', minLength: 1, maxLength: 64 },
@@ -80,8 +177,17 @@ export async function missionRoutes(app: FastifyInstance): Promise<void> {
       'SELECT id, package_name, platform FROM app_builds WHERE id = $1', [req.body.build])).rows[0]);
     if (!build) throw notFound('Build');
     if (build.platform !== 'android') throw badRequest('MFarm Arc tests Android builds (ADR-0055).');
+    const explore = req.body.kind === 'explore';
+    if (explore !== Boolean(req.body.personas)) {
+      throw badRequest(explore ? 'An explore mission needs its personas: send personas, e.g. ["builtin:layla"].'
+        : 'personas and brief belong to an explore mission: send kind "explore" with them.');
+    }
+    if (!explore && req.body.brief) throw badRequest('personas and brief belong to an explore mission: send kind "explore" with them.');
+    if (explore) await refuseUnknownPersonas(orgId, req.body.personas!);
     const id = await startMission(orgId, {
-      kind: 'build_smoke', trigger: 'person', appPackage: build.package_name, buildId: build.id, platform: build.platform,
+      kind: req.body.kind, trigger: 'person',
+      ...(explore ? { spec: { personas: req.body.personas!, brief: req.body.brief ?? 'explore' } } : {}),
+      appPackage: build.package_name, buildId: build.id, platform: build.platform,
       region: req.body.region ?? null, environment: req.body.environment ?? 'unknown',
       createdBy: p.kind === 'user' ? p.userId : null,
     });

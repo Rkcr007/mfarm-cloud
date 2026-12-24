@@ -323,6 +323,8 @@ export const state = {
     secretForm: { name: '', value: '', busy: false },
     /** MFarm Arc (P1-2, P1-3): missions, the open one, the start form, and the approval queue. */
     missions: { items: [], loaded: false, loading: false },
+    /** The nightly explorations (E5.1), one per app; read on the Explore tab. */
+    schedules: { items: [], loaded: false, loading: false },
     mission: null,
     missionForm: { build: '', staging: false, busy: false },
     approvals: { items: [], recent: [], loaded: false, loading: false, busy: null },
@@ -13046,6 +13048,8 @@ function screenAi() {
   if (section === 'missions' && !ai.missions.loaded && !ai.missions.loading) void loadMissions();
   if ((section === 'personas' || section === 'explore') && !ai.personas.loaded && !ai.personas.loading) void loadAiPersonas();
   if (section === 'explore') {
+    const sc = ai.schedules || { loaded: false, loading: false };
+    if (!sc.loaded && !sc.loading) void loadExploreSchedules();
     const build = aiExploreBuild();
     const f = ai.explore.findings;
     if (build && (f.build !== build || (!f.loaded && !f.loading))) void loadAiFindings(build);
@@ -13180,6 +13184,10 @@ const MISSION_STAGES = [
 const MISSION_TONE = { passed: 'ok', failed: 'bad', error: 'warn', cancelled: '', running: '' };
 const STAGE_TONE = { done: 'ok', failed: 'bad', running: '', waiting: '', skipped: '', pending: '', cancelled: '' };
 const MISSION_WORDS = { passed: 'Passed', failed: 'Failed', error: 'No verdict', cancelled: 'Cancelled', running: 'Running' };
+/** An exploration has no verdict (ADR-0064), so neither has its mission: `passed` says they all ran (E5.1). */
+const EXPLORE_MISSION_WORDS = { passed: 'Explored', error: 'Did not finish' };
+const missionWords = (m) => (m.kind === 'explore' && EXPLORE_MISSION_WORDS[m.state]) || MISSION_WORDS[m.state] || m.state;
+const missionTone = (m) => (m.kind === 'explore' && m.state === 'passed' ? 'accent' : MISSION_TONE[m.state] ?? '');
 
 /** The open mission's live stream. One at a time; closed when the page shows another, or none. */
 let missionStream = null;
@@ -13294,8 +13302,9 @@ function missionStartCard() {
 
 function missionRow(m) {
   return h('a', { class: 'mission-row', href: `#/ai/missions?m=${m.id}`, role: 'listitem' },
-    pill(MISSION_WORDS[m.state] || m.state, MISSION_TONE[m.state] ?? ''),
+    pill(missionWords(m), missionTone(m)),
     h('span', { class: 'mono', text: m.appPackage }),
+    m.kind === 'explore' ? pill(m.trigger === 'schedule' ? 'nightly exploration' : 'exploration', '', { dot: false }) : null,
     h('span', { class: 'caption', text: m.summary?.headline || (m.state === 'running' ? 'in progress' : '') }),
     h('span', { class: 'caption', text: ago(m.createdAt) }));
 }
@@ -13344,8 +13353,8 @@ function aiMissionDetail(id) {
     h('div', { class: 'row tight' },
       btn('← All missions', 'ghost tiny', () => go('#/ai/missions')),
       m.state === 'running' ? btn('Cancel mission', 'ghost tiny', () => cancelMissionFromConsole(m)) : null),
-    card(`Smoke test of ${m.appPackage}`, {},
-      h('div', { class: 'row tight' }, pill(MISSION_WORDS[m.state] || m.state, MISSION_TONE[m.state] ?? '', { live: m.state === 'running' }),
+    card(m.kind === 'explore' ? `Exploration of ${m.appPackage}` : `Smoke test of ${m.appPackage}`, {},
+      h('div', { class: 'row tight' }, pill(missionWords(m), missionTone(m), { live: m.state === 'running' }),
         m.environment === 'staging' ? pill('staging build', '') : null),
       m.summary?.headline ? h('p', { class: 'mt-xs', text: m.summary.headline }) : null,
       h('p', { class: 'micro', text: `Started ${when(m.createdAt)}${m.createdBy ? ` by ${m.createdBy}` : ''}${m.finishedAt ? ` · ended ${when(m.finishedAt)}` : ''}` }),
@@ -13359,10 +13368,10 @@ function aiMissionDetail(id) {
           const s = m.stages.find((x) => x.stage === key);
           if (!s) return null;
           const extra = key === 'plan' && picks.length
-            ? h('ul', { class: 'micro' }, picks.map((p) => h('li', { text: `${p.name} — ${p.reason}` })))
+            ? h('ul', { class: 'micro' }, picks.map((p) => h('li', { text: p.reason ? `${p.name} — ${p.reason}` : p.name })))
             : key === 'execute' && runs.length
-              ? h('ul', { class: 'micro' }, runs.map((r) => h('li', {}, h('a', { href: `#/ai/${r.aiRunId}`, text: r.name }),
-                r.status ? ` — ${r.status}` : '')))
+              ? h('ul', { class: 'micro' }, runs.map((r) => h('li', {}, h('a', { href: `#/ai/${r.aiRunId}`, text: r.name || r.persona || 'the run' }),
+                r.status ? ` — ${r.status}` : '', Number.isInteger(r.findings) ? ` · ${r.findings} finding${r.findings === 1 ? '' : 's'}` : '')))
               : null;
           return stageItem(s, words, extra);
         }))),
@@ -13712,6 +13721,76 @@ export function aiReproduceCard(build) {
     }));
 }
 
+/**
+ * EVERY NIGHT (E5.1): an app's schedule, which explores its newest build once a day at an hour (UTC),
+ * as a mission, with the personas and brief it was saved with. Saved from the Start form's choices:
+ * the personas picked there, and an explore, improve or map brief (a nightly has nothing to reproduce).
+ */
+export async function loadExploreSchedules() {
+  const sc = state.ai.schedules || { items: [] };
+  state.ai.schedules = { ...sc, loading: true };
+  try {
+    const out = await api('/v1/ai/explore-schedules');
+    state.ai.schedules = { items: Array.isArray(out.schedules) ? out.schedules : [], loaded: true, loading: false };
+  } catch {
+    state.ai.schedules = { items: [], loaded: true, loading: false, failed: true };
+  }
+  scheduleRender();
+}
+
+export async function saveExploreSchedule(appPackage, body) {
+  try {
+    await api('/v1/ai/explore-schedules', { method: 'PUT', body: { appPackage, ...body } });
+    toast('Saved', body.enabled === false ? 'The nightly exploration is paused.' : `It explores the newest build of ${appPackage} every night.`, 'ok');
+  } catch (e) {
+    toast('Could not save the nightly exploration', e.message, 'bad');
+  }
+  await loadExploreSchedules();
+}
+
+export async function deleteExploreSchedule(id) {
+  try {
+    await api(`/v1/ai/explore-schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch (e) {
+    toast('Could not stop it', e.message, 'bad');
+  }
+  await loadExploreSchedules();
+}
+
+const NIGHTLY_BRIEFS = new Set(['explore', 'improve', 'map']);
+const hourWords = (h) => `${String(h).padStart(2, '0')}:00 UTC`;
+
+function aiNightlyCard(build, off) {
+  const app = state.apps.find((a) => a.id === build);
+  if (!app) return null;
+  const sc = state.ai.schedules || { items: [], loaded: false };
+  const mine = (sc.items || []).find((x) => x.appPackage === app.packageName) || null;
+  const f = state.ai.explore.form;
+  const hour = state.ai.nightlyHour ?? mine?.hourUtc ?? 2;
+  const names = (ids) => ids.map((id) => state.ai.personas.items.find((p) => p.id === id)?.name || id).join(', ');
+  const why = off ? 'AI is not switched on for this farm.' : !f.personas.length ? 'Pick the personas in the form above first.'
+    : !NIGHTLY_BRIEFS.has(f.brief) ? 'A nightly explores, improves or maps: it has no report to reproduce or feature named.' : null;
+  return card('Every night', {},
+    h('p', { class: 'caption', text: `Explore the newest build of ${app.packageName} once a night, as a mission, with nobody pressing Run. `
+      + 'A night with no new build since the last one is skipped.' }),
+    !sc.loaded ? h('p', { class: 'caption', text: 'Loading…' }) : mine ? h('div', { class: 'stack tight mt-sm' },
+      h('div', { class: 'row tight' }, pill(mine.enabled ? 'on' : 'paused', mine.enabled ? 'ok' : 'warn'),
+        h('span', { text: `${hourWords(mine.hourUtc)} · ${names(mine.personas)} · brief “${mine.brief}”` })),
+      mine.lastMissionId ? h('p', { class: 'caption' }, 'Last mission: ', h('a', { href: `#/ai/missions?m=${mine.lastMissionId}`, text: mine.lastStartedOn || 'open it' })) : null,
+      mine.lastNote ? h('p', { class: 'caption', text: `Last night: ${mine.lastNote}` }) : null,
+      h('div', { class: 'row tight' },
+        btn(mine.enabled ? 'Pause' : 'Resume', 'ghost tiny', () => void saveExploreSchedule(app.packageName, {
+          personas: mine.personas, brief: mine.brief, hourUtc: mine.hourUtc, enabled: !mine.enabled, onlyNewBuilds: mine.onlyNewBuilds })),
+        btn('Stop', 'ghost tiny', () => void deleteExploreSchedule(mine.id)))) : null,
+    h('div', { class: 'row tight mt-sm' },
+      h('select', { class: 'field', 'aria-label': 'Hour (UTC)', disabled: off, onchange: (e) => { state.ai.nightlyHour = Number(e.target.value); render(); } },
+        Array.from({ length: 24 }, (_, i) => h('option', { value: String(i), selected: i === hour, text: hourWords(i) }))),
+      btn(mine ? 'Save with the personas above' : 'Explore every night', mine ? 'ghost' : 'primary',
+        () => void saveExploreSchedule(app.packageName, { personas: f.personas, brief: f.brief, hourUtc: hour, enabled: true }),
+        { disabled: Boolean(why), title: why })),
+    why && !off ? h('p', { class: 'caption', text: why }) : null);
+}
+
 function aiEvidenceChip(f) {
   const [words, tone] = AI_EVIDENCE[f.evidence] || [f.evidence, ''];
   return pill(words, tone, { dot: f.evidence !== 'none' && f.evidence !== 'screenshot', title: f.evidenceDetail || null });
@@ -13826,6 +13905,7 @@ function aiExploreSection(off) {
   return h('div', { class: 'stack' },
     aiExploreStart(off),
     build ? aiExploreMatrix(build) : null,
+    build ? aiNightlyCard(build, off) : null,
     build ? aiReproduceCard(build) : null,
     build ? aiCompareCard(build) : null,
     build ? aiExploreFindings(build) : null,
