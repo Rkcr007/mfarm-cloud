@@ -13439,11 +13439,11 @@ export async function decideFromConsole(a, decision, scope) {
   state.ai.approvals = { ...state.ai.approvals, busy: a.id };
   render();
   try {
-    await api(`/v1/approvals/${encodeURIComponent(a.id)}/decision`, {
+    const out = await api(`/v1/approvals/${encodeURIComponent(a.id)}/decision`, {
       method: 'POST', body: decision === 'approve' ? { decision, scope } : { decision },
     });
     toast(decision === 'approve' ? 'Approved' : 'Rejected',
-      a.kind === 'bug' ? (decision === 'approve' ? BUG_APPROVED_WORDS : 'It is not a bug. The reason is kept.')
+      a.kind === 'bug' ? (decision === 'approve' ? (out?.filing === 'queued' ? BUG_FILING_WORDS : BUG_APPROVED_WORDS) : 'It is not a bug. The reason is kept.')
         : decision === 'approve' ? (scope === 'run' ? `${String(a.actionClass).replace(/_/g, ' ')} actions may go ahead for the rest of this run.` : 'This one action may go ahead.')
         : 'The action was not taken. The agent goes another way.', decision === 'approve' ? 'ok' : '');
   } catch (e) {
@@ -13459,7 +13459,9 @@ const CLASS_WORDS = {
 };
 
 /** Pinned by a test: approving a drafted bug files nothing, and the console must not say it did. */
-export const BUG_APPROVED_WORDS = 'Nothing is filed yet: no tracker is connected to this farm. Copy it as Markdown to file it yourself.';
+export const BUG_APPROVED_WORDS = 'Nothing is filed: no Linear connection here names a team for bugs. Copy it as Markdown to file it yourself.';
+/** Said only when the farm queued it for Linear: it is filed when Linear answers, not before. */
+export const BUG_FILING_WORDS = 'It is being filed in Linear. The link appears here once Linear answers.';
 
 const BUG_EVIDENCE_WORDS = {
   crash: 'The app crashed', stuck: 'The screen stopped changing', measured: 'Measured on the screen',
@@ -13603,7 +13605,16 @@ function aiApprovalsSection() {
       h('ul', { class: 'stack tight' }, recent.map((x) => h('li', { class: 'caption' },
         `${x.state} — ${x.kind === 'bug' ? `bug: ${(a.drafts || {})[x.bugDraftId]?.title || x.request?.title || 'a drafted bug'}`
           : CLASS_WORDS[x.actionClass] || x.actionClass}${x.decidedByEmail ? ` by ${x.decidedByEmail}` : ''}`
-          + `${x.reason && x.kind === 'bug' ? ` (“${x.reason}”)` : ''}, ${ago(x.decidedAt)}`)))) : null);
+          + `${x.reason && x.kind === 'bug' ? ` (“${x.reason}”)` : ''}, ${ago(x.decidedAt)}`,
+        x.kind === 'bug' && x.state === 'approved' ? filedLink(bugDetailOf(x.bugDraftId)?.filed) : null)))) : null);
+}
+
+/** Where an approved bug went: its Linear issue, still on its way, or stopped (with why). */
+function filedLink(f) {
+  if (!f) return null;
+  if (f.state === 'sent' && f.url) return h('span', {}, ' · ', h('a', { href: f.url, target: '_blank', rel: 'noopener', text: 'Filed in Linear' }));
+  if (f.state === 'dead') return h('span', { class: 'bad' }, ` · Not filed: ${f.error || 'Linear refused it'}`);
+  return h('span', {}, ' · Being filed in Linear');
 }
 
 /**

@@ -15,6 +15,7 @@
  * both well inside the 15-minute deadline. So the wait reads the screen every `keepAliveMs`. Commands
  * do NOT extend the lease, which stays the backstop: the mission runner (P1-2) sizes it.
  */
+import type { PoolClient } from 'pg';
 import { withSystem, withTenant } from '../db.ts';
 import { approvalOutcomes } from '../metrics.ts';
 import type { ActionClass } from './policy.ts';
@@ -146,15 +147,21 @@ export type DecideResult =
  */
 export async function decideApproval(orgId: string, id: string, by: { userId: string }, d: {
   decision: 'approve' | 'reject'; scope?: ApprovalScope; reason?: string | null;
+  /** Runs in the transaction that decides, only when this call decided: what the decision causes commits with it. */
+  inTx?: (c: PoolClient, approval: Approval) => Promise<void>;
 }): Promise<DecideResult> {
   // The name goes on the record as well as the id: the record must still say who after they leave.
   const email = (await withSystem((c) => c.query<{ email: string }>('SELECT email FROM users WHERE id = $1', [by.userId]))).rows[0]?.email;
   if (!email) return { ok: false, error: 'not_found', approval: null };
   const state: ApprovalState = d.decision === 'approve' ? 'approved' : 'rejected';
-  const r = await withTenant(orgId, (c) => c.query<Row>(
-    `UPDATE approvals SET state = $2, scope = $3, decided_by = $4, decided_by_email = $5, decided_at = now(), reason = $6
-      WHERE id = $1 AND state = 'pending' AND deadline > now() RETURNING ${COLUMNS}`,
-    [id, state, d.decision === 'approve' ? (d.scope ?? 'once') : null, by.userId, email, d.reason?.slice(0, 2000) || null]));
+  const r = await withTenant(orgId, async (c) => {
+    const out = await c.query<Row>(
+      `UPDATE approvals SET state = $2, scope = $3, decided_by = $4, decided_by_email = $5, decided_at = now(), reason = $6
+        WHERE id = $1 AND state = 'pending' AND deadline > now() RETURNING ${COLUMNS}`,
+      [id, state, d.decision === 'approve' ? (d.scope ?? 'once') : null, by.userId, email, d.reason?.slice(0, 2000) || null]);
+    if (out.rows[0] && d.inTx) await d.inTx(c, toApproval(out.rows[0]));
+    return out;
+  });
   if (r.rows[0]) {
     const approval = toApproval(r.rows[0]);
     approvalOutcomes.inc({ kind: approval.kind, outcome: state });

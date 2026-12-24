@@ -6402,3 +6402,16 @@ when the feature is broken. See issues 37 and 38.
     - Not the screen's whole accessibility tree: no step stores it. The check's list names what it found.
     - Console: the bug card reads each draft's detail once per queue load and links the recording and log.
 
+199. **AN APPROVED BUG IS FILED IN LINEAR.** 2026-12-24. #304's filing line. No migration.
+    - The farm's first outbox sender (`integrations/linear.ts`): one operation, `create_issue`. Its
+      external id is the issue's URL. A personal key (`lin_api_…`) is sent bare, an OAuth token as a
+      bearer. GraphQL refusals in a 200's body are read (`AUTHENTICATION` → auth, `RATELIMITED` → rate limit).
+    - A Linear connection names its bug team: `PATCH /v1/integrations/:id {"bugs":{"teamId","labelIds"}}`
+      (Linear only). Approve then enqueues in the deciding transaction (`decideApproval`'s `inTx`), the
+      decision answers `filing: "queued" | "no_tracker"`, and the draft's `filed` has the link.
+    - `MFARM_LINEAR_API_URL` is for tests and refused unless it is Linear or loopback.
+    - Test: `ai-bug-filing.test.ts` against a fake Linear (filed once with the marker, a lost answer
+      found rather than refiled, an auth refusal dead). Making `find` never find fails it.
+    - Owed: the owner's Linear key and team (RUNBOOK "File approved bugs in Linear"); missions from Linear
+      tickets stay P1-5 (#303, needs #283).
+

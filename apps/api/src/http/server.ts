@@ -53,6 +53,10 @@ import { startMissionLoop } from '../missions/engine.ts';
 import { MISSION_STAGES } from '../missions/kinds.ts';
 import { startScheduleLoop } from '../missions/schedule.ts';
 import { sendDue } from '../integrations/outbox.ts';
+import { registerLinear } from '../integrations/linear.ts';
+
+// The one Linear write this farm makes: filing an approved bug draft (#304).
+registerLinear();
 import { loadConfig } from '../config.ts';
 import { startAiRunner, aiConfigured } from '../ai/runner.ts';
 import { configuredSlots, type ModelSlot } from '../ai/provider.ts';

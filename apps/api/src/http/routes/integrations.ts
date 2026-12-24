@@ -53,7 +53,7 @@ export const webhookPathOf = (provider: string, id: string) =>
 export const HOOK_BODY_LIMIT = 5 * 1024 * 1024;
 
 interface ConnectionRow {
-  id: string; provider: string; label: string; status: string; external_id: string | null;
+  id: string; provider: string; label: string; status: string; external_id: string | null; config: Record<string, unknown> | null;
   last_delivery_at: Date | null; last_rejected_at: Date | null; last_rejected_reason: string | null;
   created_at: Date; created_by_email: string | null;
   events_24h: string; pending: string; dead: string;
@@ -68,7 +68,7 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
   async function list(orgId: string, only?: string) {
     return withTenant(orgId, async (c) => {
       const conns = (await c.query<ConnectionRow>(
-        `SELECT k.id, k.provider, k.label, k.status, k.external_id, k.last_delivery_at, k.last_rejected_at,
+        `SELECT k.id, k.provider, k.label, k.status, k.external_id, k.config, k.last_delivery_at, k.last_rejected_at,
                 k.last_rejected_reason, k.created_at, u.email AS created_by_email,
                 (SELECT count(*) FROM integration_events e
                   WHERE e.connection_id = k.id AND e.received_at > now() - interval '24 hours')::text AS events_24h,
@@ -86,6 +86,9 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
       return conns.map((r) => ({
         id: r.id, provider: r.provider, label: r.label, status: r.status, externalId: r.external_id,
         webhookPath: webhookPathOf(r.provider, r.id),
+        // Where an approved bug is filed through this connection, if anywhere (Linear only).
+        bugs: r.provider === 'linear' && typeof r.config?.bugTeamId === 'string'
+          ? { teamId: r.config.bugTeamId, labelIds: Array.isArray(r.config.bugLabelIds) ? r.config.bugLabelIds : [] } : null,
         credentials: creds.filter((cr) => cr.connection_id === r.id).map((cr) => ({
           kind: cr.kind, setAt: cr.set_at.toISOString(), setBy: cr.set_by_email,
           readable: openCredential(k, orgId, r.id, cr.kind, cr.sealed) !== null,
@@ -125,13 +128,22 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ integration });
   });
 
-  app.patch<{ Params: { id: string }; Body: { label?: string; status?: 'active' | 'disabled' } }>('/integrations/:id', {
+  app.patch<{ Params: { id: string }; Body: { label?: string; status?: 'active' | 'disabled'; bugs?: { teamId: string | null; labelIds?: string[] } } }>('/integrations/:id', {
     schema: {
       body: {
         type: 'object', additionalProperties: false, minProperties: 1,
         properties: {
           label: { type: 'string', minLength: 1, maxLength: 80 },
           status: { type: 'string', enum: ['active', 'disabled'] },
+          // Where an approved bug draft is filed (E5.2, #304): a Linear team, and labels it carries.
+          // `teamId: null` stops filing through this connection.
+          bugs: {
+            type: 'object', additionalProperties: false, required: ['teamId'],
+            properties: {
+              teamId: { type: ['string', 'null'], minLength: 1, maxLength: 100 },
+              labelIds: { type: 'array', maxItems: 10, items: { type: 'string', minLength: 1, maxLength: 100 } },
+            },
+          },
         },
       },
     },
@@ -140,9 +152,23 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
     const id = idParam(req.params.id);
     const label = req.body.label?.trim();
     if (req.body.label !== undefined && !label) throw badRequest('A label cannot be blank.');
-    const n = await withTenant(orgId, async (c) => (await c.query(
-      `UPDATE integration_connections SET label = COALESCE($3, label), status = COALESCE($4, status)
-        WHERE org_id = $1 AND id = $2`, [orgId, id, label ?? null, req.body.status ?? null])).rowCount);
+    const bugs = req.body.bugs;
+    const n = await withTenant(orgId, async (c) => {
+      if (bugs) {
+        const provider = (await c.query<{ provider: string }>('SELECT provider FROM integration_connections WHERE org_id = $1 AND id = $2', [orgId, id])).rows[0]?.provider;
+        if (!provider) return 0;
+        if (provider !== 'linear') throw badRequest('Bugs are filed in Linear only: this connection is ' + provider + '.');
+      }
+      return (await c.query(
+        `UPDATE integration_connections SET label = COALESCE($3, label), status = COALESCE($4, status),
+                config = CASE WHEN $5::boolean THEN
+                           (config - 'bugTeamId' - 'bugLabelIds')
+                           || CASE WHEN $6::text IS NULL THEN '{}'::jsonb
+                                   ELSE jsonb_build_object('bugTeamId', $6::text, 'bugLabelIds', $7::jsonb) END
+                         ELSE config END
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, id, label ?? null, req.body.status ?? null, !!bugs, bugs?.teamId ?? null, JSON.stringify(bugs?.labelIds ?? [])])).rowCount;
+    });
     if (!n) throw notFound('Integration');
     const [integration] = await list(orgId, id);
     return { integration };
