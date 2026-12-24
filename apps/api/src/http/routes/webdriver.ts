@@ -543,6 +543,14 @@ export async function webdriverRoutes(app: FastifyInstance) {
       if (build && upstreamCaps['appium:appPackage'] === undefined) {
         upstreamCaps['appium:appPackage'] = build.packageName;
       }
+      // THE APP'S LANGUAGE SURVIVES THE SESSION'S START (E2.1, found on the farm 2026-12-24). Without
+      // `noReset`, UiAutomator2 clears the app's data as the session starts, and clearing an app's
+      // data clears its per-app language with it: the worker read `ar-EG` back, and the app opened
+      // in English. The clear does nothing else here: the build was installed on a device the reset
+      // had just wiped. A suite that asked for a reset as well is refused by the parser.
+      if (caps.deviceSettings?.locale && upstreamCaps['appium:noReset'] === undefined) {
+        upstreamCaps['appium:noReset'] = true;
+      }
       // Overridden, never merged: a client that picks its own udid is choosing a device, and the
       // device it chooses may belong to another tenant right now.
       //

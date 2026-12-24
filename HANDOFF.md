@@ -6128,3 +6128,19 @@ when the feature is broken. See issues 37 and 38.
       refused an edit by name.
     - Console: AI → Personas lists the library and the org's own, each with its phone in the
       server's words. Creating one is API-only until the exploration screen (E2.5).
+177. **E2.1 ON THE FARM, AND THE DEFECT IT FOUND (D123).** 2026-12-24.
+    - The lab's worker was redeployed to `02e10b9` with `deploy/worker-deploy.sh`, and both devices
+      declared `device-settings`. The control plane auto-deployed `02e10b9` (migration 077). The lab
+      had idle-stopped and was started with `gcloud`.
+    - A Pantry session with `{fontScale: 2, theme: dark, locale: ar-EG}` opened in 25 s; the worker
+      logged that the settings were applied and read back. The session page said "font 200%, dark
+      theme, app language ar-EG". After release the device was READY in 55 s. adb on it then read
+      font 1.0, night mode no, contrast null and no size override, and the worker had reported no
+      leak.
+    - **D123.** The app opened in English: its language read `[]` afterwards, while font and dark
+      mode had held. Appium's default `noReset: false` clears the app's data as the session starts,
+      and that clears the per-app language. The same session with `appium:noReset: true` opened in
+      Arabic. Fix: the hub sends `noReset: true` when the settings name a language, and refuses a
+      language together with a reset.
+    - The fixed path still has to be watched once on the farm after this deploys (open the same
+      persona session with no `noReset` of the caller's: it must read Arabic).
