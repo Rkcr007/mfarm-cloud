@@ -6076,3 +6076,15 @@ when the feature is broken. See issues 37 and 38.
       settings icon and the 24×24 dp delete button, and found nothing on Welcome.
     - Not yet seen: the loop rule and the signals inside a real model run. That needs a model key
       (#397).
+174. **PANTRY, THE PLANTED-BUG BENCHMARK (E0.3).** 2026-12-24.
+    - `bench/android`: a small Java app with 13 deliberate bugs, its answer key `BUGS.json`, and
+      `deploy/bench-score.mjs` to score an explore run's findings against it (recall, misses, findings
+      nothing planted).
+    - It is built by `build.sh` with the SDK alone (`aapt2`, `javac`, `d8`, `apksigner`); this Mac and
+      CI have no Gradle or Kotlin. CI builds it on every push (`bench-apk`).
+    - Uploaded and run on `mfarm-cloud`:
+      - B01 (crash) seen, but only in logcat;
+      - B02 was a freeze, not an ANR, and the key now says so;
+      - B03 and B04 caught by E1's a11y check on the real screen;
+      - B13 ("1 items") shown as planted.
+    - The baseline run, today's engine scored on Pantry, needs a model key (#397).

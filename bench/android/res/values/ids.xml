@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Every control has a resource id, as a real app's would: the screen signature reads them. -->
+<resources>
+  <item type="id" name="welcome_title" /><item type="id" name="welcome_sub" /><item type="id" name="get_started" />
+  <item type="id" name="terms" /><item type="id" name="signup_title" /><item type="id" name="name" />
+  <item type="id" name="email" /><item type="id" name="create" /><item type="id" name="pantry_title" />
+  <item type="id" name="settings" /><item type="id" name="count" /><item type="id" name="item_name" />
+  <item type="id" name="delete" /><item type="id" name="add_item" /><item type="id" name="sync" />
+  <item type="id" name="help" /><item type="id" name="new_item_title" /><item type="id" name="item_input" />
+  <item type="id" name="save" /><item type="id" name="settings_title" /><item type="id" name="sort_az" />
+  <item type="id" name="help_title" /><item type="id" name="help_body" />
+</resources>

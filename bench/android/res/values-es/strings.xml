@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">Despensa</string>
+  <string name="welcome_title">Despensa</string>
+  <string name="welcome_sub">Lleva la cuenta de lo que hay en tu cocina.</string>
+  <string name="get_started">Empezar</string>
+  <string name="terms">Al continuar aceptas las condiciones de uso.</string>
+  <string name="signup_title">Crea tu cuenta</string>
+  <string name="your_name">Tu nombre</string>
+  <string name="email">Correo electrónico</string>
+  <string name="create">Crear cuenta</string>
+  <string name="pantry_title">Tu despensa</string>
+  <string name="count">%1$d artículos</string>
+  <string name="sync">Sincronizar</string>
+  <string name="help">Ayuda</string>
+  <string name="new_item">Nuevo artículo</string>
+  <string name="item_hint">Nombre del artículo</string>
+  <string name="save">Guardar</string>
+  <string name="saved">Guardado</string>
+  <string name="settings">Ajustes</string>
+  <string name="sort">Ordenar de la A a la Z</string>
+  <string name="help_title">Ayuda</string>
+  <string name="help_body">Despensa guarda una lista de lo que hay en tu cocina. Toca Añadir artículo para añadir algo y la × junto a un artículo para quitarlo. Sincronizar mantiene tu despensa al día.</string>
+</resources>

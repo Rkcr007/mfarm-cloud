@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pantry: MFARM's planted-bug benchmark (BUGS.json). B07: supportsRtl="false", so nothing mirrors. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.mfarm.bench">
+  <application android:label="@string/app_name" android:supportsRtl="false"
+               android:theme="@android:style/Theme.DeviceDefault.DayNight" android:icon="@android:drawable/sym_def_app_icon">
+    <activity android:name=".WelcomeActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+    <activity android:name=".SignUpActivity" android:exported="false" />
+    <activity android:name=".PantryActivity" android:exported="false" />
+    <activity android:name=".AddItemActivity" android:exported="false" />
+    <activity android:name=".SettingsActivity" android:exported="false" />
+    <activity android:name=".HelpActivity" android:exported="false" />
+  </application>
+</manifest>

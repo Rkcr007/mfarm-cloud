@@ -379,6 +379,30 @@ jobs:
             -w /work --entrypoint promtool \
             prom/prometheus:v2.55.1 test rules alerts.test.yml
 
+  bench-apk:
+    name: Benchmark app builds (Pantry, ADR-0064 §8)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The planted-bug benchmark is built with the Android SDK the runner already has: no Gradle, no
+    # Kotlin, nothing downloaded. A bug planted in its source that stops it compiling is caught here,
+    # not on the day someone needs a baseline.
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and read back what was built
+        run: |
+          set -eu
+          OUT="$RUNNER_TEMP/bench"
+          ./bench/android/build.sh "$OUT"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$BT/aapt2" dump badging "$OUT/pantry.apk" | tee "$OUT/badging.txt" | head -3
+          grep -q "package: name='dev.mfarm.bench'" "$OUT/badging.txt"
+          grep -q "sdkVersion:'29'" "$OUT/badging.txt"
+          sha256sum "$OUT/pantry.apk"
+
   yaml-lint:
     name: Workflow hygiene (YAML, pins, shell syntax)
     runs-on: ubuntu-latest
