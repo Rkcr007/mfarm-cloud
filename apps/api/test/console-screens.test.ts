@@ -8047,6 +8047,26 @@ describe('the AI testing screen', () => {
     assert.ok(!findByText(mod.SCREENS.run(), 'Explain this failure'), 'one bought diagnosis is shown, not offered again');
   });
 
+  test('an app-bug diagnosis offers "Draft a bug" (ADR-0065); no other verdict does', async () => {
+    seed({ name: 'run', id: 'run-1' });
+    const diag = (verdict: string) => ({ id: 'dg-9', sessionId: 'sess-1', verdict, summary: 'The total ignores the coupon', evidence: [],
+      suggestedFix: null, inputs: {}, model: 'm', priceInr: 12, createdAt: new Date().toISOString(), createdBy: null });
+    mod.state.ai.diag = { 'sess-1': { loaded: true, loading: false, busy: false, items: [diag('test_bug')] } };
+    assert.ok(!findByText(mod.SCREENS.run(), 'Draft a bug'), 'a test bug is not the app\'s');
+    mod.state.ai.diag = { 'sess-1': { loaded: true, loading: false, busy: false, items: [diag('app_bug')] } };
+    const tree = mod.SCREENS.run();
+    assert.match(textOf(tree), /A person decides in Approvals; nothing is filed before that\./);
+    const sent = capture({ outcome: 'joined', bugDraft: { id: 'dr-9' } });
+    findByText(tree, 'Draft a bug').click();
+    await new Promise((r) => setTimeout(r, 0));
+    const post = sent.find((x) => x.method === 'POST');
+    assert.equal(post?.url, '/v1/ai/diagnoses/dg-9/draft');
+    const after = mod.SCREENS.run();
+    assert.match(textOf(after), new RegExp(mod.DRAFTED_WORDS.joined));
+    assert.equal(findByText(after, 'Open Approvals', 'a')?.getAttribute('href'), '#/ai/approvals');
+    assert.ok(!findByText(after, 'Draft a bug'), 'drafted once, not offered again');
+  });
+
   test('a diagnosis already bought is shown on arrival, and a farm with AI off offers nothing', () => {
     seed({ name: 'run', id: 'run-1' });
     mod.state.ai.diag = { 'sess-1': { loaded: true, loading: false, busy: false, items: [{

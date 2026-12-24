@@ -251,6 +251,14 @@ export interface DraftDetail extends DraftSummary {
     findingId: string; runId: string; step: number; persona: string | null; expected: string; actual: string;
     evidenceDetail: string; build: string | null; device: string | null; screenshotUrl: string | null;
   } | null;
+  /**
+   * A draft from a diagnosed failure (ADR-0065): what failed, and the model's account of why, labelled
+   * as the model's. Null for a draft from an exploration's findings.
+   */
+  diagnosis: {
+    id: string; sessionId: string; runId: string | null; test: string | null; failure: string | null; summary: string;
+    evidence: string[]; suggestedFix: string | null; model: string; build: string | null; device: string | null;
+  } | null;
   steps: DraftStep[];
   /** What the farm kept that backs it. (`evidence` is the grade, from DraftSummary.) */
   kept: DraftEvidence;
@@ -290,9 +298,23 @@ export async function readDraft(orgId: string, id: string): Promise<DraftDetail 
 async function readDraftOn(c: Q, id: string): Promise<DraftDetail | null> {
   {
     await expireDueBugs(c, id);
-    const d = (await c.query<SummaryRow & { lead_finding_id: string | null }>(
-      `SELECT ${SUMMARY}, d.lead_finding_id FROM bug_drafts d ${LATEST} WHERE d.id = $1`, [id])).rows[0];
+    const d = (await c.query<SummaryRow & { lead_finding_id: string | null; lead_diagnosis_id: string | null }>(
+      `SELECT ${SUMMARY}, d.lead_finding_id, d.lead_diagnosis_id FROM bug_drafts d ${LATEST} WHERE d.id = $1`, [id])).rows[0];
     if (!d) return null;
+    const diag = d.lead_diagnosis_id ? (await c.query<{
+      id: string; session_id: string; summary: string; evidence: string[] | null; suggested_fix: string | null; model: string;
+      run_id: string | null; test_name: string | null; failed_name: string | null; failure: string | null; version: string | null; device: string | null;
+    }>(
+      `SELECT g.id, g.session_id, g.summary, g.evidence, g.suggested_fix, g.model,
+              r.id AS run_id, t.name AS test_name,
+              (SELECT name FROM test_results WHERE session_id = g.session_id AND status = 'failed' ORDER BY reported_at LIMIT 1) AS failed_name,
+              (SELECT failure FROM test_results WHERE session_id = g.session_id AND status = 'failed' ORDER BY reported_at LIMIT 1) AS failure,
+              coalesce(b.version_name, b.version_code::text) AS version,
+              (SELECT dv.model FROM devices dv WHERE dv.id = s.device_id) AS device
+         FROM ai_diagnoses g JOIN sessions s ON s.id = g.session_id LEFT JOIN app_builds b ON b.id = s.app_build_id
+         LEFT JOIN LATERAL (SELECT id, ai_test_id FROM ai_runs WHERE session_id = g.session_id ORDER BY created_at DESC LIMIT 1) r ON true
+         LEFT JOIN ai_tests t ON t.id = r.ai_test_id
+        WHERE g.id = $1`, [d.lead_diagnosis_id])).rows[0] : undefined;
     const lead = d.lead_finding_id ? (await c.query<{
       id: string; ai_run_id: string; step_n: number; persona_name: string | null; expected: string; actual: string; evidence_detail: string;
       version: string | null; device: string | null; has_shot: boolean; session_id: string | null; signals: StepSignalsRow | null;
@@ -312,17 +334,26 @@ async function readDraftOn(c: Q, id: string): Promise<DraftDetail | null> {
         const w = stepLine(s.action);
         if (w && (s.result === null || s.result === 'ok' || s.result === 'done')) steps.push({ n: s.n, words: w });
       }
+    } else if (diag?.run_id) {
+      // An AI run's failure: every move it made, to where it failed.
+      const rows = (await c.query<{ n: number; action: Parameters<typeof stepLine>[0]; result: string | null }>(
+        'SELECT n, action, result FROM ai_steps WHERE ai_run_id = $1 ORDER BY n', [diag.run_id])).rows;
+      for (const s of rows) {
+        const w = stepLine(s.action);
+        if (w && (s.result === null || s.result === 'ok' || s.result === 'done')) steps.push({ n: s.n, words: w });
+      }
     }
-    const stored = lead?.session_id ? (await c.query<{ id: string; kind: string; size_bytes: string }>(
+    const sessionId = lead?.session_id ?? diag?.session_id ?? null;
+    const stored = sessionId ? (await c.query<{ id: string; kind: string; size_bytes: string }>(
       `SELECT DISTINCT ON (kind) id, kind, size_bytes FROM artifacts
-        WHERE session_id = $1 AND kind IN ('video', 'logcat') ORDER BY kind, created_at DESC`, [lead.session_id])).rows : [];
+        WHERE session_id = $1 AND kind IN ('video', 'logcat') ORDER BY kind, created_at DESC`, [sessionId])).rows : [];
     const blob = (kind: string) => {
       const a = stored.find((k) => k.kind === kind);
       return a ? { id: a.id, url: `/v1/artifacts/${a.id}/blob`, sizeBytes: Number(a.size_bytes) } : null;
     };
     const sig = lead?.signals ?? null;
     const kept: DraftEvidence = {
-      sessionId: lead?.session_id ?? null,
+      sessionId,
       recording: blob('video'),
       log: blob('logcat'),
       crash: sig?.crash ?? null,
@@ -348,6 +379,11 @@ async function readDraftOn(c: Q, id: string): Promise<DraftDetail | null> {
         actual: lead.actual, evidenceDetail: lead.evidence_detail, build: lead.version, device: lead.device,
         screenshotUrl: lead.has_shot ? `/v1/ai/runs/${lead.ai_run_id}/steps/${lead.step_n}/screenshot` : null,
       } : null,
+      diagnosis: diag ? {
+        id: diag.id, sessionId: diag.session_id, runId: diag.run_id, test: diag.test_name ?? diag.failed_name,
+        failure: diag.failure ? diag.failure.slice(0, 2000) : null, summary: diag.summary, evidence: diag.evidence ?? [],
+        suggestedFix: diag.suggested_fix, model: diag.model, build: diag.version, device: diag.device,
+      } : null,
       steps,
       kept,
       filed: filing ? { provider: filing.provider, state: filing.state, url: filing.external_id, error: filing.last_error } : null,
@@ -361,11 +397,12 @@ async function readDraftOn(c: Q, id: string): Promise<DraftDetail | null> {
 
 const EVIDENCE_WORDS: Record<string, string> = {
   crash: 'the app crashed', stuck: 'the screen did not change', measured: 'measured on the screen',
-  text_found: 'the words are on the screen', screenshot: 'a screenshot only',
+  text_found: 'the words are on the screen', screenshot: 'a screenshot only', test_failed: 'a test failed',
 };
 
 /** What would be filed: the draft as a tracker's issue body. Plain Markdown, no farm secrets. */
-export function draftMarkdown(d: Pick<DraftDetail, 'title' | 'severity' | 'evidence' | 'occurrences' | 'app' | 'lead' | 'steps' | 'seen'> & { kept?: DraftEvidence }): string {
+export function draftMarkdown(d: Pick<DraftDetail, 'title' | 'severity' | 'evidence' | 'occurrences' | 'app' | 'lead' | 'steps' | 'seen'> & { kept?: DraftEvidence; diagnosis?: DraftDetail['diagnosis'] }): string {
+  if (d.diagnosis) return diagnosisMarkdown(d, d.diagnosis);
   const l = d.lead;
   const builds = [...new Set(d.seen.map((s) => s.build).filter(Boolean))];
   const lines = [
@@ -397,6 +434,36 @@ export function draftMarkdown(d: Pick<DraftDetail, 'title' | 'severity' | 'evide
     lines.push('', `_${said[0]!.toUpperCase()}${said.slice(1)} of the session ${what.length === 1 ? 'is' : 'are'} kept in MFARM._`);
   }
   lines.push('', '_Drafted by an MFARM exploration and approved by a person._');
+  return lines.join('\n');
+}
+
+/** A diagnosed failure's issue body (ADR-0065): what failed is code's; why is the model's, and says so. */
+function diagnosisMarkdown(d: Pick<DraftDetail, 'title' | 'severity' | 'evidence' | 'occurrences' | 'app' | 'steps'> & { kept?: DraftEvidence },
+  g: NonNullable<DraftDetail['diagnosis']>): string {
+  const lines = [
+    `## ${d.title}`,
+    '',
+    `**Severity:** ${d.severity} · **Evidence:** ${EVIDENCE_WORDS[d.evidence] ?? d.evidence} · **Seen:** ${d.occurrences} time${d.occurrences === 1 ? '' : 's'}`,
+    `**App:** ${d.app}${g.build ? ` ${g.build}` : ''}${g.device ? ` · **Device:** ${g.device}` : ''}`,
+    '', '### What failed',
+    g.test ? `The test **${g.test}** failed.` : 'A test failed.',
+  ];
+  if (g.failure) lines.push('', '```', g.failure.split('\n').slice(0, 12).join('\n'), '```');
+  if (d.steps.length) {
+    lines.push('', '### Steps');
+    d.steps.forEach((s, i) => lines.push(`${i + 1}. ${s.words}`));
+  }
+  lines.push('', '### Why, in the diagnosis', g.summary);
+  if (g.evidence.length) lines.push('', ...g.evidence.slice(0, 8).map((e) => `- ${e}`));
+  if (g.suggestedFix) lines.push('', `**Suggested fix:** ${g.suggestedFix}`);
+  lines.push('', `_The diagnosis is a model's account (${g.model}) of the session's own evidence; a person read it and called it the app's bug._`);
+  const k = d.kept;
+  if (k && (k.recording || k.log)) {
+    const what = [k.recording ? 'a recording' : null, k.log ? 'the system log' : null].filter(Boolean) as string[];
+    const said = what.join(' and ');
+    lines.push('', `_${said[0]!.toUpperCase()}${said.slice(1)} of the session ${what.length === 1 ? 'is' : 'are'} kept in MFARM._`);
+  }
+  lines.push('', '_Drafted from an MFARM failure diagnosis and approved by a person._');
   return lines.join('\n');
 }
 
@@ -449,5 +516,87 @@ export async function markKnown(orgId: string, id: string, known: boolean | null
   return withTenant(orgId, async (c) => {
     const r = await c.query('UPDATE bug_drafts SET already_known = $2 WHERE id = $1', [id, known]);
     return r.rowCount ? 'ok' : 'not_found';
+  });
+}
+
+/* ------------------------------------------------------- a diagnosed failure (ADR-0065, 090) */
+
+export type DiagnosisDraftOutcome =
+  | { outcome: 'created' | 'joined' | 'already'; draftId: string }
+  | { outcome: 'not_found' }
+  | { outcome: 'not_app_bug'; verdict: string }
+  | { outcome: 'no_app' };
+
+/** Which failing test a diagnosis is about: a saved test, else the suite's failed test, else the session. */
+export function failureKeyOf(s: { aiTestId: string | null; failedTest: string | null; sessionId: string }): string {
+  if (s.aiTestId) return `ai-test:${s.aiTestId}`;
+  if (s.failedTest) return `test:${s.failedTest.slice(0, 290)}`;
+  return `session:${s.sessionId}`;
+}
+
+/** The test's name and the diagnosis's first sentence, within a title's 200 characters. */
+export function diagnosisTitle(test: string | null, summary: string): string {
+  const first = (summary.split(/(?<=[.!?])\s+/)[0] ?? '').trim();
+  const t = test && first ? `${test}: ${first}` : test || first || 'A test failed';
+  return t.length > 200 ? `${t.slice(0, 199)}…` : t;
+}
+
+/**
+ * A person drafts a bug from a diagnosis that says `app_bug` (ADR-0065). It joins the failing test's
+ * draft while that one still waits; otherwise it is a new draft, asked about like an exploration's.
+ */
+export async function draftFromDiagnosis(orgId: string, diagnosisId: string, env: NodeJS.ProcessEnv = process.env): Promise<DiagnosisDraftOutcome> {
+  const ms = bugApprovalMs(env);
+  return withTenant(orgId, async (c) => {
+    const d = (await c.query<{ id: string; session_id: string; verdict: string; summary: string; package_name: string | null }>(
+      `SELECT d.id, d.session_id, d.verdict, d.summary, b.package_name
+         FROM ai_diagnoses d JOIN sessions s ON s.id = d.session_id LEFT JOIN app_builds b ON b.id = s.app_build_id
+        WHERE d.id = $1`, [diagnosisId])).rows[0];
+    if (!d) return { outcome: 'not_found' };
+    if (d.verdict !== 'app_bug') return { outcome: 'not_app_bug', verdict: d.verdict };
+    if (!d.package_name) return { outcome: 'no_app' };
+    const app = d.package_name;
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 87))', [`${orgId}/${app}`]);
+    const already = (await c.query<{ draft_id: string }>('SELECT draft_id FROM bug_draft_diagnoses WHERE diagnosis_id = $1', [diagnosisId])).rows[0];
+    if (already) return { outcome: 'already', draftId: already.draft_id };
+
+    const run = (await c.query<{ id: string; ai_test_id: string | null; test_name: string | null }>(
+      `SELECT r.id, r.ai_test_id, t.name AS test_name FROM ai_runs r LEFT JOIN ai_tests t ON t.id = r.ai_test_id
+        WHERE r.session_id = $1 ORDER BY r.created_at DESC LIMIT 1`, [d.session_id])).rows[0] ?? null;
+    const failed = (await c.query<{ name: string; failure: string | null }>(
+      `SELECT name, failure FROM test_results WHERE session_id = $1 AND status = 'failed' ORDER BY reported_at LIMIT 1`,
+      [d.session_id])).rows[0] ?? null;
+    const key = failureKeyOf({ aiTestId: run?.ai_test_id ?? null, failedTest: failed?.name ?? null, sessionId: d.session_id });
+    const test = run?.test_name ?? failed?.name ?? null;
+    const link = (draftId: string) => c.query(
+      'INSERT INTO bug_draft_diagnoses (draft_id, diagnosis_id, org_id) VALUES ($1, $2, $3)', [draftId, diagnosisId, orgId]);
+
+    // The failing test's draft, if one still waits for a person. A decided one stands; the next is new.
+    const candidates = (await c.query<{ id: string }>(
+      `SELECT id FROM bug_drafts WHERE app_package = $1 AND failure_key = $2 ORDER BY first_seen_at DESC LIMIT 5`, [app, key])).rows;
+    for (const cand of candidates) {
+      if (await latestApprovalState(c, cand.id) !== 'pending') continue;
+      await link(cand.id);
+      await c.query('UPDATE bug_drafts SET occurrences = occurrences + 1, last_seen_at = now() WHERE id = $1', [cand.id]);
+      return { outcome: 'joined', draftId: cand.id };
+    }
+
+    const title = diagnosisTitle(test, d.summary);
+    const failure = (failed?.failure ?? '').split('\n')[0]!.slice(0, 500) || null;
+    const id = (await c.query<{ id: string }>(
+      `INSERT INTO bug_drafts (org_id, app_package, lead_diagnosis_id, failure_key, title, severity, evidence)
+       VALUES ($1, $2, $3, $4, $5, 'major', 'test_failed') RETURNING id`,
+      [orgId, app, diagnosisId, key, title])).rows[0]!.id;
+    await link(id);
+    await c.query(
+      `INSERT INTO approvals (org_id, kind, bug_draft_id, rule, request, deadline)
+       VALUES ($1, 'bug', $2, 'diagnosis:app_bug', $3, now() + make_interval(secs => $4::double precision / 1000))`,
+      [orgId, id, JSON.stringify({
+        title, severity: 'major', evidence: 'test_failed',
+        evidenceDetail: failure ? `The test failed: ${failure}` : 'The test failed.',
+        expected: test ? `“${test}” passes.` : 'The test passes.', actual: failure ?? d.summary.slice(0, 500),
+        persona: null, runId: run?.id ?? null, step: null, app, diagnosisId, sessionId: d.session_id, test,
+      }), ms]);
+    return { outcome: 'created', draftId: id };
   });
 }
