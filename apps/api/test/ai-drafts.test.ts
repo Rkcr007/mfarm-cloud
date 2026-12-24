@@ -87,3 +87,19 @@ test('a nightly mission says what it drafted, and says nothing when it drafted n
   assert.equal(draftWords({ new: 2, repeats: 3, waiting: 2 }), ' 2 new bug drafts, 3 found again; 2 wait for a person in Approvals.');
   assert.equal(draftWords({ new: 0, repeats: 2, waiting: 0 }), ' 2 found again; none waits for a person.');
 });
+
+test('what code measured, and what the farm kept, go on the draft as written; nothing measured adds nothing', () => {
+  const base = {
+    title: 'Settings icon has no name', severity: 'major', evidence: 'measured', occurrences: 1, app: 'dev.example.shop',
+    lead: null, steps: [], seen: [],
+  };
+  const md = draftMarkdown({ ...base, kept: {
+    sessionId: 's', recording: { id: 'v', url: '/v1/artifacts/v/blob', sizeBytes: 9 }, log: { id: 'l', url: '/v1/artifacts/l/blob', sizeBytes: 9 },
+    crash: 'crash', fault: { exception: 'java.lang.NullPointerException', at: 'dev.example.shop.Cart.total' }, frozenMs: 8087,
+    a11y: { unit: 'dp', min: 48, unnamed: [null, 'gear'], small: [{ name: 'Delete', w: 24, h: 24 }] },
+  } });
+  assert.match(md, /### Measured\n- Android: the app stopped\n- System log: `java\.lang\.NullPointerException` at `dev\.example\.shop\.Cart\.total`\n- The screen took 8\.1 s to respond\n- No name a screen reader can read: an unlabelled control, “gear”\n- Below 48 dp: “Delete” \(24×24\)/);
+  assert.match(md, /_A recording and the system log of the session are kept in MFARM\._/);
+  const none = draftMarkdown({ ...base, kept: { sessionId: null, recording: null, log: null, crash: null, fault: null, frozenMs: null, a11y: null } });
+  assert.doesNotMatch(none, /Measured|kept in MFARM/);
+});
