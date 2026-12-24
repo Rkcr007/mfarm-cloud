@@ -83,12 +83,22 @@ Stored on the step (`ai_steps.signals`, migration 076), for task runs too:
     `deviceScreenDensity`, else `mobile: deviceInfo`) or under 44 pt on iOS.
   Elements cut by the screen's edge, containers larger than a third of the screen, the keyboard and
   system UI are skipped.
-- **Crash or ANR.** Two signals:
+- **Crash or ANR.** Three signals, the first outranking the rest:
+  - the system log since the last step, read through Appium's `logcat` log type (no shell):
+    `FATAL EXCEPTION` for the app's process, `ANR in` the app, or a native `Fatal signal` in its
+    pid. The step keeps the exception's class and the app's own first stack frame
+    (`SignUpActivity.java:30`), never the exception's message, which is the app's text and may be the
+    customer's data. Whatever the log held before the run began is read once and dropped;
   - the system's crash or not-responding dialog, found by its resource id (`android:id/aerr_*`);
   - the app under test leaving the foreground after an action that would not explain it, from
-    `mobile: queryAppState`, which needs no shell.
-  The logcat artifact uploaded at release supplies the stack trace afterwards. It is evidence, not
-  the trigger.
+    `mobile: queryAppState`.
+  *Amended 2026-12-24 by what E0.3 saw on the farm:* Android 17 Cuttlefish shows no crash dialog. It
+  restarts the crashed app on its first screen within a second, and `queryAppState` reads it as
+  running. The dialog and the app state never fired; only the log saw the crash. Reading Appium's
+  buffer takes nothing from the session's logcat artifact, which the worker dumps over adb at release.
+- **Frozen.** The first read of the screen after an action took at least 5 s, Android's own input
+  timeout. Driven by Appium, a blocked main thread never becomes an ANR: UiAutomator2 waits for the app
+  to go idle before its next touch. The wait is the measurement (on the farm, 8087 ms against ~400).
 
 **A loop rule for every run.** After 6 model turns in a row that showed nothing new, the next prompt
 says so. After 12, the run stops as `looped`. "Nothing new" means novelty, not the signature, so

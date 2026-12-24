@@ -7737,6 +7737,34 @@ describe('the AI testing screen', () => {
     assert.match(textOf(mod.SCREENS.airun()), /Driven by the AI — kept as this test's route if it passes/);
   });
 
+  test('a step shows what its screen showed with no model: a crash with its frame, a freeze, the a11y check (ADR-0064 §4)', () => {
+    seed({ name: 'airun', id: 'air-1' });
+    mod.state.ai = aiState({ detail: { aiRun: aiRun(), fetchedAt: Date.now(), steps: [
+      { n: 1, phase: 'act', thought: 'Create the account', action: { tool: 'tap_element', input: { index: 3 } }, result: 'ok',
+        screenshotUrl: null, elementCount: 6, priceInr: 0.2, by: 'model',
+        signals: { screen: 'a1b2c3d4e5f6', fresh: true, crash: 'crash',
+          fault: { exception: 'java.lang.StringIndexOutOfBoundsException', at: 'SignUpActivity.java:30' } } },
+      { n: 2, phase: 'act', thought: 'Sync the list', action: { tool: 'tap_element', input: { index: 4 } }, result: 'ok',
+        screenshotUrl: null, elementCount: 9, priceInr: 0.2, by: 'model',
+        signals: { screen: 'f6e5d4c3b2a1', fresh: false, frozen: 8087,
+          a11y: { unnamed: [{ x: 900, y: 100, width: 60, height: 60, name: null }], small: [], unit: 'dp', min: 48 } } },
+      { n: 3, phase: 'act', thought: 'Before signals', action: { tool: 'tap_element', input: { index: 1 } }, result: 'ok',
+        screenshotUrl: null, elementCount: 2, priceInr: 0.2, by: 'model', signals: null },
+    ] } });
+    const lines = textOf(mod.SCREENS.airun());
+    assert.match(lines, /\bcrash\b/, 'the chips are on every step line');
+    assert.match(lines, /froze 8\.1 s/);
+    assert.match(lines, /a11y 1/);
+    mod.state.ai.stepN = 1;
+    assert.match(textOf(mod.SCREENS.airun()), /java\.lang\.StringIndexOutOfBoundsException at SignUpActivity\.java:30/);
+    mod.state.ai.stepN = 2;
+    const second = textOf(mod.SCREENS.airun());
+    assert.match(second, /took 8\.1 s to read after this step/);
+    assert.match(second, /No name a screen reader can read: 1 control \(at 930,130\)/);
+    mod.state.ai.stepN = 3;
+    assert.doesNotThrow(() => mod.SCREENS.airun(), 'a step from before signals existed');
+  });
+
   test('a running run offers Stop, and Stop reaches the API', async () => {
     seed({ name: 'airun', id: 'air-1' });
     const running = aiRun({ status: 'running', steps: 1 });

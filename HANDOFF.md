@@ -6056,3 +6056,23 @@ when the feature is broken. See issues 37 and 38.
         on apply and after reset.
     - The benchmark app is Java against the Android framework, built by a script, not Kotlin. This
       Mac and CI have no Kotlin compiler and no Gradle.
+173. **EVERY AI STEP SAYS WHAT ITS SCREEN SHOWED, WITH NO MODEL (E1.1–E1.3).** 2026-12-24.
+    - `apps/api/src/ai/signals.ts`, migration 076 (`ai_steps.signals`). Each step records:
+      - the screen's signature and whether its content is new to the run;
+      - the a11y check: unnamed controls, and targets under 48 dp / 44 pt;
+      - a crash, ANR or freeze.
+      The loop rule warns after 6 turns of nothing new and stops the run as `looped` at 12. The
+      console shows chips on each step line and the detail under the chosen step.
+    - **The farm corrected the design.** The benchmark app (E0.3) crashed on purpose on `mfarm-cloud`:
+      - There was no crash dialog, and `queryAppState` read the app as running. Android restarted
+        it on its first screen within a second.
+      - Only logcat saw the crash. A run now reads it every step through the hub (Appium's `logcat`
+        log type, no shell). It keeps the exception's class and the app's first frame, never the
+        message.
+      - The planted 8 s freeze never became an ANR either, because UiAutomator2 waits for idle. The
+        next screen read took 8087 ms, so a read over 5 s is the `frozen` signal.
+      - ADR-0064 §4 is amended with both.
+    - The a11y check was run on the farm's own Pantry screen at 480 dpi. It flagged the unnamed
+      settings icon and the 24×24 dp delete button, and found nothing on Welcome.
+    - Not yet seen: the loop rule and the signals inside a real model run. That needs a model key
+      (#397).
