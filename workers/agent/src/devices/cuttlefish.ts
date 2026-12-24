@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Capability } from '@mfarm/protocol';
+import type { Capability, DeviceSettings } from '@mfarm/protocol';
+import { applyDeviceSettings, settingsLeftBehind } from '../device-settings.ts';
 import type {
   DeviceBackend, DeviceControl, DeviceHealth, DeviceInfo, LogcatHandle, MediaSource,
   Recording, SignalChannel, SignalOptions,
@@ -1018,6 +1019,24 @@ export class CuttlefishDevice implements DeviceControl {
     const listed = this.info.capabilities.includes('snapshot-reset');
     if (has && !listed) this.info.capabilities = [...this.info.capabilities, 'snapshot-reset'];
     if (!has && listed) this.info.capabilities = this.info.capabilities.filter((c) => c !== 'snapshot-reset');
+    // Device settings only where a reset is MEASURED to undo them: powerwash (ADR-0064, "Measured").
+    // A snapshot restore was not measured, so a snapshot-mode device does not offer them yet.
+    const settings = this.opts.resetMode === 'powerwash';
+    const offered = this.info.capabilities.includes('device-settings');
+    if (settings && !offered) this.info.capabilities = [...this.info.capabilities, 'device-settings'];
+    if (!settings && offered) this.info.capabilities = this.info.capabilities.filter((c) => c !== 'device-settings');
+  }
+
+  /** One `adb shell` command, argv only (ADR-0064 §5's settings). */
+  private shell = (args: string[]): Promise<string> =>
+    run('adb', ['-s', this.adbSerial, 'shell', ...args], process.cwd(), 15_000);
+
+  async applySettings(settings: DeviceSettings, packageName?: string): Promise<void> {
+    await applyDeviceSettings(this.shell, settings, packageName);
+  }
+
+  async settingsLeft(packages: string[]): Promise<string | null> {
+    return settingsLeftBehind(this.shell, packages);
   }
 
   /**

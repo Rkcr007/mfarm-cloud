@@ -4,6 +4,7 @@ import { redactDeepForStrangers, redactForStrangers, secretsIn, stripToolMarkup 
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { describeDeviceSettings } from '@mfarm/protocol';
 import { withSystem } from '../../db.ts';
 import { loadConfig } from '../../config.ts';
 import { appStore } from '../../appstore.ts';
@@ -146,6 +147,9 @@ function publicPayload(
       region: r.session.region,
       startedAt: r.session.started_at ? r.session.started_at.toISOString() : null,
       endedAt: r.session.ended_at ? r.session.ended_at.toISOString() : null,
+      // In words, from the same function as the console's (ADR-0064 §5): a recipient reading a
+      // screenshot at 200% font should know the phone was set up that way on purpose.
+      ...(r.session.device_settings ? { deviceSettingsText: describeDeviceSettings(r.session.device_settings) } : {}),
     },
     /**
      * The device by its PROFILE, so the page can call `deviceName()` out of `/profiles.js` — the

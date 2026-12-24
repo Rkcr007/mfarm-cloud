@@ -8235,6 +8235,9 @@ function cockpitHeader(sess, live, device, st) {
         device ? geometryText(device) : null,
         sess.region,
       ].filter(Boolean).join(' · ') }),
+      // What the phone was set to (ADR-0064 §5): a persona's session reads differently, and the
+      // reader of a 200%-font screenshot should not have to guess why the text is huge.
+      sess.deviceSettingsText ? h('p', { class: 'caption', text: `Set up as: ${sess.deviceSettingsText}` }) : null,
       sess.endReason ? h('p', { class: 'caption', text: `Ended: ${sess.endReason}` }) : null,
     ),
     // No Extend beside the lease: there is no endpoint that moves `expires_at`, and a button that
@@ -15026,6 +15029,7 @@ export const HUB_CAPABILITIES = [
   ['queueTimeoutSeconds', 'How long to wait for a free device. 0 fails immediately, and 0 is the default.'],
   ['ttlMinutes', 'How long the lease lasts. A lease, not an idle timer.'],
   ['tunnel', 'The name of one of your tunnels, so the app under test can reach a host on your own network.'],
+  ['deviceSettings', 'Set the phone up as a persona before the session: { fontScale, theme, highContrast, locale, screen }. The language is the app\u2019s, so it needs appId. Only on devices whose reset is proven to undo it.'],
   ['sessionId', 'Drive a session you allocated yourself rather than allocating another. `mfarm run` sets this for you.'],
 ];
 

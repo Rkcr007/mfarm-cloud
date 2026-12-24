@@ -170,6 +170,8 @@ function verdictCard(d) {
       ),
       h('h1', { class: 'sh-testname', text: d.test.name || 'unnamed test' }),
       ident ? h('p', { class: 'sh-ident', text: ident }) : null,
+      // What the phone was set to for this session (ADR-0064 §5), in the server's own words.
+      d.session.deviceSettingsText ? h('p', { class: 'sh-ident', text: `Set up as: ${d.session.deviceSettingsText}` }) : null,
     ),
     h('p', { class: 'sh-caption', text: [
       `Reported ${when(d.test.reportedAt)}`,

@@ -538,6 +538,29 @@ export async function quarantineDevice(
 }
 
 /**
+ * A RESET THAT LEFT A PERSONA'S SETTINGS BEHIND (ADR-0064 §5). The worker reset the device twice
+ * and still read back a setting the session had applied, so the device is quarantined instead of
+ * being handed to the next tenant at 200% font in Arabic.
+ *
+ * Guarded like `device_reset_complete`: only a device on THIS host, at THIS fence, still CLEANING. A
+ * worker cannot quarantine another host's device, and a report for a reset long since superseded
+ * moves nothing. `false` means nothing moved.
+ */
+export async function quarantineLeakedReset(
+  hostId: string, deviceId: string, fence: number, leaked: string,
+): Promise<boolean> {
+  return withSystem(async (c) => {
+    const { rows } = await c.query(
+      `SELECT quarantine_device(d.id, $4, 'host', NULL, jsonb_build_object('leaked', $4::text, 'fence', d.fence)) AS ok
+         FROM devices d
+        WHERE d.id = $2 AND d.host_id = $1 AND d.fence = $3 AND d.state = 'CLEANING'`,
+      [hostId, deviceId, fence, `the reset left the last session's settings behind: ${leaked}`],
+    );
+    return rows[0]?.ok === true;
+  });
+}
+
+/**
  * Authorise a quarantined device to ATTEMPT recovery (migration 035, ADR-0024).
  *
  * This does not make a device available and it must never be described as if it does. It moves the

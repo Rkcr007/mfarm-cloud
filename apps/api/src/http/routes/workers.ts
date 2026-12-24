@@ -5,8 +5,8 @@ import { loadConfig } from '../../config.ts';
 import { generateWorkerToken, sha256, safeEqualHex } from '../../auth.ts';
 import { stopGraceMs } from '../../infra/stopGrace.ts';
 import { redeemEnrollment, markRedeemed } from '../../enrollment.ts';
-import { negotiate, deviceAutomationEndpoint, classifyReason, TUNNEL_CAPABILITY, type AppActionKind, type WorkerRegistration } from '@mfarm/protocol';
-import { finishRecovery, resetComplete, sessionAttach } from '../../allocator.ts';
+import { negotiate, deviceAutomationEndpoint, classifyReason, TUNNEL_CAPABILITY, type AppActionKind, type DeviceSettings, type WorkerRegistration } from '@mfarm/protocol';
+import { finishRecovery, quarantineLeakedReset, resetComplete, sessionAttach } from '../../allocator.ts';
 import { ingest, type MeterKind } from '../../metering.ts';
 import { recordInfraRetry } from '../../attempts.ts';
 import { recordSessionEvent } from '../../executionEvents.ts';
@@ -798,7 +798,7 @@ export async function workerRoutes(app: FastifyInstance) {
         // LEFT JOIN on the build, because `screenshot` names none. As an inner join this silently
         // returned nothing for every screenshot action — the row would stay PENDING, be re-offered
         // on every beat, and be swept as an orphan when the session ended, with no error anywhere.
-        `SELECT i.id, i.kind, i.device_id, i.app_id, i.session_id, i.fence, i.context,
+        `SELECT i.id, i.kind, i.device_id, i.app_id, i.session_id, i.fence, i.context, i.settings,
                 a.sha256, a.size_bytes, a.package_name
            FROM app_actions i
            JOIN devices d         ON d.id = i.device_id
@@ -886,6 +886,8 @@ export async function workerRoutes(app: FastifyInstance) {
           // `undefined` and not the string "null" — the shape that bit ADR-0004's grant once.
           ...(i.app_id ? { appId: i.app_id as string } : {}),
           ...(i.package_name ? { packageName: i.package_name as string } : {}),
+          // `settings` only (ADR-0064 §5, migration 077). Omitted for every other kind.
+          ...(i.settings ? { settings: i.settings as DeviceSettings } : {}),
           fence: Number(i.fence),
           /**
            * Why this action was requested (migration 040), handed to the worker so it can be
@@ -926,7 +928,11 @@ export async function workerRoutes(app: FastifyInstance) {
       // org can bill any org (migration 008).
       metering?: Array<{ eventId: string; sessionId?: string | null; deviceId?: string | null;
                          kind: MeterKind; quantity: number; occurredAt: string; orgId?: string }>;
-      resets?: Array<{ deviceId: string; fence: number }>;
+      /**
+       * `leaked` (ADR-0064 §5): the worker reset a device that had a session's settings applied,
+       * reset it again, and still read one back. The device is quarantined, not made READY.
+       */
+      resets?: Array<{ deviceId: string; fence: number; leaked?: string }>;
       /**
        * The outcome of a RECOVERY the control plane asked for (migration 035, ADR-0024).
        *
@@ -988,6 +994,11 @@ export async function workerRoutes(app: FastifyInstance) {
     // worker probe the fleet's device ids.
     const resetResults = [];
     for (const r of resets) {
+      if (typeof r.leaked === 'string' && r.leaked) {
+        const quarantined = await quarantineLeakedReset(hostId, r.deviceId, r.fence, r.leaked.slice(0, 500));
+        resetResults.push({ deviceId: r.deviceId, accepted: false, quarantined });
+        continue;
+      }
       const accepted = await resetComplete(hostId, r.deviceId, r.fence);
       /**
        * A BARE RESET CONFIRMATION FOR A DEVICE THAT IS RECOVERING FAILS THE RECOVERY.

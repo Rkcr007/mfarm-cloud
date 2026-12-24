@@ -1,3 +1,4 @@
+import type { DeviceSettings } from '@mfarm/protocol';
 import { randomBytes } from 'node:crypto';
 import { withSystem, withTenant } from './db.ts';
 import { sha256, safeEqualHex } from './auth.ts';
@@ -246,6 +247,8 @@ export interface ResolvedShare {
   session: {
     id: string; name: string | null; region: string;
     started_at: Date | null; ended_at: Date | null;
+    /** What the phone was set to (ADR-0064 §5), or null. */
+    device_settings: DeviceSettings | null;
   };
   device: {
     model: string; platform: string; os_version: string; tier: string; profile: string | null;
@@ -289,7 +292,7 @@ export async function resolveShare(token: string): Promise<ResolvedShare | null>
           r.id, r.name, r.status, r.failure, r.failure_class, r.failure_reason,
           r.duration_ms, r.reported_at, r.occurred_at,
           s.id AS session_id, s.name AS session_name, s.region,
-          s.started_at, s.ended_at,
+          s.started_at, s.ended_at, s.requested->'mfarm:deviceSettings' AS device_settings,
           d.model, d.platform, d.os_version, d.tier, d.profile,
           run.name AS run_name, run.external_id AS run_external_id,
           o.name AS org_name
@@ -317,7 +320,7 @@ export async function resolveShare(token: string): Promise<ResolvedShare | null>
       },
       session: {
         id: d.session_id, name: d.session_name, region: d.region,
-        started_at: d.started_at, ended_at: d.ended_at,
+        started_at: d.started_at, ended_at: d.ended_at, device_settings: d.device_settings ?? null,
       },
       device: d.model
         ? { model: d.model, platform: d.platform, os_version: d.os_version, tier: d.tier, profile: d.profile }

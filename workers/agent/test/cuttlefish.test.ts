@@ -516,6 +516,20 @@ describe('powerwash is a reset, and keeps the device schedulable', () => {
     assert.ok(d.info.capabilities.includes('snapshot-reset'));
   });
 
+  test('device settings are offered only where a reset was measured to undo them: powerwash, not snapshot (ADR-0064 §5)', async () => {
+    const wash = device({ resetMode: 'powerwash', snapshotDir: undefined });
+    await wash.start();
+    assert.ok(wash.info.capabilities.includes('device-settings'));
+    assert.equal(typeof wash.applySettings, 'function');
+    assert.equal(typeof wash.settingsLeft, 'function');
+    await mkdir(snapshotDir, { recursive: true });
+    await writeFile(join(snapshotDir, 'snapshot.pb'), 'x');
+    const snap = device({ resetMode: 'snapshot' });
+    await snap.start();
+    assert.ok(snap.info.capabilities.includes('snapshot-reset'), 'a snapshot device still resets');
+    assert.ok(!snap.info.capabilities.includes('device-settings'), 'but a snapshot restore was never measured undoing settings');
+  });
+
   test('a snapshot left on disk is IGNORED — the device cold boots instead of restoring', async () => {
     // The bug this pins: powerwash mode changed how a device is RESET and not how it BOOTS, so a
     // snapshot from before the mode was set was still restored on startup. The farm came up

@@ -108,8 +108,12 @@ scrolling a list that shows new rows is progress.
 
 A profile is `{ locale, fontScale, theme, highContrast, displaySize?, network?, colourFilter? }`.
 
-- **Requested** as a capability, `mfarm:profile`, and recorded on the session. The session page and
-  its share link say which profile the device had.
+- **Requested** as a capability, `mfarm:deviceSettings`, and recorded on the session. The session
+  page and its share link say what the device was set to. *Amended 2026-12-24 (E2.1):* not
+  `mfarm:profile`, because "profile" already means a device class here (`mfarm:deviceClass` is the
+  allocator's `profile`). The first version takes `{ fontScale, theme, highContrast, locale,
+  screen }`. A network setting waits for host-side shaping. The colour filter is applied to
+  screenshots, so it belongs to the explore run (E2.3), not the device.
 - **Applied by the worker**, before the grant opens the session. The worker is the one trusted
   process with `adb` to the device (ADR-0003, ADR-0004).
 - **Only on a device whose reset restores system settings.** That means Cuttlefish in `powerwash` reset
@@ -120,7 +124,13 @@ A profile is `{ locale, fontScale, theme, highContrast, displaySize?, network?, 
   session opens. A persona that silently runs at the default font is a test of the wrong thing: the
   "control on a false premise" shape this repository has shipped seven times.
 - **Read back after reset.** A device whose settings did not return to their defaults is quarantined,
-  not handed to the next tenant. A planted-leak test must fail.
+  not handed to the next tenant. A planted-leak test must fail. *As built (E2.1):* after every reset
+  of a device that declares `device-settings`, the worker reads every setting back. If one
+  survived, it resets once more and reads again. If it is still there, the reset is reported with
+  `leaked`, and the control plane calls `quarantine_device(..., 'host')`, but only for a device on
+  that host, at that fence, that is still CLEANING. A quarantine recovery is held to the same
+  read-back. A read that fails is neither a pass nor a leak: the reset goes unreported and is
+  offered again.
 - **A colour filter is applied to the screenshot, in the API, before the model sees it.** Android's
   daltonizer is not in a screen capture (mobile-agent-testers found this), so on the device it would
   change nothing the model can see.

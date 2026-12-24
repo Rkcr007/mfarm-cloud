@@ -1638,6 +1638,17 @@ describe('the copy rules hold', () => {
     assert.match(text, /back in the pool/);
   });
 
+  test('a session whose phone was set up as a persona says so under its title (ADR-0064 §5)', () => {
+    seed({ name: 'cockpit', id: 'sess-1' });
+    mod.state.detail = { ...mod.state.sessions[0], deviceSettingsText: 'font 200%, app language ar-EG' };
+    mod.state.sessions = [{ ...mod.state.detail }];
+    mod.state.stage = null;
+    assert.match(textOf(mod.SCREENS.cockpit()), /Set up as: font 200%, app language ar-EG/);
+    mod.state.detail = { ...mod.state.detail, deviceSettingsText: undefined };
+    mod.state.sessions = [{ ...mod.state.detail }];
+    assert.doesNotMatch(textOf(mod.SCREENS.cockpit()), /Set up as/);
+  });
+
   /**
    * D69, from the console's side. Released on the OnePlus, the cockpit kept the session's peer
    * connection open and the phone went on streaming into the tab. The render is where the cockpit

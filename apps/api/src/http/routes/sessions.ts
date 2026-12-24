@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { withTenant, withSystem } from '../../db.ts';
 import { allocate, release, queueStanding, type QueueStanding } from '../../allocator.ts';
-import { TUNNEL_CAPABILITY } from '@mfarm/protocol';
+import { TUNNEL_CAPABILITY, describeDeviceSettings } from '@mfarm/protocol';
 
 /**
  * The queue standing, as JSON.
@@ -470,7 +470,9 @@ export async function sessionRoutes(app: FastifyInstance) {
                 -- No backticks in here: this is inside a JS template literal, and one ends the
                 -- string on a line of prose. TS1005 then points at the next SQL keyword.
                 s.constraints->>'profile'   AS requested_profile,
-                (s.constraints->>'matchProfile')::boolean AS matched_profile
+                (s.constraints->>'matchProfile')::boolean AS matched_profile,
+                -- What the phone was set to for this session (ADR-0064 section 5, migration 077).
+                s.requested->'mfarm:deviceSettings' AS device_settings
            FROM sessions s
            LEFT JOIN runs r ON r.id = s.run_id
           WHERE s.id = $1`,
@@ -565,6 +567,10 @@ export async function sessionRoutes(app: FastifyInstance) {
         run: row.run_id
           ? { id: row.run_id, runId: row.run_external_id, name: row.run_name ?? null }
           : null,
+        // What the phone was set to (ADR-0064 §5). Absent when nothing was asked.
+        ...(row.device_settings
+          ? { deviceSettings: row.device_settings, deviceSettingsText: describeDeviceSettings(row.device_settings) }
+          : {}),
         // Sent only when the caller actually constrained — see the query. Absent means "anything
         // was acceptable", which is a different thing from "asked for nothing and got nothing".
         ...(row.matched_profile

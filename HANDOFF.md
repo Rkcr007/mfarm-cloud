@@ -6088,3 +6088,31 @@ when the feature is broken. See issues 37 and 38.
       - B03 and B04 caught by E1's a11y check on the real screen;
       - B13 ("1 items") shown as planted.
     - The baseline run, today's engine scored on Pantry, needs a model key (#397).
+175. **A SESSION CAN SET THE PHONE UP AS A PERSONA, AND THE RESET HAS TO PROVE IT UNDONE (E2.1).** 2026-12-24.
+    - `mfarm:deviceSettings` `{ fontScale, theme, highContrast, locale, screen }`, migration 077.
+      It is called that, not `mfarm:profile`, because "profile" already means a device class.
+      ADR-0064 §5 is amended to say so.
+    - The hub refuses before taking a device when:
+      - a setting is unknown or out of range;
+      - a language is asked for with no `mfarm:appId` (the language is the app's);
+      - the platform is iOS.
+    - Only devices that declare `device-settings` are allocated. Cuttlefish declares it only in
+      powerwash mode; snapshot mode is not measured yet.
+    - The worker gets one `settings` app action after the install and before Appium's session. It
+      applies each setting with adb and reads every one back
+      (`workers/agent/src/device-settings.ts`). A setting that did not take fails the session in the
+      worker's words.
+    - After every reset of such a device the worker reads the settings back:
+      - a survivor gets one more reset;
+      - a survivor of that is reported as `leaked`, and the control plane quarantines the device
+        (host-, fence- and CLEANING-guarded);
+      - recovery is held to the same read-back.
+    - The session page and the share link say "Set up as: …", from one function
+      (`describeDeviceSettings`).
+    - Tests:
+      - a simulated phone answers like the farm's;
+      - the agent tests drive the real API: a leak that survives quarantines the device with its
+        reason, and another host's device cannot be touched;
+      - a planted leak (the read-back skipped) fails them.
+    - The farm check (a 200%-font Arabic session, then an ordinary one on the same device) runs after
+      deploy, with the worker on the lab redeployed (`deploy/worker-deploy.sh`).
