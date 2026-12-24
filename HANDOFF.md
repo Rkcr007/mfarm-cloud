@@ -6259,4 +6259,24 @@ when the feature is broken. See issues 37 and 38.
       (`stallCalls` > 0 is a 400 there). A farm with no key can map a build.
     - Console: Map with the crawler on the Screen map card. A crawl reads as "mapped", and its page
       is the crawler's map with its model calls.
+184. **E3.4: PERSONAS GO WHERE NOBODY HAS, AND CODE COMPARES THEIR PHONES.** 2026-12-24. #412.
+    - Steering: before an exploration, the runner reads the build's map. `unreachedPaths` gives the
+      screens no persona has reached (the crawler's, a task's), each as the shortest way there in
+      the controls' words, nearest first, at most 6. The system prompt lists them.
+    - Checks: explorations and crawls keep each new screen's texts and boxes (`signals.layout`).
+      After an exploration or crawl ends, `crossCheckBuild` (`ai/cross-store.ts`) compares each
+      persona's screen with the same screen on a plain phone (the crawler's is the natural one),
+      elements matched by unique id: untranslated, truncated at a large font, not mirrored under RTL.
+      Each is a `measured` finding, kept as a `report_issue` step by rule on the original
+      screenshot, once per run, screen and kind. `check` on the finding says which.
+    - Limits, said in the plan row: an app without ids gets only the checks that need no partner,
+      and a screen whose layout signature changes under the profile has no partner.
+    - `mapOfBuild` moved to `ai/screen-map-store.ts`, so the runner can read it.
+    - Ordering: the checks run BEFORE the run is marked ended, with the ending run counted in. Run
+      after `finishRun`, a reader could see the run `explored` before code's findings were added
+      (found by the E2.4 test, which saw them only sometimes).
+    - E3.3 on the farm (c093ef7, deployed with migration 082, no model key): a robot-only crawl of
+      the benchmark build took 40 s: 6 screens, 12 robot steps, cost 0, no model call, one control
+      left alone as destructive. The screen map drew all 6 screens in the Crawler's lane. The no-key
+      runner start is verified there too: nothing else could have claimed the run.
 

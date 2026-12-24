@@ -566,7 +566,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
     return { elements, shown };
   };
   /** The screen once it has stopped changing (`AgentTiming`). `afterAction`: an action just ran. */
-  const tracker = new SignalTracker(device.platform, screen, opts.density ?? null);
+  const tracker = new SignalTracker(device.platform, screen, opts.density ?? null, { layout: Boolean(opts.explore) });
   /** The actions taken since the screen was last read: whether they explain the app leaving the front. */
   let sinceSeen: Array<{ tool: string; input: Record<string, unknown> }> = [];
   const appState = async (): Promise<AppState | null> => {

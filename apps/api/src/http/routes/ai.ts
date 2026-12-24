@@ -772,7 +772,10 @@ function findingJson(f: FindingRow) {
     actual: redact(f.actual, secrets),
     /** Code's: crash, stuck, measured, text_found, screenshot or none (`ai/findings.ts`). */
     evidence: f.evidence,
-    evidenceDetail: f.evidence_detail,
+    // A cross-persona check's finding (E3.4) is tagged `cross:<kind>` for the store; a person reads the rest.
+    evidenceDetail: f.evidence_detail.replace(/^cross:[a-z_]+ /, ''),
+    /** Which no-model cross-persona check found it (E3.4): untranslated, truncated or not_mirrored; null otherwise. */
+    check: /^cross:([a-z_]+) /.exec(f.evidence_detail)?.[1] ?? null,
     screen: f.screen,
     buildId: f.app_build_id,
     persona: f.persona_name,

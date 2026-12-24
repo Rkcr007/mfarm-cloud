@@ -152,7 +152,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlOutcome> {
   const timing: AgentTiming = { ...DEFAULT_TIMING, ...opts.timing };
   const stallCalls = Math.min(opts.stallCalls ?? (opts.help ? CRAWL_STALL_CALLS : 0), CRAWL_MAX_STALL_CALLS);
   const screen = await device.size();
-  const tracker = new SignalTracker(device.platform, screen, opts.density ?? null);
+  const tracker = new SignalTracker(device.platform, screen, opts.density ?? null, { layout: true });
   const stats: CrawlStats = {
     screens: 0, robotSteps: 0, modelSteps: 0, modelCalls: 0, handed: 0, passed: 0, stalled: [], skipped: [], relaunches: 0,
   };
