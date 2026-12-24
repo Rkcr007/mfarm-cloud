@@ -231,7 +231,9 @@ export type StopReason =
   /** `LOOP_STOP` turns in a row showed nothing the run had not already seen (ADR-0064 §4). */
   | 'looped'
   /** An exploration's setup could not be applied before its first step (E4.5, runner.ts). */
-  | 'setup_failed';
+  | 'setup_failed'
+  /** Every account of a test-account pool the task names stayed in use, or the pool has none (ADR-0066). */
+  | 'no_account';
 
 export type AgentOutcome =
   /**

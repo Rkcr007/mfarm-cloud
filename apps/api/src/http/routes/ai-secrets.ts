@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { withTenant } from '../../db.ts';
-import { badRequest, forbidden, notFound } from '../errors.ts';
+import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
+import { poolOfName } from '../../ai/accounts.ts';
 import { requireTenant } from '../server.ts';
 import { SECRET_NAME, seal, unseal, vaultKey } from '../../ai/vault.ts';
 
@@ -63,10 +64,18 @@ export async function aiSecretRoutes(app: FastifyInstance): Promise<void> {
     const { orgId, userId } = requireSecretKeeper(req);
     const name = nameParam(req.params.name);
     const sealed = seal(key(), orgId, name, req.body.value);
-    const row = await withTenant(orgId, async (c) => (await c.query<{ updated_at: Date }>(
+    const row = await withTenant(orgId, async (c) => {
+      // A name is in the store or in one pool, never both (ADR-0066): which value a task types must be certain.
+      const pool = await poolOfName(c, orgId, name);
+      if (pool) {
+        throw conflict('name_in_pool', `{{${name}}} is supplied by the test-account pool ${pool}: each run leases one of its accounts. `
+          + 'Set it on an account there, or take it out of the pool first.');
+      }
+      return (await c.query<{ updated_at: Date }>(
       `INSERT INTO ai_secrets (org_id, name, sealed, updated_by) VALUES ($1, $2, $3, $4)
        ON CONFLICT (org_id, name) DO UPDATE SET sealed = EXCLUDED.sealed, updated_by = EXCLUDED.updated_by, updated_at = now()
-       RETURNING updated_at`, [orgId, name, sealed, userId])).rows[0]!);
+       RETURNING updated_at`, [orgId, name, sealed, userId])).rows[0]!;
+    });
     // The value is not echoed — not even to the caller who just sent it.
     return { aiSecret: { name, placeholder: `{{${name}}}`, updatedAt: row.updated_at.toISOString(), readable: true } };
   });

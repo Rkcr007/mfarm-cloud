@@ -259,6 +259,9 @@ function aiState(over: Record<string, unknown> = {}) {
     // Named secrets (ADR-0045): names only, as the API answers.
     secrets: { items: [], loaded: true, loading: false },
     secretForm: { name: '', value: '', busy: false },
+    accountPools: { items: [], loaded: true, loading: false },
+    poolForm: { name: '', names: '', busy: false },
+    accountForm: null,
     tests: [{
       id: 'aitest-1', name: 'Checkout smoke', prompt: 'Add a shirt and check out', profile: 'flash', platform: 'android',
       region: null, appPackage: 'com.acme.app', runOnUpload: true, createdBy: 'someone@mfarm.local',
@@ -8705,6 +8708,68 @@ describe('the AI testing screen', () => {
       assert.doesNotMatch(String(byId(tree, 'ai-prompt').getAttribute('placeholder') ?? byId(tree, 'ai-prompt').placeholder), /demo1234/);
       findByText(tree, '{{PIN}}').click();
       assert.equal(mod.state.ai.draft.prompt, 'Log in with {{PIN}}');
+    });
+
+    // ADR-0066: a pool supplies names, each run leases one of its accounts. Made-up labels and values.
+    const POOLS = [{
+      name: 'BUYER', names: ['LOGIN_EMAIL', 'LOGIN_PASSWORD'], placeholders: ['{{LOGIN_EMAIL}}', '{{LOGIN_PASSWORD}}'], updatedAt: new Date().toISOString(),
+      accounts: [
+        { id: 'a1', label: 'Buyer 1', updatedAt: new Date().toISOString(), missing: [], unreadable: [], usable: true, heldBy: { aiRunId: 'r1', since: new Date().toISOString() } },
+        { id: 'a2', label: 'Buyer 2', updatedAt: new Date().toISOString(), missing: [], unreadable: [], usable: true, heldBy: null },
+        { id: 'a3', label: 'Buyer 3', updatedAt: new Date().toISOString(), missing: ['LOGIN_PASSWORD'], unreadable: [], usable: false, heldBy: null },
+      ],
+    }];
+
+    test('test accounts: each account by label and state, a held one cannot be removed, the pool\'s names join the task\'s', () => {
+      seed({ name: 'ai', lens: 'secrets' });
+      mod.state.ai.accountPools = { items: POOLS, loaded: true, loading: false };
+      const tree = mod.SCREENS.ai();
+      const text = textOf(tree);
+      assert.match(text, /Test accounts/);
+      assert.match(text, /each run leases one account of the pool/);
+      assert.match(text, /\{\{LOGIN_EMAIL\}\}  \{\{LOGIN_PASSWORD\}\}/);
+      assert.deepEqual(['in use by a run', 'free', 'no value for {{LOGIN_PASSWORD}}'].map((w) => text.includes(w)), [true, true, true]);
+      assert.equal(findByText(tree, 'Remove pool').disabled, true, 'a pool a run is using cannot be removed');
+      seed({ name: 'ai', lens: 'new' });
+      mod.state.ai.accountPools = { items: POOLS, loaded: true, loading: false };
+      mod.state.ai.draft = { ...mod.state.ai.draft, prompt: 'Sign in with' };
+      findByText(mod.SCREENS.ai(), '{{LOGIN_EMAIL}}').click();
+      assert.equal(mod.state.ai.draft.prompt, 'Sign in with {{LOGIN_EMAIL}}');
+    });
+
+    test('a pool is made from its names, and an account\'s values are sent once and then forgotten', async () => {
+      seed({ name: 'ai', lens: 'secrets' });
+      mod.state.ai.accountPools = { items: POOLS, loaded: true, loading: false };
+      const sent: { url: string; method: string; body: any }[] = [];
+      (globalThis as any).fetch = async (url: string, init: { method?: string; body?: string } = {}) => {
+        sent.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+        const answer = String(url).endsWith('/v1/ai/account-pools') ? { accountPools: POOLS } : { ok: true };
+        return { ok: true, status: 200, text: async () => JSON.stringify(answer) };
+      };
+      mod.state.ai.poolForm = { name: 'SELLER', names: 'seller_email, SELLER_PIN', busy: false };
+      findByText(mod.SCREENS.ai(), 'Make pool').click();
+      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0));
+      const put = sent.find((x) => x.method === 'PUT')!;
+      assert.deepEqual([put.url, put.body], ['/v1/ai/account-pools/SELLER', { names: ['SELLER_EMAIL', 'SELLER_PIN'] }]);
+
+      findByText(mod.SCREENS.ai(), 'Add account').click();
+      assert.equal([...findAllByText(mod.SCREENS.ai(), 'Add account')].pop()!.disabled, true, 'nothing to add before every value is in');
+      mod.state.ai.accountForm = { ...mod.state.ai.accountForm, label: 'Buyer 4', values: { LOGIN_EMAIL: 'buyer4@example.test', LOGIN_PASSWORD: 'made-up-1' } };
+      const add = [...findAllByText(mod.SCREENS.ai(), 'Add account')].pop()!;
+      assert.equal(add.disabled, false);
+      add.click();
+      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0));
+      const post = sent.find((x) => x.method === 'POST')!;
+      assert.deepEqual([post.url, post.body], ['/v1/ai/account-pools/BUYER/accounts',
+        { label: 'Buyer 4', values: { LOGIN_EMAIL: 'buyer4@example.test', LOGIN_PASSWORD: 'made-up-1' } }]);
+      assert.equal(mod.state.ai.accountForm, null, 'gone from the console once the farm has it');
+    });
+
+    test('a run says which account it signed in as, and why it stopped when none was free', () => {
+      assert.equal(mod.aiTestAccountsLine({ testAccounts: [] }), null);
+      assert.equal(textOf(mod.aiTestAccountsLine({ testAccounts: [{ pool: 'BUYER', label: 'Buyer 2' }] })).trim(), 'Signed in as Buyer 2 (pool BUYER).');
     });
   });
 

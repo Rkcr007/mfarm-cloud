@@ -6514,3 +6514,26 @@ when the feature is broken. See issues 37 and 38.
     - The way to ship changes: after a merge, wait for `auto-deploy: deployed and healthy: <sha>` in
       `~/autodeploy.log` on `mfarm-cp` rather than deploying by hand (RUNBOOK, "Ship a change").
 
+206. **A TEST ACCOUNT IS LEASED TO ONE RUN AT A TIME.** 2026-12-24. ADR-0066, Arc P1-7 (#305). Migration 091.
+    - 091: `test_account_pools` (name, the secret names it supplies), `test_accounts` (label),
+      `test_account_values` (sealed per account, own HKDF info), `test_account_leases` with a partial
+      unique index on the account among unreleased leases. All under RLS.
+    - `ai/accounts.ts`:
+      - `leaseRunAccounts` runs before `POST /session` in `driveRun` (`takeAccounts`). It takes one
+        account per pool, in pool-name order, least recently used first, with SKIP LOCKED, the index
+        as the backstop, and a wait for a full pool.
+      - `releaseRunAccounts` runs beside `revokeRunKeys`, and in `sweepInterrupted`.
+      - `sweepAccountLeases` runs every minute on the runner's own timer.
+      - `heldAccountValues` is called from `loadRunSecrets(…, runId)`.
+    - Doors: `refuseUnknownSecrets` accepts a pool's names and refuses a pool with no usable account.
+      `PUT /v1/ai/secrets/:name` refuses a name a pool supplies, and a pool refuses a store name.
+    - Routes: `/v1/ai/account-pools` (GET, PUT, DELETE) and `/v1/ai/account-pools/:pool/accounts`
+      (POST, PATCH, DELETE). Run detail has `testAccounts`. The stop reason is `no_account`.
+    - Console: a Test accounts card under AI testing › Secrets; the pool's names are offered under the
+      task box; the run page says which account it signed in as.
+    - Tests: 3 in `ai-runs.test.ts` (routes, the door, and a real run that leases, waits, takes the
+      other account, is swept, and races) and 3 console tests.
+      - Leaving the release out fails the run test.
+      - So does offering a held account, now that the held account is the one used least recently.
+    - The accounts themselves are the owner's (#286): until then pools are tested with made-up values.
+

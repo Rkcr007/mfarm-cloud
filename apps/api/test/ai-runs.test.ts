@@ -1747,6 +1747,162 @@ describe('named secrets (ADR-0045)', () => {
   });
 });
 
+describe('test accounts, leased to one run at a time (ADR-0066)', () => {
+  // Made-up values of a PIN's shape — never a real account's.
+  const PIN_A = '7351';
+  const PIN_B = '2604';
+  const clear = () => withSystem(async (c) => {
+    await c.query('DELETE FROM test_account_pools WHERE org_id = ANY($1)', [[orgA, orgB]]);
+    await c.query('DELETE FROM ai_secrets WHERE org_id = ANY($1)', [[orgA, orgB]]);
+  });
+  const pool = (name: string, names: string[], key = keyA) =>
+    app.inject({ method: 'PUT', url: `/v1/ai/account-pools/${name}`, headers: auth(key), payload: { names } });
+  const account = (p: string, label: string, values: Record<string, string>, key = keyA) =>
+    app.inject({ method: 'POST', url: `/v1/ai/account-pools/${p}/accounts`, headers: auth(key), payload: { label, values } });
+  const pools = async (key = keyA) => (await app.inject({ method: 'GET', url: '/v1/ai/account-pools', headers: auth(key) })).json() as {
+    accountPools: { name: string; names: string[]; accounts: { id: string; label: string; usable: boolean; missing: string[]; heldBy: { aiRunId: string } | null }[] }[] };
+  const errorOf = (body: string) => (JSON.parse(body) as { error: { message: string; code: string } }).error;
+  const typed = () => recorded.filter((r) => r.url.endsWith('/value')).map((r) => (r.body as { text: string }).text);
+  const TASK = 'Sign in as a buyer with {{BUYER_PIN}}';
+  const script = () => scripts.set(TASK, [
+    { tool: 'type_text', input: { text: '{{BUYER_PIN}}', submit: false, why: 'the pin' } },
+    { tool: 'finish', input: { passed: true, summary: 'Signed in', evidence: 'The home screen', why: 'done' } },
+  ]);
+
+  test('a pool and its accounts: values go in and never come out, a name is in the store or one pool, never both', async () => {
+    await resetFleet();
+    await clear();
+    const made = await pool('BUYER', ['BUYER_PIN', 'BUYER_EMAIL']);
+    assert.equal(made.statusCode, 201, made.body);
+    assert.equal((await pool('BUYER', ['BUYER_PIN', 'BUYER_EMAIL'])).statusCode, 200, 'a second PUT changes it');
+    const a = await account('BUYER', 'Buyer 1', { BUYER_PIN: PIN_A });
+    assert.equal(a.statusCode, 201, a.body);
+    assert.doesNotMatch(withoutIds(a.body), /7351/, 'not echoed, even to the one who set it');
+    assert.deepEqual(a.json().account.missing, ['BUYER_EMAIL']);
+    const sealed = (await withSystem((c) => c.query('SELECT sealed FROM test_account_values WHERE name = $1', ['BUYER_PIN']))).rows[0] as { sealed: Buffer };
+    assert.ok(!sealed.sealed.includes(Buffer.from(PIN_A)), 'sealed at rest');
+    const l = await pools();
+    assert.deepEqual(l.accountPools.map((p) => [p.name, p.names, p.accounts.map((x) => [x.label, x.usable, x.missing, x.heldBy])]),
+      [['BUYER', ['BUYER_EMAIL', 'BUYER_PIN'], [['Buyer 1', false, ['BUYER_EMAIL'], null]]]]);
+    assert.doesNotMatch(withoutIds(JSON.stringify(l)), /7351/);
+    assert.equal((await account('BUYER', 'Buyer 1', { BUYER_PIN: '1' })).statusCode, 409, 'one label per pool');
+    assert.equal((await account('BUYER', 'Buyer 2', { OTHER: '1' })).statusCode, 400, 'only the names the pool supplies');
+
+    // One place per name.
+    assert.equal(errorOf((await pool('SELLER', ['BUYER_PIN'])).body).code, 'name_in_pool');
+    const inPool = await app.inject({ method: 'PUT', url: '/v1/ai/secrets/BUYER_PIN', headers: auth(keyA), payload: { value: '1' } });
+    assert.equal(inPool.statusCode, 409, inPool.body);
+    assert.match(errorOf(inPool.body).message, /supplied by the test-account pool BUYER/);
+    await app.inject({ method: 'PUT', url: '/v1/ai/secrets/PIN', headers: auth(keyA), payload: { value: '1' } });
+    assert.equal(errorOf((await pool('SELLER', ['PIN'])).body).code, 'name_in_store');
+
+    // Who may: a person or a full key, in its own org.
+    assert.equal((await pool('BUYER', ['BUYER_PIN'], automationKeyA)).statusCode, 403);
+    assert.equal((await account('BUYER', 'Buyer 9', { BUYER_PIN: '1' }, automationKeyA)).statusCode, 403);
+    assert.deepEqual((await pools(keyB)).accountPools, [], 'another org sees none of it');
+    assert.equal((await app.inject({ method: 'DELETE', url: '/v1/ai/account-pools/BUYER', headers: auth(keyB) })).statusCode, 404);
+    const id = a.json().account.id as string;
+    const filled = await app.inject({ method: 'PATCH', url: `/v1/ai/account-pools/BUYER/accounts/${id}`, headers: auth(keyA), payload: { values: { BUYER_EMAIL: 'buyer1@example.test' } } });
+    assert.equal(filled.statusCode, 200, filled.body);
+    assert.equal(filled.json().account.usable, true);
+    assert.equal((await app.inject({ method: 'DELETE', url: `/v1/ai/account-pools/BUYER/accounts/${id}`, headers: auth(keyA) })).statusCode, 204);
+    assert.equal((await app.inject({ method: 'DELETE', url: '/v1/ai/account-pools/BUYER', headers: auth(keyA) })).statusCode, 204);
+    assert.deepEqual((await pools()).accountPools, []);
+  });
+
+  test('a task that names a pool with no usable account is refused at the door', async () => {
+    await resetFleet();
+    await clear();
+    await pool('BUYER', ['BUYER_PIN']);
+    const before = await runCount();
+    const run = await app.inject({ method: 'POST', url: '/v1/ai/runs', headers: auth(keyA), payload: { prompt: TASK, region: REGION } });
+    assert.equal(run.statusCode, 400, run.body);
+    assert.match(errorOf(run.body).message, /pool BUYER, which has no account with a value for every name/);
+    assert.equal(await runCount(), before);
+  });
+
+  test('each run leases its own account: the device gets that account\'s value, a held one is never shared, and every way out gives it back', async () => {
+    await resetFleet();
+    await clear();
+    await pool('BUYER', ['BUYER_PIN']);
+    const a = (await account('BUYER', 'Buyer A', { BUYER_PIN: PIN_A })).json().account.id as string;
+    const wait = process.env.MFARM_ACCOUNT_WAIT_MS;
+    const poll = process.env.MFARM_ACCOUNT_POLL_MS;
+    process.env.MFARM_ACCOUNT_WAIT_MS = '300';
+    process.env.MFARM_ACCOUNT_POLL_MS = '50';
+    try {
+      // 1. The only account: this run gets it, types its value, and gives it back when it ends.
+      script();
+      const first = await settle((await startRun({ prompt: TASK, region: REGION })).body.aiRun.id) as unknown as {
+        aiRun: { id: string; status: string }; testAccounts: { pool: string; label: string; releasedAt: string | null }[] };
+      assert.equal(first.aiRun.status, 'passed', JSON.stringify(first.aiRun));
+      assert.deepEqual(typed(), [PIN_A], 'the device got the account\'s value, where the model typed its name');
+      assert.deepEqual(first.testAccounts.map((x) => [x.pool, x.label, x.releasedAt !== null]), [['BUYER', 'Buyer A', true]]);
+      const firstId = first.aiRun.id;
+      assert.doesNotMatch(withoutIds(JSON.stringify(calls)), /7351/, 'the model never saw it');
+      const kept = await withSystem((c) => c.query('SELECT thought, action::text, result FROM ai_steps WHERE ai_run_id = $1', [first.aiRun.id]));
+      assert.doesNotMatch(withoutIds(JSON.stringify(kept.rows) + JSON.stringify(first)), /7351/, 'nor anything the run kept');
+
+      // 2. Held by another run (one still running): the next run waits, then ends in words, holding no phone.
+      await withSystem(async (c) => {
+        await c.query(`UPDATE ai_runs SET status = 'running' WHERE id = $1`, [firstId]);
+        await c.query(`INSERT INTO test_account_leases (org_id, account_id, pool, ai_run_id, expires_at)
+                       VALUES ($1, $2, 'BUYER', $3, now() + interval '1 hour')
+                       ON CONFLICT (ai_run_id, pool) DO UPDATE SET released_at = NULL, release_reason = NULL, account_id = EXCLUDED.account_id`, [orgA, a, firstId]);
+      });
+      await resetFleetKeepingRuns();
+      recorded = [];
+      script();
+      const fullId = (await startRun({ prompt: TASK, region: REGION })).body.aiRun.id;
+      const full = await settle(fullId);
+      assert.deepEqual([full.aiRun.status, full.aiRun.stopReason, full.aiRun.sessionId], ['error', 'no_account', null], JSON.stringify(full.aiRun));
+      assert.match(String(full.aiRun.summary), /Every account of the pool BUYER \(1 of 1 usable\) stayed in use/);
+      assert.deepEqual(typed(), [], 'nothing typed');
+
+      // 3. A second account: the next run gets THAT one, never the held one.
+      const b = (await account('BUYER', 'Buyer B', { BUYER_PIN: PIN_B })).json().account.id as string;
+      // B used more recently than A, so A — the held one — is the one a pool would offer first.
+      await withSystem((c) => c.query(`INSERT INTO test_account_leases (org_id, account_id, pool, ai_run_id, leased_at, expires_at, released_at, release_reason)
+                                       VALUES ($1, $2, 'BUYER', $3, now() + interval '1 minute', now() + interval '1 hour', now(), 'run_ended')`, [orgA, b, fullId]));
+      await resetFleetKeepingRuns();
+      recorded = [];
+      script();
+      const second = await settle((await startRun({ prompt: TASK, region: REGION })).body.aiRun.id) as unknown as {
+        aiRun: { status: string }; testAccounts: { label: string }[] };
+      assert.equal(second.aiRun.status, 'passed', JSON.stringify(second.aiRun));
+      assert.deepEqual([typed(), second.testAccounts.map((x) => x.label)], [[PIN_B], ['Buyer B']]);
+      const held = (await pools()).accountPools[0]!.accounts.map((x) => [x.label, x.heldBy?.aiRunId ?? null]);
+      assert.deepEqual(held, [['Buyer A', firstId], ['Buyer B', null]]);
+      assert.equal((await app.inject({ method: 'DELETE', url: `/v1/ai/account-pools/BUYER/accounts/${a}`, headers: auth(keyA) })).statusCode, 409,
+        'a held account cannot be deleted from under its run');
+
+      // 4. Its run ended some way that skipped the release: the sweep gives it back.
+      await withSystem((c) => c.query(`UPDATE ai_runs SET status = 'error' WHERE id = $1`, [firstId]));
+      const { sweepAccountLeases } = await import('../src/ai/accounts.ts');
+      assert.ok(await sweepAccountLeases() >= 1);
+      const reason = (await withSystem((c) => c.query('SELECT release_reason FROM test_account_leases WHERE ai_run_id = $1', [firstId]))).rows[0];
+      assert.equal(reason.release_reason, 'run_gone');
+      assert.deepEqual((await pools()).accountPools[0]!.accounts.map((x) => x.heldBy), [null, null]);
+
+      // 5. Two runs reaching for the last account at the same moment: exactly one gets it.
+      await pool('SOLO', ['SOLO_PIN']);
+      await account('SOLO', 'Only', { SOLO_PIN: '9182' });
+      await withSystem((c) => c.query(`UPDATE ai_runs SET status = 'running' WHERE id = ANY($1)`, [[firstId, fullId]]));
+      const { leaseRunAccounts } = await import('../src/ai/accounts.ts');
+      for (let i = 0; i < 5; i += 1) {
+        const both = await Promise.all([firstId, fullId].map((id) => leaseRunAccounts(orgA, id, ['SOLO_PIN'], { waitMs: 0 })));
+        assert.deepEqual(both.map((r) => r.ok).sort(), [false, true], JSON.stringify(both));
+        await withSystem((c) => c.query(`UPDATE test_account_leases SET released_at = now(), release_reason = 'run_ended' WHERE pool = 'SOLO' AND released_at IS NULL`));
+      }
+      await withSystem((c) => c.query(`UPDATE ai_runs SET status = 'error' WHERE id = ANY($1)`, [[firstId, fullId]]));
+    } finally {
+      if (wait === undefined) delete process.env.MFARM_ACCOUNT_WAIT_MS; else process.env.MFARM_ACCOUNT_WAIT_MS = wait;
+      if (poll === undefined) delete process.env.MFARM_ACCOUNT_POLL_MS; else process.env.MFARM_ACCOUNT_POLL_MS = poll;
+      scripts.delete(TASK);
+    }
+  });
+});
+
 describe('a build smoke mission (MFarm Arc P1-2, ADR-0056/0058): its runs are real AI runs, under the action policy', () => {
   const upload = (apk: Buffer) => app.inject({
     method: 'POST', url: '/v1/apps?filename=app.apk',
