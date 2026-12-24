@@ -12751,6 +12751,10 @@ function aiStatusPill(r) {
   if (r.status === 'error') return pill('no verdict', 'warn', { title: aiStopText(r) });
   if (r.status === 'cancelled') return pill('cancelled', '', { dot: false });
   // An exploration never passes or fails (E2.3): it ends with what it found, and the persona's score.
+  // A crawl (E3.3) maps the app: a robot's, with nothing to score.
+  if (r.status === 'explored' && r.mode === 'crawl') {
+    return pill('mapped', '', { title: ['Mapped by the crawler', r.stopReason ? aiStopText(r) : null].filter(Boolean).join('. ') });
+  }
   if (r.status === 'explored') {
     return pill(r.score ? `explored · ${r.score}/10` : 'explored', '', {
       title: [r.persona?.name ? `Explored as ${r.persona.name}` : 'Explored', r.stopReason ? aiStopText(r) : null].filter(Boolean).join('. '),
@@ -13736,12 +13740,48 @@ function aiMapDiffBlock(build, appPackage) {
     ] : null);
 }
 
+/**
+ * THE CRAWLER (E3.3): a robot maps the build — every control the action policy allows, each field
+ * with a made-up value — and calls the model only for a form it cannot get past, when the farm has
+ * one. It is the one AI run a farm without a model can start, so the button is never switched off for
+ * want of one.
+ */
+let crawlStarting = false;
+export async function startCrawl(build) {
+  if (!build || crawlStarting) return;
+  crawlStarting = true;
+  render();
+  try {
+    const out = await api('/v1/ai/runs', { method: 'POST', body: { mode: 'crawl', appId: build, platform: 'android' } });
+    const calls = out.aiRun.crawl?.stallCalls || 0;
+    toast('The crawler is mapping this build', calls
+      ? `It starts as soon as a device is free, and may hand up to ${calls} form${calls === 1 ? '' : 's'} it cannot get past to the model.`
+      : 'It starts as soon as a device is free. No model is called: forms it cannot get past are listed.', 'ok');
+    state.ai.loaded = false;
+    void loadAiRuns();
+  } catch (e) {
+    toast('Could not start the crawler', e.message, 'bad');
+  } finally {
+    crawlStarting = false;
+    scheduleRender();
+  }
+}
+
+function aiCrawlButton(build) {
+  const running = state.ai.runs.some((r) => r.mode === 'crawl' && r.appRef === build && AI_ACTIVE.has(r.status));
+  return btn(running ? 'Crawling…' : 'Map with the crawler', 'ghost', () => void startCrawl(build),
+    { disabled: running || crawlStarting, title: 'A robot taps every control the action policy allows; the model is asked only where it is stuck.' });
+}
+
 function aiScreenMapCard(build) {
   const m = state.ai.explore.map;
   if (m.build !== build || !m.loaded) return card('Screen map', {}, h('p', { class: 'caption', text: 'Loading…' }));
   if (m.failed || !m.data) return card('Screen map', {}, h('p', { class: 'caption', text: 'The screen map could not be loaded.' }));
   const d = m.data;
-  if (!d.screens.length) return card('Screen map', {}, h('p', { class: 'caption', text: 'No screens yet: the map is drawn from the runs’ steps.' }));
+  if (!d.screens.length) {
+    return card('Screen map', { aside: aiCrawlButton(build) },
+      h('p', { class: 'caption', text: 'No screens yet: the map is drawn from the runs’ steps. The crawler can draw one with no model.' }));
+  }
   const pick = state.ai.explore.pick;
   const toggle = (sig) => {
     state.ai.explore.pick = pick.includes(sig) ? pick.filter((x) => x !== sig) : [...pick, sig].slice(-2);
@@ -13752,7 +13792,7 @@ function aiScreenMapCard(build) {
   return card(`Screen map · ${d.screens.length} screen${d.screens.length === 1 ? '' : 's'}`, {
     aside: pick.length === 2
       ? btn(`Merge ${aiScreenName(pick[1])} into ${aiScreenName(pick[0])}`, 'primary', () => void mergeScreens(build, pick[1], pick[0]))
-      : null,
+      : aiCrawlButton(build),
   },
     h('p', { class: 'caption', text: `From ${d.runs} run${d.runs === 1 ? '' : 's'} on this build. Dots are where a run tapped; `
       + 'pick two cards to say they are one screen.' }),
@@ -14200,7 +14240,7 @@ function aiMoreMenu(r) {
 }
 
 function aiVerdictCard(r, active, concluded) {
-  if (r.mode === 'explore' && !active) return aiReportCard(r);
+  if ((r.mode === 'explore' || r.mode === 'crawl') && !active) return aiReportCard(r);
   const detail = !active && !concluded ? aiStopDetail(r) : null;
   return card('Verdict', { aside: aiStatusPill(r) },
     concluded
@@ -14232,7 +14272,8 @@ function aiVerdictCard(r, active, concluded) {
 function aiReportCard(r) {
   const det = state.ai.detail?.aiRun?.id === r.id ? state.ai.detail : null;
   const found = det?.findings || [];
-  return card(r.persona?.name ? `${r.persona.name}’s report` : 'Report', { aside: aiStatusPill(r) },
+  const title = r.mode === 'crawl' ? 'The crawler’s map' : r.persona?.name ? `${r.persona.name}’s report` : 'Report';
+  return card(title, { aside: aiStatusPill(r) },
     r.status === 'explored'
       ? [h('p', { text: r.summary || '' }),
          r.score ? h('p', { class: 'caption mt-sm', text: `Score: ${r.score}/10` }) : null,
@@ -14245,7 +14286,10 @@ function aiReportCard(r) {
             h('button', { type: 'button', class: 'link', onclick: () => { state.ai.stepN = f.stepN; render(); } }, f.title)),
           h('p', { class: 'caption', text: `Expected: ${f.expected}. Saw: ${f.actual}` }))))
       : r.status === 'explored' ? h('p', { class: 'caption mt-md', text: 'No problems reported.' }) : null,
-    r.appRef ? h('p', { class: 'caption mt-sm' }, h('a', { href: `#/ai/explore?build=${encodeURIComponent(r.appRef)}`, text: 'Every persona on this build' })) : null);
+    r.mode === 'crawl' && r.crawl?.stallCalls
+      ? h('p', { class: 'caption mt-sm', text: `Model calls on forms it could not get past: ${r.crawl.modelCalls} (at most ${r.crawl.stallCalls} form${r.crawl.stallCalls === 1 ? '' : 's'}). The robot’s own steps cost nothing.` })
+      : null,
+    r.appRef ? h('p', { class: 'caption mt-sm' }, h('a', { href: `#/ai/explore?build=${encodeURIComponent(r.appRef)}`, text: r.mode === 'crawl' ? 'This build’s screen map' : 'Every persona on this build' })) : null);
 }
 
 /**
@@ -14644,6 +14688,11 @@ export async function checkWatchedRuns() {
  */
 async function aiRunAgain(r) {
   const build = aiBuildOf(r.appRef);
+  // A crawl again is another crawl of the same build (E3.3): there is nothing to edit.
+  if (r.mode === 'crawl') {
+    if (r.appRef) await startCrawl(build ? build.id : r.appRef);
+    return;
+  }
   // An exploration again is the same persona on the same brief: its form, not a task's.
   if (r.mode === 'explore') {
     const said = r.prompt && !/^Explore the app as /.test(r.prompt) ? r.prompt : '';
@@ -16313,7 +16362,7 @@ export async function pollOnce() {
       await loadAiRuns();
       // An exploration being watched: its findings arrive as its personas find them.
       const build = state.route.lens === 'explore' ? aiExploreBuild() : null;
-      if (build && state.ai.runs.some((r) => r.mode === 'explore' && r.appRef === build && AI_ACTIVE.has(r.status))) {
+      if (build && state.ai.runs.some((r) => (r.mode === 'explore' || r.mode === 'crawl') && r.appRef === build && AI_ACTIVE.has(r.status))) {
         await loadAiFindings(build);
         await loadAiScreenMap(build);
       }

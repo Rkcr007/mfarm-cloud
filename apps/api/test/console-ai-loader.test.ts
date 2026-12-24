@@ -381,3 +381,39 @@ describe('the map diff (E3.2) compares two builds of one app and aims an explora
     assert.deepEqual([mod.state.ai.explore.form.build, mod.state.ai.explore.form.focus], ['b2', AIM]);
   });
 });
+
+describe('the crawler (E3.3) is started from the screen map, and its run reads as a map, not a verdict', () => {
+  test('Map with the crawler sends a crawl of this build; the finished run is “mapped”, with the crawler’s report', async () => {
+    const posted: unknown[] = [];
+    (globalThis as unknown as { fetch: unknown }).fetch = (url: string, init?: { method?: string; body?: string }) => {
+      const u = String(url);
+      if (init?.method === 'POST' && u === '/v1/ai/runs') {
+        posted.push(JSON.parse(String(init.body)));
+        return Promise.resolve({ ok: true, status: 201, text: async () => JSON.stringify({ aiRun: { id: 'c1', mode: 'crawl', crawl: { stallCalls: 0, modelCalls: 0 } } }) });
+      }
+      const body = u.startsWith('/v1/ai/screen-map?') ? { build: 'b2', appPackage: 'dev.mfarm.bench', runs: 0, screens: [], moves: [], lanes: [], unreached: {}, merges: [] }
+        : u.startsWith('/v1/ai/findings') ? { findings: [], groups: [] } : u.startsWith('/v1/ai/runs') ? { aiRuns: [] } : { aiPersonas: [] };
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+    };
+    fresh({ name: 'ai' });
+    mod.state.apps = [{ id: 'b2', packageName: 'dev.mfarm.bench', versionName: '1.1', platform: 'android' }];
+    mod.state.route = { name: 'ai', id: null, lens: 'explore', intent: { build: 'b2' } };
+    mod.state.ai.personas = { items: [], loaded: false, loading: false };
+    mod.state.ai.explore = { form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
+      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [],
+      diff: { build: null, base: null, data: null, loading: false, failed: false } };
+    mod.SCREENS.ai();
+    await settle();
+    const tree = mod.SCREENS.ai();
+    assert.match(textOf(tree), /The crawler can draw one with no model/);
+    findByText(tree, 'Map with the crawler').click();
+    await settle();
+    assert.deepEqual(posted, [{ mode: 'crawl', appId: 'b2', platform: 'android' }]);
+
+    // A crawling run of this build: the button says so, and cannot start a second one.
+    mod.state.ai.runs = [{ id: 'c1', mode: 'crawl', appRef: 'b2', status: 'running', steps: 3, stepCap: 120, persona: null }];
+    const busy = findByText(mod.SCREENS.ai(), 'Crawling…');
+    assert.equal(busy.disabled, true);
+  });
+});

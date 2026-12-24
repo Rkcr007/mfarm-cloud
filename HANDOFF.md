@@ -6243,3 +6243,20 @@ when the feature is broken. See issues 37 and 38.
       is a 400. Console: the Screen map card gets a Compare with picker (this app's builds only),
       counts and lists, changed/new marks on the cards, and Explore what changed, which fills the
       Explore form's focus with `aim`.
+183. **E3.3: A ROBOT MAPS THE APP, AND THE MODEL ONLY GETS WHAT STALLS IT.** 2026-12-24. #411.
+    - `ai/crawl.ts` walks a build depth-first through the agent's `Device`. It fills each field
+      once with a made-up value of its kind, taps each control once, goes Back when a screen is
+      done, and relaunches the app when it is lost. Its steps are recorded like any run's, as
+      `model: 'robot'`, never billed, so the screen map (E3.1) and the diff (E3.2) read them.
+    - A control is skipped when the action policy (`classify` + `ruling`) would not allow it, and
+      the summary names it. There is no word list of the crawler's own.
+    - A form whose every control leaves the screen where it was is a stall. It goes to the model
+      (`runAgent`, `STALL_TASK`, 6 steps, under the policy guard), at most `stall_calls` times
+      (migration 082), with the calls counted apart (`crawl.modelCalls` on the run). The budget is
+      asked only during a stall. A crash after a robot tap is a finding with `crash` evidence.
+    - **Behaviour change:** without a model credential the API now starts the AI runner anyway
+      (`main.ts`). It claims only crawls, and `POST /v1/ai/runs` queues only crawls
+      (`stallCalls` > 0 is a 400 there). A farm with no key can map a build.
+    - Console: Map with the crawler on the Screen map card. A crawl reads as "mapped", and its page
+      is the crawler's map with its model calls.
+

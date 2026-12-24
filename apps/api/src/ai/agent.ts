@@ -1163,7 +1163,7 @@ function historyText(lines: string[]): string {
  * Reads the screen until two reads agree — the element list, not the XML, so a node's bounds
  * flickering by a pixel does not count as change — then takes the screenshot of what settled.
  */
-async function observe(
+export async function observe(
   device: Device, t: AgentTiming, afterAction: boolean,
 ): Promise<{ xml: string; screenshotB64: string; readMs: number }> {
   if (afterAction && t.afterActionMs > 0) await sleep(t.afterActionMs);

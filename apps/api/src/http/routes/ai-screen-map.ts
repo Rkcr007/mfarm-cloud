@@ -70,7 +70,10 @@ async function mapOfBuild(orgId: string, build: string) {
   // Oldest first, so a screen's picture is from the first run that saw it.
   const mapRuns: MapRun[] = [...runs].reverse().map((r) => {
     const secrets = secretsIn(r.prompt);
-    const who = r.mode === 'explore' && r.persona?.name
+    // A crawl's lane is the robot's (E3.3): every crawl of a build is one "who", so a persona's
+    // unreached list is what the crawler found and they did not.
+    const who = r.mode === 'crawl' ? 'Crawler'
+      : r.mode === 'explore' && r.persona?.name
       ? r.persona.name
       : `Task: ${(redact(r.prompt, secrets) ?? '').slice(0, 40)}`;
     const list = (byRun.get(r.id) ?? []).map((s) => (s.target

@@ -2105,6 +2105,90 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.match((await diff(`build=${buildId}&base=${(other.json() as { app: { id: string } }).app.id}`)).json().error.message, /two apps/);
   });
 
+  test('a crawl (E3.3): the robot maps the build with no model, says what it could not get past, and hands a form to the model only when asked', async () => {
+    await resetFleet();
+    await seedDevice(); // two runs, and no worker here to bring a released device back
+    await canExplore();
+    const up = await upload('dev.mfarm.ai.crawl');
+    const buildId = (up.json() as { app: { id: string } }).app.id;
+    const before = await runCount();
+    const refused: Array<[Record<string, unknown>, RegExp]> = [
+      [{ mode: 'crawl' }, /needs the app to map/],
+      [{ mode: 'crawl', appId: buildId, platform: 'ios' }, /runs on Android/],
+      [{ mode: 'crawl', appId: buildId, persona: 'builtin:layla' }, /robot, not a persona/],
+      [{ mode: 'crawl', appId: buildId, prompt: 'Log in' }, /takes no prompt/],
+      [{ prompt: 'Log in', stallCalls: 1 }, /belongs to a crawl/],
+    ];
+    for (const [body, words] of refused) {
+      const r = await startRun(body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.match(String((r.body as unknown as { error?: { message?: string } }).error?.message), words, JSON.stringify(body));
+    }
+    assert.equal(await runCount(), before);
+
+    // The robot alone: the e-mail field is filled, Log in tapped, and the form that goes nowhere is said.
+    const asked = calls.length;
+    const robot = await startRun({ mode: 'crawl', appId: buildId, stallCalls: 0 });
+    assert.equal(robot.status, 201, JSON.stringify(robot.body));
+    const done = await settleDoingActions(robot.body.aiRun.id);
+    assert.equal(calls.length, asked, 'the robot never calls the model');
+    assert.equal(done.aiRun.status, 'explored', done.aiRun.summary);
+    assert.equal(done.aiRun.mode, 'crawl');
+    assert.equal(done.aiRun.model, 'robot');
+    assert.equal(done.aiRun.costInr, 0);
+    assert.deepEqual(done.aiRun.crawl, { stallCalls: 0, modelCalls: 0 });
+    assert.equal(done.aiRun.stepCap, 120);
+    assert.match(done.aiRun.summary, /reached 1 screen in 2 robot steps/);
+    assert.match(done.aiRun.summary, /Not got past/);
+    const tools = (done.steps as Array<{ action: { tool: string; input: Record<string, unknown> } | null; model: string }>)
+      .map((x) => x.action?.tool ?? null);
+    assert.deepEqual(tools, ['type_text', 'tap_element', null]);
+    assert.equal((done.steps as Array<{ action: { input: { text?: string } } }>)[0]!.action.input.text, 'explorer@example.test');
+
+    // On the map, as the Crawler.
+    const map = (await app.inject({ method: 'GET', url: `/v1/ai/screen-map?build=${buildId}`, headers: auth(keyA) })).json();
+    assert.deepEqual(map.lanes.map((l: { who: string }) => l.who), ['Crawler']);
+
+    // With one call for a stalled form: the model is given it, and its call is counted apart.
+    scripts.set('Fill in the form on this screen', [
+      { tool: 'finish', input: { passed: false, summary: 'The form takes nothing I can make up.', why: 'stuck' } },
+    ]);
+    const helped = await startRun({ mode: 'crawl', appId: buildId, stallCalls: 1 });
+    assert.equal(helped.status, 201, JSON.stringify(helped.body));
+    const h = await settleDoingActions(helped.body.aiRun.id);
+    assert.equal(h.aiRun.status, 'explored', h.aiRun.summary);
+    assert.deepEqual(h.aiRun.crawl, { stallCalls: 1, modelCalls: 1 });
+    assert.match(h.aiRun.summary, /handed 1 form it could not get past to the model \(1 call, 0 got past\)/);
+    const ns = (h.steps as Array<{ n: number }>).map((x) => x.n);
+    assert.deepEqual(ns, ns.map((_, i) => i + 1), 'one numbering for the robot and the model');
+
+    // A farm with no model credential: a task is refused, a crawl that wants the model is refused, and
+    // a crawl is queued — the one AI run such a farm can start. (This server has no runner of its own;
+    // the file's runner drives it.)
+    await seedDevice();
+    await canExplore();
+    const names = ['MFARM_AI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'] as const;
+    const saved = names.map((k) => process.env[k]);
+    for (const k of names) delete process.env[k];
+    const bare = await buildServer({ logger: false });
+    let queued: string;
+    try {
+      const post = (payload: Record<string, unknown>) => bare.inject({ method: 'POST', url: '/v1/ai/runs', headers: auth(keyA), payload });
+      assert.equal((await post({ prompt: 'Log in' })).statusCode, 503);
+      const wants = await post({ mode: 'crawl', appId: buildId, stallCalls: 1 });
+      assert.equal(wants.statusCode, 400);
+      assert.match(wants.json().error.message, /no AI model, so a crawl cannot hand it a form/);
+      const ok = await post({ mode: 'crawl', appId: buildId });
+      assert.equal(ok.statusCode, 201, ok.body);
+      assert.deepEqual(ok.json().aiRun.crawl, { stallCalls: 0, modelCalls: 0 }, 'no model: no calls by default');
+      queued = ok.json().aiRun.id;
+    } finally {
+      await bare.close();
+      names.forEach((k, i) => { if (saved[i] !== undefined) process.env[k] = saved[i]; });
+    }
+    assert.equal((await settleDoingActions(queued)).aiRun.status, 'explored');
+  });
+
   test('a map brief gets twice the budget, a caller’s cap never more than a map’s, and the person’s words are kept', async () => {
     await resetFleet();
     await seedDevice(); // two runs, and no worker here to bring a released device back
