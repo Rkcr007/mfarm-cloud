@@ -6299,4 +6299,16 @@ when the feature is broken. See issues 37 and 38.
       system dialogs' resource ids, and Appium's `is_keyboard_shown` (new on the runner's device).
     - A share link shows the kind and the step only: never the old and new names, never the package.
     - Farm check still owed: a reworded button on the benchmark (needs a model to take over, #397).
+187. **E4.1: A BUG KEPT AS A TEST — `bug`, THEN `fixed`, THEN A GUARD.** 2026-12-24. #413. Migration 083.
+    - Routes carry checks (`ai/checks.ts`): `visible` / `not_visible`, `observed: 'failed'` for a known
+      bug. Verdicts passed / failed (a guard broke) / bug / fixed; a fixed run writes the next version
+      with the check as a guard. A repair never drops or weakens a check.
+    - `POST /v1/ai/findings/:id/test`: the exploration's steps up to the finding, its quoted or
+      measured text as the known bug, the persona's phone (`ai_tests.device_settings`).
+    - A test with a route now runs on a farm with NO model configured (queue, runner claim, console Run).
+      A stale route there ends `model_error` saying nothing could take over.
+    - `bug` reports the session result as `skipped`, not failed: a kept bug must not turn every build red.
+    - A `not_visible` check is watched for the whole expect window: a loading screen never reads `fixed`.
+    - Farm check owed: a planted bug ends `bug`, the fixed build `fixed` — needs a persona finding,
+      so a model (#397). The no-model path can be checked on the farm once a route exists.
 

@@ -417,3 +417,41 @@ describe('the crawler (E3.3) is started from the screen map, and its run reads a
     assert.equal(busy.disabled, true);
   });
 });
+
+describe('a finding kept as a test (E4.1)', () => {
+  test('a finding that names text on its screen offers Keep as a test; pressing it makes the test', async () => {
+    const posted: string[] = [];
+    (globalThis as unknown as { fetch: unknown }).fetch = (url: string, init?: { method?: string }) => {
+      const u = String(url);
+      if (init?.method === 'POST' && u.startsWith('/v1/ai/findings/')) {
+        posted.push(u);
+        return Promise.resolve({ ok: true, status: 201, text: async () => JSON.stringify({ aiTest: { id: 't1', name: 'Bug: Login left in English' } }) });
+      }
+      const body = u.startsWith('/v1/ai/screen-map?') ? { build: 'b2', appPackage: 'dev.mfarm.bench', runs: 0, screens: [], moves: [], lanes: [], unreached: {}, merges: [] }
+        : u.startsWith('/v1/ai/findings') ? {
+          findings: [
+            { id: 'f1', aiRunId: 'r1', stepN: 2, title: 'Login left in English', severity: 'major', expected: 'Arabic', actual: 'It reads “Log in”', evidence: 'text_found', evidenceDetail: '“Log in” is on this screen.', persona: 'Layla', check: null },
+            { id: 'f2', aiRunId: 'r1', stepN: 3, title: 'Feels cold', severity: 'suggestion', expected: 'warmth', actual: 'cold colours', evidence: 'screenshot', evidenceDetail: '', persona: 'Layla', check: null },
+          ],
+          groups: [{ lead: 'f1', members: ['f1'], personas: ['Layla'], maybe: [] }, { lead: 'f2', members: ['f2'], personas: ['Layla'], maybe: [] }],
+        } : u.startsWith('/v1/ai/runs') ? { aiRuns: [] } : u.startsWith('/v1/ai/tests') ? { aiTests: [] } : { aiPersonas: [] };
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+    };
+    fresh({ name: 'ai' });
+    mod.state.apps = [{ id: 'b2', packageName: 'dev.mfarm.bench', versionName: '1.1', platform: 'android' }];
+    mod.state.route = { name: 'ai', id: null, lens: 'explore', intent: { build: 'b2' } };
+    mod.state.ai.personas = { items: [], loaded: false, loading: false };
+    mod.state.ai.explore = { form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
+      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [],
+      diff: { build: null, base: null, data: null, loading: false, failed: false } };
+    mod.SCREENS.ai();
+    await settle();
+    const tree = mod.SCREENS.ai();
+    assert.equal(findAllByText(tree, 'Keep as a test').length, 1, 'only the finding with text on its screen');
+    findByText(tree, 'Keep as a test').click();
+    await settle();
+    assert.deepEqual(posted, ['/v1/ai/findings/f1/test']);
+    assert.equal((globalThis as any).location.hash, '#/ai/tests');
+  });
+});

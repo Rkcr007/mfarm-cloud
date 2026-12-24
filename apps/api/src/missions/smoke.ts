@@ -140,7 +140,8 @@ const execute: StageHandler = async (ctx) => {
 const verify: StageHandler = async (ctx) => {
   const runs = (ctx.outputs.execute?.runs as RunResult[] | undefined) ?? [];
   if (!runs.length) return { state: 'skipped', reason: 'nothing ran' };
-  const passed = runs.filter((r) => r.status === 'passed').length;
+  // A bug kept as a test (E4.1) that is still there, or now fixed, is no regression on this build.
+  const passed = runs.filter((r) => r.status === 'passed' || r.status === 'bug' || r.status === 'fixed').length;
   const failed = runs.filter((r) => r.status === 'failed').length;
   return {
     state: 'done', decidedBy: 'rule',

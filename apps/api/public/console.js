@@ -12731,7 +12731,7 @@ async function loadTunnels() {
 const AI_ACTIVE = new Set(['queued', 'running']);
 
 /** The list's filters. "No verdict" is `error` AND `cancelled`: neither says anything about the app. */
-const AI_FILTERS = [['all', 'All'], ['active', 'In progress'], ['passed', 'Passed'], ['failed', 'Failed'], ['explored', 'Explored'], ['error', 'No verdict']];
+const AI_FILTERS = [['all', 'All'], ['active', 'In progress'], ['passed', 'Passed'], ['failed', 'Failed'], ['explored', 'Explored'], ['bug', 'Known bug'], ['fixed', 'Fixed'], ['error', 'No verdict']];
 function aiFilterMatches(k, r) {
   if (k === 'active') return AI_ACTIVE.has(r.status);
   if (k === 'error') return r.status === 'error' || r.status === 'cancelled';
@@ -12746,6 +12746,9 @@ function aiRegionsFor(platform) {
 function aiStatusPill(r) {
   if (r.status === 'passed') return pill('passed', 'ok');
   if (r.status === 'failed') return pill('failed', 'bad');
+  // A bug kept as a test (E4.1): still there is a known bug, not a failure of the build — gone is fixed.
+  if (r.status === 'bug') return pill('known bug', 'warn', { title: r.summary || 'The known bug this test keeps is still there' });
+  if (r.status === 'fixed') return pill('fixed', 'ok', { title: r.summary || 'The known bug this test keeps is gone; it is a guard now' });
   // `error` is not `failed`, and the difference is the whole trust story: failed is the agent's
   // verdict on the APP; error is that no verdict was reached. Different words, different colours.
   if (r.status === 'error') return pill('no verdict', 'warn', { title: aiStopText(r) });
@@ -13645,10 +13648,40 @@ function aiExploreFindings(build) {
           g.members.length > 1 ? h('span', { class: 'caption', text: `found by ${(g.personas || []).join(', ')}` }) : null),
         h('p', { class: 'caption', text: `Expected: ${lead.expected}. Saw: ${lead.actual}` }),
         lead.evidenceDetail ? h('p', { class: 'caption', text: lead.evidenceDetail }) : null,
+        aiKeepable(lead) ? h('div', { class: 'row tight' }, btn(keepingFinding === lead.id ? 'Keeping…' : 'Keep as a test', 'tiny ghost',
+          () => void keepFindingAsTest(lead), { disabled: Boolean(keepingFinding),
+            title: 'A saved test that walks back to this screen on the same phone and checks for it — known bug while it is there, fixed once it is gone. No AI, unless the app changed.' })) : null,
         h('ul', { class: 'row tight' }, g.members.map((id) => byId.get(id)).filter(Boolean).map((m) =>
           h('li', {}, h('a', { href: `#/ai/${m.aiRunId}?step=${m.stepN}`, text: `${m.persona || 'Persona'}, step ${m.stepN}` })))),
         maybe.length ? h('p', { class: 'caption', text: `Maybe the same as: ${maybe.map((x) => `“${x.title}”`).join(', ')}` }) : null);
     })));
+}
+
+/**
+ * WHICH FINDINGS CAN BE KEPT AS A TEST (E4.1): those that name text on their screen — a quote MFARM
+ * found there, or what it measured itself (left in English, cut off). The server decides
+ * (`checks.ts` `checkFromFinding`); this only keeps a button from promising what it would refuse.
+ */
+function aiKeepable(f) {
+  return f.evidence === 'text_found' || f.check === 'untranslated' || f.check === 'truncated';
+}
+
+let keepingFinding = null;
+export async function keepFindingAsTest(f) {
+  if (keepingFinding) return;
+  keepingFinding = f.id;
+  render();
+  try {
+    const out = await api(`/v1/ai/findings/${encodeURIComponent(f.id)}/test`, { method: 'POST' });
+    toast(`Kept as \u201c${out.aiTest.name}\u201d`, 'Each run walks back to that screen on the same phone: known bug while it is there, fixed once it is gone.', 'ok');
+    state.ai.testsLoaded = false;
+    go('#/ai/tests');
+  } catch (e) {
+    toast('Could not keep it as a test', e.message, 'bad');
+  } finally {
+    keepingFinding = null;
+    scheduleRender();
+  }
 }
 
 function aiExploreSection(off) {
@@ -14172,7 +14205,7 @@ function screenAiRun() {
             + 'links (••••). The agent still uses them, and Run again copies them back.' })
         : null),
     h('div', { class: 'split' },
-      h('div', { class: 'content' }, aiVerdictCard(r, active, concluded), aiRouteChangeCard(r, det),
+      h('div', { class: 'content' }, aiVerdictCard(r, active, concluded), aiChecksCard(r), aiRouteChangeCard(r, det),
         aiTimeline(steps, chosen, active), aiDetailsCard(r, build, det)),
       // Sticky: the steps are a long list and the screen is what choosing one is FOR. It used to
       // scroll away, so picking step 3 at the bottom changed a picture nobody could see.
@@ -14330,6 +14363,22 @@ function aiRouteWords(r, det = {}) {
  * the AI take over writes the next version; this says, step by step, what is different — so a person
  * can tell "the button was renamed" from "the flow grew a step" before trusting the new route.
  */
+/**
+ * WHAT THE ROUTE CHECKED (E4.1), each one held or not. A known bug (`observed: failed`) that still fails
+ * is the bug, as observed; one that holds is fixed. Anything else that fails broke since it held.
+ */
+function aiChecksCard(r) {
+  if (!r.checks?.length) return null;
+  const line = (c) => {
+    const said = `\u201c${c.text}\u201d ${c.kind === 'visible' ? 'is on the screen' : 'is not on the screen'}`;
+    const how = c.observed === 'failed' ? (c.held ? 'fixed' : 'known bug, still there') : (c.held ? 'holds' : 'broke');
+    return h('li', { class: 'row tight' }, pill(how, c.held ? 'ok' : c.observed === 'failed' ? 'warn' : 'bad', { dot: false }), h('span', { text: said }));
+  };
+  return card('Checks', { aside: h('span', { class: 'caption', text: `${r.checks.filter((c) => c.held).length} of ${r.checks.length} hold` }) },
+    h('ul', { class: 'stack tight' }, r.checks.map(line)),
+    r.status === 'fixed' ? h('p', { class: 'caption mt-sm', text: 'Kept as a guard: from the next run, this check failing is a regression.' }) : null);
+}
+
 function aiRouteChangeCard(r, det) {
   const changes = det?.routeChanges;
   if (!changes?.length || !r.planVersion || !det.routeKept) return null;
@@ -14774,6 +14823,18 @@ function aiSaveRow(off) {
   );
 }
 
+/** What a test's route checks (E4.1): the known bugs it keeps, and the guards a fix left behind. */
+function aiTestCheckChips(t) {
+  const checks = t.checks || [];
+  const known = checks.filter((c) => c.observed === 'failed');
+  const guards = checks.filter((c) => c.observed !== 'failed');
+  const list = (cs) => cs.map((c) => `\u201c${c.text}\u201d ${c.kind === 'visible' ? 'on' : 'not on'} the screen`).join('; ');
+  return [
+    known.length ? h('span', { class: 'chip', text: known.length === 1 ? 'known bug' : `${known.length} known bugs`, title: `Fails as observed until fixed: ${list(known)}` }) : null,
+    guards.length ? h('span', { class: 'chip', text: `guards ${guards.length}`, title: `Must keep holding: ${list(guards)}` }) : null,
+  ];
+}
+
 function aiTestsCard(off) {
   const ai = state.ai;
   if (!ai.testsLoaded || !ai.tests.length) return null;
@@ -14796,7 +14857,8 @@ function aiTestsCard(off) {
           t.runOnUpload ? h('span', { class: 'chip', text: 'every upload', title: `Runs on each new build of ${t.appPackage}` }) : null,
           t.replay === false
             ? h('span', { class: 'chip', text: 'AI every run', title: 'Never replays: the AI drives every run, looking at each build afresh' })
-            : t.routeVersion ? h('span', { class: 'chip', text: `route v${t.routeVersion}`, title: 'Its next run replays the route its last pass took — no AI, unless the app changed' }) : null),
+            : t.routeVersion ? h('span', { class: 'chip', text: `route v${t.routeVersion}`, title: 'Its next run replays the route its last pass took — no AI, unless the app changed' }) : null,
+          ...aiTestCheckChips(t)),
         h('p', { class: 'caption ai-row-prompt', text: t.prompt.length > 140 ? `${t.prompt.slice(0, 140)}…` : t.prompt }),
         // The last ten verdicts, newest first — "has this been passing?" at a glance.
         t.recent.length
@@ -14808,8 +14870,9 @@ function aiTestsCard(off) {
           : h('span', { class: 'caption', text: 'Never run' }),
       ),
       h('span', { class: 'row tight' },
+        // A test with a route needs no model at all (E4.1): a farm with none still runs the bugs it keeps.
         btn('Run', '', () => void runAiTest(t), {
-          disabled: off || Boolean(replays(t) ? replayBlocked : blocked),
+          disabled: (off && !replays(t)) || Boolean(replays(t) ? replayBlocked : blocked),
           title: (replays(t) ? replayBlocked : blocked)?.message || null,
         }),
         btn('Edit', 'tiny ghost', () => void editAiTest(t), { disabled: off || Boolean(ai.edit), title: 'Change its name, task, mode or run-on-upload' }),
@@ -15142,9 +15205,10 @@ function aiReady() {
 function aiBlocked(kind = 'run') {
   const r = aiReady();
   if (!r) return null;
-  // A saved test with a route replays it without a model (ADR-0046 phase 2): only the rest can stop it.
+  // A saved test with a route replays it without a model (ADR-0046 phase 2) — and since E4.1 without one
+  // configured, paying nothing until a model takes over: only the devices can stop it.
   const order = kind === 'explain' ? ['configured', 'model', 'budget']
-    : kind === 'replay' ? ['configured', 'devices', 'budget']
+    : kind === 'replay' ? ['devices']
     : ['configured', 'model', 'devices', 'budget'];
   const key = order.find((k) => r.checks[k] && !r.checks[k].ok);
   return key ? r.checks[key] : null;

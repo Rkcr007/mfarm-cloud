@@ -1,5 +1,6 @@
 import type { UiElement } from '@mfarm/protocol';
 import type { ActionTarget } from './agent.ts';
+import type { RouteCheck } from './checks.ts';
 
 /**
  * A SAVED TEST'S ROUTE (ADR-0046 phase 2) — the model writes a test once; the farm runs it.
@@ -29,7 +30,10 @@ export interface RunPlan {
   id: string;
   version: number;
   steps: PlanStep[];
+  /** May be empty when the route has checks (E4.1, migration 083): the checks are its verdict. */
   expect: string;
+  /** Text that must, or must not, be on the screen at the route's end (E4.1). */
+  checks?: RouteCheck[];
 }
 
 export interface RecordedStep {
@@ -74,10 +78,20 @@ export function locate(t: ActionTarget, elements: UiElement[]): UiElement | unde
  * The route a passing run took, or null when it cannot be replayed for certain: the run did not pass
  * with an `expect`, or a step that worked was one no replay can repeat safely.
  */
-export function compilePlan(steps: RecordedStep[]): { steps: PlanStep[]; expect: string } | null {
+export function compilePlan(steps: RecordedStep[], opts: { checked?: boolean } = {}): { steps: PlanStep[]; expect: string } | null {
   const verdict = [...steps].reverse().find((s) => s.action?.tool === 'finish' && s.result === 'passed');
   const expect = typeof verdict?.action?.input.expect === 'string' ? verdict.action.input.expect.trim() : '';
-  if (!expect) return null;
+  // A route with checks (E4.1) has its verdict in them: the model's `expect` is welcome, not needed.
+  if (!expect && !(opts.checked && verdict)) return null;
+  const route = routeOf(steps);
+  return route?.length ? { steps: route, expect } : null;
+}
+
+/**
+ * The steps that worked, as a route — or null when one cannot be replayed for certain. A finding's
+ * route (E4.1) is an exploration's steps up to the one that saw it: no verdict, the finding is the end.
+ */
+export function routeOf(steps: RecordedStep[]): PlanStep[] | null {
   const out: PlanStep[] = [];
   for (const s of steps) {
     // Only what worked: a failed step, a refused verdict and a rule's answer (replay applies the rules
@@ -92,7 +106,8 @@ export function compilePlan(steps: RecordedStep[]): { steps: PlanStep[]; expect:
     const { why, ...rest } = input;
     out.push({ tool, input: rest, target: target ?? null, intent: typeof why === 'string' ? why : '' });
   }
-  return out.length ? { steps: out, expect } : null;
+  // Empty is a route: a finding on the app's first screen is reached by launching it.
+  return out;
 }
 
 // ---------------------------------------------------------------- what a repair changed

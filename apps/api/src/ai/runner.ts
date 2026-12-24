@@ -10,6 +10,7 @@ import { spendThisMonth } from './queue.ts';
 import { aiParallelTools, aiProviderConfig, aiStrongModelId, configuredSlots, ensureModelReady, modelUnavailable, resilientModel, type ModelSlot } from './provider.ts';
 import { aiRunNames, redact, secretsIn } from './secrets.ts';
 import { runAgent, type ActionGuard, type AgentOutcome, type AgentTiming, type Device, type DeviceKey, type Model, type Sink, type StopReason } from './agent.ts';
+import type { CheckResult } from './checks.ts';
 import { policyGuard } from './guard.ts';
 import { SEVERITIES, defaultExplorePrompt, isBrief, type Severity } from './explore.ts';
 import { COLOUR_FILTERS, type ColourFilter } from './personas.ts';
@@ -97,6 +98,8 @@ export interface ClaimedRun {
   brief?: string | null;
   /** A crawl's (E3.3, migration 082): forms its robot may hand to the model. */
   stall_calls?: number | null;
+  /** The phone a saved test runs on, as the persona it was kept from set it (E4.1, migration 083). */
+  device_settings?: Record<string, unknown> | null;
   /** The persona as it was when the run was queued (`personaJson`). */
   persona?: { name?: string; about?: string; goal?: string; settings?: Record<string, unknown>; colourFilter?: unknown } | null;
 }
@@ -143,7 +146,8 @@ export function startAiRunner(app: FastifyInstance, opts: AiRunnerOptions): void
     ticking = true;
     try {
       while (!closing && inFlight.size < opts.maxConcurrent) {
-        const may: Claimable | false = !model ? ((await anyQueued()) ? 'crawl' : false)
+        // No model at all: crawls, and saved tests with a route (E4.1) — both run without one.
+        const may: Claimable | false = !model ? ((await anyQueued()) ? 'replayable' : false)
           : slots.length ? await readyToClaim() : 'all';
         if (!may) break;
         const run = await claimNext(may);
@@ -265,7 +269,7 @@ async function claimNext(may: Claimable = 'all'): Promise<ClaimedRun | null> {
                        ${only}
                      ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
         RETURNING id, org_id, prompt, profile, platform, region, app_ref, step_cap, ai_test_id, mission_id,
-                  mode, brief, persona, stall_calls`,
+                  mode, brief, persona, stall_calls, device_settings`,
     );
     return rows[0] ?? null;
   });
@@ -466,19 +470,31 @@ interface DriveContext {
 async function finishRun(
   orgId: string,
   runId: string,
-  fields: { status: string; stop_reason?: string | null; summary?: string | null; evidence?: string | null; score?: number | null },
+  fields: { status: string; stop_reason?: string | null; summary?: string | null; evidence?: string | null; score?: number | null; checks?: CheckResult[] | null },
 ): Promise<void> {
   await withTenant(orgId, (c) => c.query(
-    `UPDATE ai_runs SET status = $3, stop_reason = $4, summary = $5, evidence = $6, score = $7, ended_at = now()
+    `UPDATE ai_runs SET status = $3, stop_reason = $4, summary = $5, evidence = $6, score = $7, checks = $8::jsonb, ended_at = now()
       WHERE org_id = $1 AND id = $2`,
-    [orgId, runId, fields.status, fields.stop_reason ?? null, fields.summary ?? null, fields.evidence ?? null, fields.score ?? null],
+    [orgId, runId, fields.status, fields.stop_reason ?? null, fields.summary ?? null, fields.evidence ?? null, fields.score ?? null,
+      fields.checks ? JSON.stringify(fields.checks) : null],
   ));
 }
+
+/**
+ * A FARM WITH NO MODEL, replaying a saved route (E4.1): where the route goes stale there is nothing to
+ * take over, and the run ends saying so — never with a verdict nobody judged.
+ */
+const NO_MODEL: Model = async () => {
+  throw new Error('no AI model is configured on this farm, so nothing could take over where the saved route stopped (its last step says why)');
+};
 
 export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: DriveContext): Promise<void> {
   const orgId = run.org_id;
   const isCrawl = run.mode === 'crawl';
-  if (!ctx.model && !isCrawl) {
+  // No model: a crawl's robot, or a saved test's route (E4.1), replayed with nothing to take over.
+  const routedOnly = !ctx.model && !isCrawl && run.ai_test_id
+    ? Boolean(await latestPlan(orgId, run.ai_test_id, run.prompt, run.platform)) : false;
+  if (!ctx.model && !isCrawl && !routedOnly) {
     await finishRun(orgId, run.id, { status: 'error', stop_reason: 'not_configured', summary: 'AI runs are not configured on this farm.' });
     return;
   }
@@ -492,14 +508,15 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
   // A crawl with no model to hand a form to is the robot's alone (E3.3).
   const stallModel = isCrawl && ctx.model && (run.stall_calls ?? 0) > 0 ? ctx.model : null;
   await withTenant(orgId, (c) => c.query(
-    'UPDATE ai_runs SET model = $3 WHERE org_id = $1 AND id = $2', [orgId, run.id, isCrawl && !stallModel ? ROBOT : ctx.modelId],
+    'UPDATE ai_runs SET model = $3 WHERE org_id = $1 AND id = $2', [orgId, run.id, isCrawl && !stallModel ? ROBOT : routedOnly ? 'replay' : ctx.modelId],
   ));
 
   const call = hubCaller(app, key.plaintext);
   const names = aiRunNames(run.prompt);
   const explore = run.mode === 'explore' && run.persona && isBrief(run.brief) ? { persona: run.persona, brief: run.brief } : null;
   const personaSettings = explore?.persona.settings && Object.keys(explore.persona.settings).length
-    ? explore.persona.settings : null;
+    ? explore.persona.settings
+    : run.device_settings && Object.keys(run.device_settings).length ? run.device_settings : null;
   let sessionId: string | null = null;
   let outcome: AgentOutcome | null = null;
   /** The build the session ran, once it is known: the cross-persona checks run over it at the end (E3.4). */
@@ -675,7 +692,7 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
         profile,
         device,
         sink,
-        model: ctx.model!,
+        model: ctx.model ?? NO_MODEL,
         modelId: ctx.modelId,
         stepCap: run.step_cap,
         timing: agentTiming(),
@@ -693,13 +710,17 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
   }
 
   // Report the verdict on the session, so it reads like any test's in Runs, flake history and shares.
-  if (sessionId && (outcome.status === 'passed' || outcome.status === 'failed')) {
+  // A bug kept as a test (E4.1): `fixed` is a pass; `bug`, the known bug still there, is SKIPPED — an
+  // expected failure, which must not turn every build red until someone fixes it.
+  const resultStatus = outcome.status === 'passed' || outcome.status === 'fixed' ? 'passed'
+    : outcome.status === 'failed' ? 'failed' : outcome.status === 'bug' ? 'skipped' : null;
+  if (sessionId && resultStatus) {
     await app.inject({
       method: 'POST',
       url: `/v1/sessions/${sessionId}/result`,
       headers: { authorization: `Bearer ${key.plaintext}`, 'content-type': 'application/json' },
       payload: JSON.stringify({
-        status: outcome.status,
+        status: resultStatus,
         name: names.resultName,
         // The agent's own words can repeat what it typed; the failure is shown on shared links too.
         ...(outcome.status === 'failed' ? { failure: redact(outcome.summary, secretsIn(run.prompt)).slice(0, 4000) } : {}),
@@ -711,8 +732,11 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
 
   // A pass the model had a hand in is the saved test's route from now on. Best effort: a run that
   // raced another to the same version, or that cannot be replayed for certain, keeps what was there.
-  if (run.ai_test_id && outcome.status === 'passed') {
-    await keepRoute(orgId, { id: run.id, ai_test_id: run.ai_test_id, prompt: run.prompt, platform: run.platform })
+  // A run judged by its checks keeps them, and a `fixed` one turns its bugs into guards (E4.1).
+  if (run.ai_test_id && (outcome.status === 'passed' || outcome.status === 'bug' || outcome.status === 'fixed')) {
+    const judged = 'checks' in outcome && outcome.checks?.length
+      ? { verdict: outcome.status as 'passed' | 'bug' | 'fixed', results: outcome.checks } : null;
+    await keepRoute(orgId, { id: run.id, ai_test_id: run.ai_test_id, prompt: run.prompt, platform: run.platform }, judged)
       .catch((err) => app.log.warn({ err, aiRun: run.id }, 'ai: the route of a passing run was not kept'));
   }
 
@@ -725,7 +749,8 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     }
     await finishRun(orgId, run.id, { status: 'explored', stop_reason: outcome.reason, summary: outcome.summary, score: outcome.score });
   } else if ('summary' in outcome) {
-    await finishRun(orgId, run.id, { status: outcome.status, summary: outcome.summary, evidence: outcome.evidence });
+    await finishRun(orgId, run.id, { status: outcome.status, summary: outcome.summary, evidence: outcome.evidence,
+      checks: outcome.checks ?? null });
   } else {
     await finishRun(orgId, run.id, { status: outcome.status, stop_reason: outcome.reason, summary: outcome.message });
   }
