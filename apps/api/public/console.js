@@ -309,6 +309,7 @@ export const state = {
      * the one place a value exists in the console, from the moment it is typed until it is saved.
      */
     secrets: { items: [], loaded: false, loading: false },
+    personas: { items: [], loaded: false, loading: false },
     secretForm: { name: '', value: '', busy: false },
     /** MFarm Arc (P1-2, P1-3): missions, the open one, the start form, and the approval queue. */
     missions: { items: [], loaded: false, loading: false },
@@ -2172,7 +2173,7 @@ export function parseHash(hash = location.hash) {
    * `#/ai?status=failed&q=login` — see `aiListFilter`. None of these can be a run: a run's id is a uuid.
    */
   if (name === 'ai') {
-    if (id === 'new' || id === 'tests' || id === 'secrets' || id === 'missions' || id === 'approvals') return { name: 'ai', id: null, lens: id, intent };
+    if (id === 'new' || id === 'tests' || id === 'secrets' || id === 'personas' || id === 'missions' || id === 'approvals') return { name: 'ai', id: null, lens: id, intent };
     if (id) return { name: 'airun', id, intent };
     return { name: 'ai', id: null, lens: 'runs', intent };
   }
@@ -12899,7 +12900,7 @@ function aiMoney(n) {
  * IN THE URL, like Infrastructure's sections — `#/ai`, `#/ai/new`, `#/ai/tests` — so each one can be
  * linked, bookmarked, and reached with the browser's own Back.
  */
-const AI_SECTIONS = [['runs', 'Runs'], ['new', 'New run'], ['tests', 'Saved tests'], ['secrets', 'Secrets'], ['missions', 'Missions'], ['approvals', 'Approvals']];
+const AI_SECTIONS = [['runs', 'Runs'], ['new', 'New run'], ['tests', 'Saved tests'], ['secrets', 'Secrets'], ['personas', 'Personas'], ['missions', 'Missions'], ['approvals', 'Approvals']];
 
 /** How many runs the list asks for. The search reads these, so the page says when it is only these. */
 const AI_LIST_LIMIT = 100;
@@ -12997,6 +12998,7 @@ function screenAi() {
   // The form lists them too, so a person can write `{{PIN}}` without leaving it.
   if ((section === 'secrets' || section === 'new') && !ai.secrets.loaded && !ai.secrets.loading) void loadAiSecrets();
   if (section === 'missions' && !ai.missions.loaded && !ai.missions.loading) void loadMissions();
+  if (section === 'personas' && !ai.personas.loaded && !ai.personas.loading) void loadAiPersonas();
   // Every AI lens reads the queue: the Approvals tab counts what waits, and the mission page shows
   // what waits on its own runs. A count read once and never again would show an expired approval.
   if (!ai.approvals.loaded && !ai.approvals.loading) void loadApprovals();
@@ -13024,7 +13026,7 @@ function screenAi() {
     h('div', { class: 'split' },
       h('div', { class: 'content' },
         section === 'new' ? aiNewRun(off) : section === 'tests' ? aiTestsSection(off)
-          : section === 'secrets' ? aiSecretsSection() : section === 'missions' ? aiMissionsSection()
+          : section === 'secrets' ? aiSecretsSection() : section === 'personas' ? aiPersonasSection() : section === 'missions' ? aiMissionsSection()
             : section === 'approvals' ? aiApprovalsSection() : aiRunsSection()),
       // The budget is the one side card that changes what somebody does next (proposal 19). "What
       // it is for" and the MCP pitch were the same paragraphs on every visit; they are under New run.
@@ -13389,6 +13391,47 @@ function aiApprovalsSection() {
     recent.length ? card('Decided', {},
       h('ul', { class: 'stack tight' }, recent.map((x) => h('li', { class: 'caption' },
         `${x.state} — ${CLASS_WORDS[x.actionClass] || x.actionClass}${x.decidedByEmail ? ` by ${x.decidedByEmail}` : ''}, ${ago(x.decidedAt)}`)))) : null);
+}
+
+/**
+ * PERSONAS (ADR-0064 §6, AI Explore E2.2): who explores an app. The library's ten, then the org's
+ * own; each with what its phone is set to, in the server's words. Made and changed through the API
+ * for now (`/v1/ai/personas`); the exploration screen (E2.5) is where they are picked.
+ */
+async function loadAiPersonas() {
+  if (state.ai.personas.loading) return;
+  state.ai.personas = { ...state.ai.personas, loading: true };
+  try {
+    const out = await api('/v1/ai/personas');
+    state.ai.personas = { items: out.aiPersonas || [], loaded: true, loading: false };
+  } catch {
+    state.ai.personas = { items: [], loaded: true, loading: false, failed: true };
+  }
+  scheduleRender();
+}
+
+const AI_COLOUR_WORDS = { deuteranopia: 'red-green colour blind (deuteranopia)', protanopia: 'red-green colour blind (protanopia)', tritanopia: 'blue-yellow colour blind (tritanopia)' };
+
+function aiPersonasSection() {
+  const p = state.ai.personas;
+  const own = p.items.filter((x) => !x.builtIn);
+  const row = (x) => h('li', { class: 'stack tight' },
+    h('div', { class: 'row tight' },
+      h('strong', { text: x.name }),
+      x.builtIn ? h('span', { class: 'chip', text: 'library', title: 'Adapted from mobile-agent-testers (MIT)' }) : null),
+    h('p', { class: 'caption', text: x.about }),
+    h('p', { class: 'caption', text: `Wants to: ${x.goal}` }),
+    h('p', { class: 'caption mono', text: `Phone: ${x.settingsText}${x.colourFilter ? `; sees as ${AI_COLOUR_WORDS[x.colourFilter] || x.colourFilter}` : ''}` }));
+  return h('div', { class: 'stack' },
+    card('Personas', {},
+      h('p', { class: 'caption', text: 'Who explores your app: a person, what they want, and what their phone is set to. '
+        + 'Their phone is set up by the device\u2019s worker and proven undone by its reset.' }),
+      !p.loaded ? h('p', { class: 'caption', text: 'Loading\u2026' })
+        : p.failed ? h('p', { class: 'caption', text: 'The personas could not be loaded.' })
+          : h('ul', { class: 'stack mt-sm' }, p.items.filter((x) => x.builtIn).map(row))),
+    p.loaded && !p.failed ? card('Your own', {},
+      own.length ? h('ul', { class: 'stack' }, own.map(row))
+        : h('p', { class: 'caption', text: 'None yet. Make one with POST /v1/ai/personas: { name, about, goal, settings }.' })) : null);
 }
 
 async function loadAiSecrets() {
@@ -15632,7 +15675,7 @@ export function documentTitle() {
     // Masked by the API before it ever gets here, so a PIN in a task never reaches a tab or history.
     title = run?.prompt ? `AI run · ${aiClip(run.prompt, 60)}` : 'AI run';
   } else if (r.name === 'ai') {
-    title = r.lens === 'new' ? 'New AI run' : r.lens === 'tests' ? 'Saved AI tests' : r.lens === 'secrets' ? 'AI secrets'
+    title = r.lens === 'new' ? 'New AI run' : r.lens === 'tests' ? 'Saved AI tests' : r.lens === 'secrets' ? 'AI secrets' : r.lens === 'personas' ? 'AI personas'
       : r.lens === 'missions' ? 'Missions' : r.lens === 'approvals' ? 'Approvals' : 'AI testing';
   } else if (r.name === 'run') {
     title = `Run ${state.runDetail?.run?.runId || String(r.id || '').slice(0, 8)}`;

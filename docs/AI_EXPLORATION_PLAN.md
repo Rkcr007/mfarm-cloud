@@ -324,7 +324,7 @@ Tracked on GitHub as #396 (label `explore`); the open model decision is #397.
 | E1.2 | Screen signature + loop rule | #402 | Shipped | this PR | Notice after 6 turns of nothing new, stop `looped` at 12; tested in the loop. Not yet seen in a model run (#397) |
 | E1.3 | Crash/ANR flag per step | #403 | Shipped | this PR | On the farm the crash had no dialog and the app read as running: only logcat (read through the hub) saw it. A blocked app is `frozen`, measured, never an ANR under Appium |
 | E2.1 | Device profiles in the worker, revert-verified | #404 | Built | this PR | `mfarm:deviceSettings` (not "profile": that word means a device class here). Applied after the install and read back before Appium's session; read back after every reset; quarantined after two resets that leave one. A planted leak fails the tests. Farm check after deploy |
-| E2.2 | Persona library + org personas | #405 | Planned | | |
+| E2.2 | Personas: built-in library + org's own | #405 | Built | this PR | The library's ten are MAT's Android personas (MIT, in `NOTICE`) on `DeviceSettings`. A flaky network is dropped (not a device setting); a colour filter stays on the persona for the screenshot (E2.3). An org's own: migration 078, RLS, archived never deleted, `/v1/ai/personas`, console AI → Personas |
 | E2.3 | Explore mode, briefs, `report_issue` | #406 | Planned | | |
 | E2.4 | Findings, evidence, groups | #407 | Planned | | |
 | E2.5 | Console Explore tab | #408 | Planned | | |

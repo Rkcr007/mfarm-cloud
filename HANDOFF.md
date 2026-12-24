@@ -6116,3 +6116,15 @@ when the feature is broken. See issues 37 and 38.
       - a planted leak (the read-back skipped) fails them.
     - The farm check (a 200%-font Arabic session, then an ordinary one on the same device) runs after
       deploy, with the worker on the lab redeployed (`deploy/worker-deploy.sh`).
+176. **PERSONAS: THE LIBRARY'S TEN AND AN ORG'S OWN (E2.2).** 2026-12-24.
+    - `apps/api/src/ai/personas.ts` holds ten built-in personas, mobile-agent-testers' Android ones
+      (MIT, credited in the new `NOTICE`). Each one's `settings` are `mfarm:deviceSettings` and pass
+      the hub's own parser. Two changes from MAT:
+      - Kenji's flaky network is dropped, because `svc` gives only on and off;
+      - Felipe's colour filter stays on the persona, for the run to apply to screenshots (E2.3).
+    - An org's own personas: migration 078 (`ai_personas`, RLS), archived and never deleted, because
+      findings will name who found them. A live name is unique, case aside.
+    - API: `GET/POST /v1/ai/personas`, `PATCH /:id`, `POST /:id/archive|restore`. A built-in is
+      refused an edit by name.
+    - Console: AI → Personas lists the library and the org's own, each with its phone in the
+      server's words. Creating one is API-only until the exploration screen (E2.5).
