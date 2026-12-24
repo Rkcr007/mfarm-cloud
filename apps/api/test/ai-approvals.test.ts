@@ -150,6 +150,28 @@ describe('an approval is a row with a deadline, decided once, by a person', () =
     assert.equal((await readApproval(A.id, a.id))!.state, 'rejected');
   });
 
+  test('the person who decided can still be deleted: the record keeps their email, and nothing else may change (D124)', async () => {
+    const email = `appr-leaver-${randomUUID()}@example.test`;
+    await upsertUser(email, PASSWORD, A.id, 'member');
+    const leaver = await signIn(email);
+    const a = await ask(await newRun());
+    assert.equal((await decide(a.id, { decision: 'reject', reason: 'not on this account' }, as(leaver))).statusCode, 200);
+    // users.id is ON DELETE SET NULL here, an UPDATE of a decided row, which the trigger refused.
+    await withSystem((c) => c.query('DELETE FROM users WHERE lower(email) = lower($1)', [email]));
+    const kept = (await readApproval(A.id, a.id))!;
+    assert.equal(kept.decidedBy, null);
+    assert.equal(kept.decidedByEmail, email, 'the record still says who');
+    assert.equal(kept.state, 'rejected');
+    assert.equal(kept.reason, 'not on this account');
+    // The exception is that one change: clearing who decided while changing anything else is still refused.
+    const b = await ask(await newRun());
+    assert.equal((await decide(b.id, { decision: 'reject', reason: 'no' })).statusCode, 200);
+    await assert.rejects(
+      withSystem((c) => c.query(`UPDATE approvals SET decided_by = NULL, reason = 'rewritten' WHERE id = $1`, [b.id])),
+      /a decided approval does not change/,
+    );
+  });
+
   test('a rejection carries no scope', async () => {
     const a = await ask(await newRun());
     assert.equal((await decide(a.id, { decision: 'reject', scope: 'run' })).statusCode, 400);

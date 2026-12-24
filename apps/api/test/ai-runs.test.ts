@@ -2160,6 +2160,120 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.equal(byRun.findings.length, 2);
   });
 
+  test('an exploration\'s findings become one bug draft per problem, asked once, and a repeat only counts (E5.2)', async () => {
+    await resetFleet();
+    // Four explorations, and no worker here to clean a device after one: a device each.
+    for (let i = 0; i < 4; i++) await seedDevice();
+    await canExplore();
+    const pkg = 'dev.mfarm.ai.drafts';
+    const up = await upload(pkg);
+    const buildId = (up.json() as { app: { id: string } }).app.id;
+    const layla = [
+      { tools: [
+        { tool: 'tap_element', input: { index: 1, why: 'open the form', risk: 'navigate' } },
+        { tool: 'report_issue', input: { title: 'Login button untranslated', severity: 'major', expected: 'Arabic', actual: 'It reads “Log in”', why: 'seen' } },
+        { tool: 'end_exploration', input: { summary: 'English.', score: 5, why: 'done' } },
+      ] },
+    ];
+    const explore = async () => {
+      scripts.set('You are Layla, on brief “explore”', structuredClone(layla));
+      const r = await startRun({ mode: 'explore', persona: 'builtin:layla', appId: buildId });
+      assert.equal(r.status, 201, JSON.stringify(r.body));
+      const done = await settleDoingActions(r.body.aiRun.id);
+      assert.equal(done.aiRun.status, 'explored');
+      return r.body.aiRun.id as string;
+    };
+    type Draft = { id: string; title: string; evidence: string; occurrences: number; approval: { id: string; state: string } | null };
+    const drafts = async (key = keyA) => {
+      const res = await app.inject({ method: 'GET', url: `/v1/ai/bug-drafts?app=${pkg}`, headers: auth(key) });
+      assert.equal(res.statusCode, 200, res.body);
+      return (res.json() as { bugDrafts: Draft[] }).bugDrafts;
+    };
+    const bugsWaiting = async () => ((await app.inject({ method: 'GET', url: '/v1/approvals?state=pending&limit=200', headers: auth(keyA) }))
+      .json() as { approvals: Array<{ kind: string; bugDraftId: string | null; request: { app?: string } }> })
+      .approvals.filter((a) => a.kind === 'bug' && a.request.app === pkg);
+
+    // ONE RUN: the model's finding and code's own (E3.4) are two problems, so two drafts, each asked once.
+    const first = await explore();
+    let d = await drafts();
+    assert.deepEqual(d.map((x) => [x.title, x.evidence, x.occurrences, x.approval?.state]).sort(), [
+      ['Login button untranslated', 'text_found', 1, 'pending'],
+      ['Text left in English under ar-EG', 'measured', 1, 'pending'],
+    ]);
+    assert.equal((await bugsWaiting()).length, 2, 'each draft waits in the queue an action waits in');
+
+    // THE SAME PROBLEM AGAIN: it joins its draft and counts. Nothing new is drafted or asked.
+    await explore();
+    d = await drafts();
+    assert.deepEqual(d.map((x) => x.occurrences), [2, 2], JSON.stringify(d));
+    assert.equal((await bugsWaiting()).length, 2, 'a repeat is never asked about again while it waits');
+
+    // WHAT WOULD BE FILED: steps, expected and actual, the build, where it was seen, as Markdown.
+    const login = d.find((x) => x.title === 'Login button untranslated')!;
+    const read = await app.inject({ method: 'GET', url: `/v1/ai/bug-drafts/${login.id}`, headers: auth(keyA) });
+    assert.equal(read.statusCode, 200, read.body);
+    const detail = read.json().bugDraft;
+    assert.equal(detail.lead.runId, first, 'written from the first finding');
+    assert.equal(detail.lead.persona, 'Layla');
+    assert.equal(detail.seen.length, 2);
+    assert.ok(detail.steps.length >= 1 && detail.steps.every((s: { words: string }) => !/report/.test(s.words)), JSON.stringify(detail.steps));
+    assert.match(detail.markdown, /^## Login button untranslated/);
+    assert.match(detail.markdown, /### Steps\n1\. /);
+    assert.match(detail.markdown, /### Actual\nIt reads “Log in”/);
+    assert.match(detail.markdown, /\*\*Seen:\*\* 2 times/);
+
+    // A PERSON DECIDES. A key cannot, nor edit; "for the rest of the run" is not a bug's; a "no" says why.
+    const person = { cookie: adminCookie, 'x-mfarm-csrf': adminCsrf };
+    const decide = (payload: Record<string, unknown>, headers: Record<string, string> = person) =>
+      app.inject({ method: 'POST', url: `/v1/approvals/${login.approval!.id}/decision`, headers, payload });
+    assert.equal((await decide({ decision: 'approve' }, auth(keyA))).statusCode, 403);
+    assert.equal((await app.inject({ method: 'PATCH', url: `/v1/ai/bug-drafts/${login.id}`, headers: auth(keyA), payload: { title: 'x' } })).statusCode, 403);
+    assert.equal((await decide({ decision: 'approve', scope: 'run' })).statusCode, 400);
+    const noWhy = await decide({ decision: 'reject' });
+    assert.equal(noWhy.statusCode, 400);
+    assert.match(noWhy.body, /Say why/);
+    const edited = await app.inject({ method: 'PATCH', url: `/v1/ai/bug-drafts/${login.id}`, headers: person, payload: { title: 'Login button is in English under Arabic' } });
+    assert.equal(edited.statusCode, 200, edited.body);
+    assert.equal(edited.json().bugDraft.title, 'Login button is in English under Arabic');
+    const yes = await decide({ decision: 'approve' });
+    assert.equal(yes.statusCode, 200, yes.body);
+    assert.equal(yes.json().approval.scope, 'once');
+    assert.equal((await app.inject({ method: 'PATCH', url: `/v1/ai/bug-drafts/${login.id}`, headers: person, payload: { title: 'later' } })).statusCode, 409,
+      'the title is what was decided on');
+
+    const code = d.find((x) => x.title === 'Text left in English under ar-EG')!;
+    const no = await app.inject({ method: 'POST', url: `/v1/approvals/${code.approval!.id}/decision`, headers: person,
+      payload: { decision: 'reject', reason: 'The label is a brand name' } });
+    assert.equal(no.statusCode, 200, no.body);
+    assert.equal(no.json().approval.reason, 'The label is a brand name', 'kept for the eval set');
+
+    // A third repeat counts on both, and asks about neither: approved and rejected stand.
+    await explore();
+    d = await drafts();
+    assert.deepEqual(d.map((x) => [x.occurrences, x.approval?.state]).sort(), [[3, 'approved'], [3, 'rejected']]);
+
+    // Nobody deciding in time leaves it unfiled; found again, it is asked about again.
+    // (As if it had been asked, and two weeks had passed with nobody answering.)
+    const third = await withSystem(async (c) => {
+      await c.query('DELETE FROM approvals WHERE id = $1', [code.approval!.id]);
+      return (await c.query<{ id: string }>(
+      `INSERT INTO approvals (org_id, kind, bug_draft_id, rule, request, asked_at, deadline)
+       VALUES ($1, 'bug', $2, 'finding:measured', '{}', now() - interval '15 days', now() - interval '1 day') RETURNING id`,
+      [orgA, code.id])).rows[0]!.id;
+    });
+    d = await drafts();
+    assert.equal(d.find((x) => x.id === code.id)!.approval!.state, 'expired', 'past its deadline, it reads as not filed');
+    await explore();
+    d = await drafts();
+    const again = d.find((x) => x.id === code.id)!;
+    assert.equal(again.approval!.state, 'pending');
+    assert.notEqual(again.approval!.id, third);
+
+    // Another org sees none of it.
+    assert.deepEqual(await drafts(keyB), []);
+    assert.equal((await app.inject({ method: 'GET', url: `/v1/ai/bug-drafts/${login.id}`, headers: auth(keyB) })).statusCode, 404);
+  });
+
   test('a finding kept as a test: its run ends `bug` with no model while the text is there, `fixed` once it is gone, and then guards it (E4.1)', async () => {
     await resetFleet();
     await seedDevice(); await seedDevice(); await seedDevice();

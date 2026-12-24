@@ -797,6 +797,13 @@ curl -s -X POST https://farm.mfarm.app/v1/approvals/$ID/decision -H "cookie: $SE
   minute, which keeps the device session alive. Commands do not extend the 30-minute lease, so one run
   holds at most one full wait comfortably.
 - **Metrics:** `mfarm_policy_rulings_total{class,ruling}` and `mfarm_approvals_total{kind,outcome}`.
+- **Drafted bugs wait in the same queue** (kind `bug`, AI Explore E5.2, migration 087). An exploration's
+  findings become one draft per problem as the run ends; a repeat only adds to its count. A person
+  approves once (no "for this run"), edits the title first if needed, or rejects with a reason, which
+  is required. **Approving files nothing:** no tracker is connected; copy the draft as Markdown
+  (`GET /v1/ai/bug-drafts/:id` → `markdown`). Nobody deciding in `MFARM_BUG_APPROVAL_HOURS` (default
+  336, two weeks) leaves it unfiled, and it is asked about again if it is found again. Expiry happens
+  when the queue or the drafts are read; nothing waits on a bug.
 
 ## Ship a change
 

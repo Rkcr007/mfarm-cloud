@@ -6368,3 +6368,17 @@ when the feature is broken. See issues 37 and 38.
       agreeing with `deploy/bench-score.mjs`. Change BUGS.json, then copy it over.
     - Words only, the screen unchecked: it can read higher than the CLI with screens, never lower.
 
+195. **AN EXPLORATION'S FINDINGS BECOME BUG DRAFTS.** 2026-12-24. E5.2 (#420), part of P1-6 (#304). Migration 087.
+    - `ai/drafts.ts`: as an exploration ends (after the cross-persona checks, before it reads as ended), its
+      findings are grouped with the app's drafts. A repeat joins its draft and counts; a group with evidence
+      becomes a draft and an `approvals` row of kind `bug` (`approvals.bug_draft_id`).
+    - Compared against ONE finding per draft. "Rare" in `groupFindings` is relative to what is compared,
+      so comparing every occurrence made a problem's own words common: its third repeat was drafted again.
+      The E5.2 test caught it; `ai-drafts.test.ts` pins why.
+    - A bug is approved once; a rejection needs a reason; the title is editable while pending; two weeks to
+      decide (`MFARM_BUG_APPROVAL_HOURS`); found again after expiring, asked again. **Approving files
+      nothing**: no tracker sender exists. Copy as Markdown in the console's Approvals card.
+    - D124 (fixed in 087): a person who had decided an approval could never be deleted.
+    - Owed: a farm check with real explorations (needs a model, #397); filing, Slack's buttons, video and
+      the accessibility tree on a draft stay with #304.
+

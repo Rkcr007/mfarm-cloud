@@ -18,6 +18,7 @@
 import { withSystem, withTenant } from '../db.ts';
 import { approvalOutcomes } from '../metrics.ts';
 import type { ActionClass } from './policy.ts';
+import { expireDueBugs } from './drafts.ts';
 
 export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'expired' | 'withdrawn';
 export type ApprovalScope = 'once' | 'run';
@@ -26,6 +27,8 @@ export interface Approval {
   id: string;
   kind: 'action' | 'bug';
   runId: string | null;
+  /** A bug's draft (migration 087); null for an action. */
+  bugDraftId: string | null;
   step: number | null;
   actionClass: ActionClass | null;
   rule: string;
@@ -66,18 +69,18 @@ export function approvalTiming(env: NodeJS.ProcessEnv = process.env): ApprovalTi
   };
 }
 
-const COLUMNS = `id, kind, run_id, step, action_class, rule, request, state, scope, asked_at, deadline,
+const COLUMNS = `id, kind, run_id, bug_draft_id, step, action_class, rule, request, state, scope, asked_at, deadline,
   decided_by, decided_by_email, decided_at, reason`;
 
 interface Row {
-  id: string; kind: 'action' | 'bug'; run_id: string | null; step: number | null; action_class: ActionClass | null;
+  id: string; kind: 'action' | 'bug'; run_id: string | null; bug_draft_id: string | null; step: number | null; action_class: ActionClass | null;
   rule: string; request: Record<string, unknown>; state: ApprovalState; scope: ApprovalScope | null;
   asked_at: Date; deadline: Date; decided_by: string | null; decided_by_email: string | null;
   decided_at: Date | null; reason: string | null;
 }
 
 const toApproval = (r: Row): Approval => ({
-  id: r.id, kind: r.kind, runId: r.run_id, step: r.step, actionClass: r.action_class, rule: r.rule,
+  id: r.id, kind: r.kind, runId: r.run_id, bugDraftId: r.bug_draft_id, step: r.step, actionClass: r.action_class, rule: r.rule,
   request: r.request, state: r.state, scope: r.scope, askedAt: r.asked_at.toISOString(),
   deadline: r.deadline.toISOString(), decidedBy: r.decided_by, decidedByEmail: r.decided_by_email,
   decidedAt: r.decided_at?.toISOString() ?? null, reason: r.reason,
@@ -103,11 +106,15 @@ export async function listApprovals(
   orgId: string, opts: { state?: ApprovalState | 'all'; runId?: string; limit?: number } = {},
 ): Promise<Approval[]> {
   const state = opts.state ?? 'pending';
-  const r = await withTenant(orgId, (c) => c.query<Row>(
+  const r = await withTenant(orgId, async (c) => {
+    // A drafted bug past its deadline waits on nobody: it is marked expired when the queue is read.
+    await expireDueBugs(c);
+    return c.query<Row>(
     `SELECT ${COLUMNS} FROM approvals
       WHERE ($1::text = 'all' OR state = $1) AND ($2::uuid IS NULL OR run_id = $2)
       ORDER BY asked_at DESC LIMIT $3`,
-    [state, opts.runId ?? null, Math.min(Math.max(opts.limit ?? 50, 1), 200)]));
+    [state, opts.runId ?? null, Math.min(Math.max(opts.limit ?? 50, 1), 200)]);
+  });
   return r.rows.map(toApproval);
 }
 
