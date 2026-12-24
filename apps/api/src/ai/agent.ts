@@ -7,6 +7,7 @@ import { fillSecrets, hideSecrets, NO_SECRETS, secretNamesIn, type RunSecrets } 
 import { coverBoxes, shrinkPng, type Box } from './png-cover.ts';
 import { locate, needsElement, type PlanStep } from './plan.ts';
 import { ACTION_CLASSES } from './policy.ts';
+import { SignalTracker, appFault, leavingExplained, type AppState, type StepSignals } from './signals.ts';
 
 /**
  * THE AI RUN LOOP — observe, decide, act, record (ADR-0043, capabilities C2 and C3).
@@ -48,6 +49,16 @@ export interface Device {
   swipe(x1: number, y1: number, x2: number, y2: number): Promise<void>;
   pressKey(key: DeviceKey): Promise<void>;
   launchApp(appId: string): Promise<void>;
+  /**
+   * The app's state (Appium's `mobile: queryAppState`), for the crash signal (ADR-0064 §4). Optional: a
+   * device that cannot say is read as "unknown", never as a crash.
+   */
+  appState?(appId: string): Promise<AppState | null>;
+  /**
+   * The system log's lines since the last call (Appium's `logcat` log type), for the crash signal: the
+   * farm restarts a crashed app silently, so the log is the only witness. Optional, as `appState`.
+   */
+  logs?(): Promise<string[]>;
 }
 
 export type StepPhase = 'plan' | 'act' | 'verify';
@@ -89,6 +100,8 @@ export interface StepRecord {
   billed: boolean;
   startedAt: Date;
   durationMs: number;
+  /** What the screen this step decided on shows without a model (ADR-0064 §4): its signature, novelty, a11y, crash. */
+  signals?: StepSignals | null;
 }
 
 /** The element an action landed on, as a script would need to find it again. */
@@ -198,7 +211,9 @@ export type Model = (
 
 export type StopReason =
   | 'cancelled' | 'interrupted' | 'budget' | 'step_cap' | 'no_action'
-  | 'model_refused' | 'model_error' | 'device_lost' | 'no_device';
+  | 'model_refused' | 'model_error' | 'device_lost' | 'no_device'
+  /** `LOOP_STOP` turns in a row showed nothing the run had not already seen (ADR-0064 §4). */
+  | 'looped';
 
 export type AgentOutcome =
   | { status: 'passed' | 'failed'; summary: string; evidence: string | null; steps: number }
@@ -242,7 +257,20 @@ export interface AgentOptions {
    * Without one — every AI run today — the loop acts as it always has.
    */
   guard?: ActionGuard;
+  /**
+   * The app under test, when the run has one (Android package / iOS bundle id). Its state is read with
+   * every observation, so a run notices the app vanishing after a tap — a crash Android shows no dialog
+   * for (ADR-0064 §4).
+   */
+  appId?: string | null;
+  /** The screen's density in dpi (Appium's `deviceScreenDensity`), for touch-target sizes in dp. */
+  density?: number | null;
 }
+
+/** Turns in a row with nothing new before the model is told it is going round in circles (ADR-0064 §4). */
+export const LOOP_NOTICE = 6;
+/** Turns in a row with nothing new before the run stops as `looped`. */
+export const LOOP_STOP = 12;
 
 /**
  * WAITING WITHOUT A MODEL CALL. A screen is "settled" when two reads of its element list, `pollMs`
@@ -475,6 +503,7 @@ export function systemPrompt(
 interface Observation {
   screenshotB64: string;
   elements: UiElement[];
+  signals: StepSignals;
 }
 
 const NO_USAGE = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -513,13 +542,34 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
     return { elements, shown };
   };
   /** The screen once it has stopped changing (`AgentTiming`). `afterAction`: an action just ran. */
+  const tracker = new SignalTracker(device.platform, screen, opts.density ?? null);
+  /** The actions taken since the screen was last read: whether they explain the app leaving the front. */
+  let sinceSeen: Array<{ tool: string; input: Record<string, unknown> }> = [];
+  const appState = async (): Promise<AppState | null> => {
+    if (!opts.appId || !device.appState) return null;
+    try { return await device.appState(opts.appId); } catch { return null; }
+  };
+  const readLog = async (): Promise<string[] | null> => {
+    if (!opts.appId || !device.logs || device.platform !== 'android') return null;
+    try { return await device.logs(); } catch { return null; }
+  };
+  // What the log held before the run began is not this run's: read once, and dropped.
+  await readLog();
   const see = async (afterAction: boolean): Promise<Observation> => {
     const o = await observe(device, timing, afterAction);
     const { elements, shown } = masked(parseUiTree(o.xml));
-    if (!shown.length) return { screenshotB64: o.screenshotB64, elements };
+    const log = await readLog();
+    const signals = tracker.read(elements, await appState(), leavingExplained(sinceSeen), {
+      log: log && opts.appId ? appFault(log, opts.appId) : null,
+      ...(afterAction ? { readMs: o.readMs } : {}),
+    });
+    sinceSeen = [];
+    if (!shown.length) return { screenshotB64: o.screenshotB64, elements, signals };
     // An image this cannot edit is WITHHELD for the turn, never sent as it was.
-    return { screenshotB64: coverBoxes(o.screenshotB64, shown, screen) ?? '', elements };
+    return { screenshotB64: coverBoxes(o.screenshotB64, shown, screen) ?? '', elements, signals };
   };
+  /** Noted for the next read of the screen: an action that may explain the app leaving the front. */
+  const didAct = (tool: string, input: Record<string, unknown>) => { sinceSeen.push({ tool, input }); };
   /** Whether `expect` is on the screen — now, or before `expectMs` passes: the app may still be loading. */
   const lookFor = async (expect: string, now: UiElement[]): Promise<boolean> => {
     if (shows(now, expect)) return true;
@@ -572,6 +622,8 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
   let rough = 0;
   /** Pro: the verdict awaiting confirmation on a fresh screen, when the screen could not confirm it. */
   let pendingVerdict: { passed: boolean } | null = null;
+  /** Turns in a row whose screen showed nothing this run had not already seen (ADR-0064 §4). */
+  let stale = 0;
 
   const stop = (reason: StopReason, message: string): AgentOutcome =>
     ({ status: reason === 'cancelled' ? 'cancelled' : 'error', reason, message, steps: n });
@@ -642,6 +694,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       } else {
         try {
           const c = uiElementCenter(hit.element);
+          didAct('tap_element', ruleInput);
           await device.tap(c.x, c.y);
         } catch (err) {
           result = `failed: ${hide((err as Error).message).slice(0, 300)}`;
@@ -650,7 +703,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       await record({
         phase: 'act', thought: hit.words,
         action: { tool: 'tap_element', input: ruleInput, target: targetOf(hit.element, obs.elements), screen, ...policyOf(verdict) },
-        result, screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length,
+        result, screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length, signals: obs.signals,
         usage: { ...NO_USAGE }, model: 'rule', billed: false, startedAt, durationMs: Date.now() - t0,
       });
       history.push(`${n}. ${hit.words} (answered by MFARM, not you) → ${result}`);
@@ -677,10 +730,10 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       const verdict = await guardOf(tool, { ...input, why }, obs.elements, 'replay');
       const result = verdict && !verdict.allowed
         ? verdict.result ?? 'refused'
-        : hide(await act(device, tool, input, obs.elements, screen, secrets, timing));
+        : (didAct(tool, input), hide(await act(device, tool, input, obs.elements, screen, secrets, timing)));
       await record({
         phase: 'act', thought: why, action: { tool, input: { ...input, why }, target: null, screen, ...policyOf(verdict) },
-        result, screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length,
+        result, screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length, signals: obs.signals,
         usage: { ...NO_USAGE }, model: 'replay', billed: false, startedAt, durationMs: Date.now() - t0,
       });
       history.push(`${n}. ${describeAction(tool, input, obs.elements)} — ${why} → ${result} (replayed)`);
@@ -727,6 +780,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
         result = verdict.result ?? 'refused';
       } else {
         try {
+          didAct(ps.tool, input);
           result = hide(await act(device, ps.tool, input, obs.elements, screen, secrets, timing));
         } catch (err) {
           const e = err as Error & { code?: string };
@@ -738,7 +792,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
         phase: 'act', thought: ps.intent || null,
         action: { tool: ps.tool, input: hideAll({ ...input, why: ps.intent }) as Record<string, unknown>,
           target: el ? targetOf(el, obs.elements) : null, screen, ...policyOf(verdict) },
-        result, screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length,
+        result, screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length, signals: obs.signals,
         usage: { ...NO_USAGE }, model: 'replay', billed: false, startedAt, durationMs: Date.now() - t0,
       });
       history.push(`${n}. ${describeAction(ps.tool, input, obs.elements)} — ${ps.intent} → ${result} (replayed)`);
@@ -751,7 +805,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       await record({
         phase: 'verify', thought: summary,
         action: { tool: 'finish', input: { passed: true, summary, evidence: `“${plan.expect}” on the screen`, expect: plan.expect }, target: null, screen },
-        result: 'passed', screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length,
+        result: 'passed', screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length, signals: obs.signals,
         usage: { ...NO_USAGE }, model: 'replay', billed: false, startedAt: new Date(), durationMs: 0,
       });
       return { status: 'passed', summary, evidence: `“${plan.expect}” on the screen`, steps: n };
@@ -795,7 +849,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
     plan = hide(stripToolMarkup(textOf(r.message))) || null;
     await record({
       phase: 'plan', thought: plan, action: null, result: null,
-      screenshotB64: first.screenshotB64 || null, elementCount: first.elements.length,
+      screenshotB64: first.screenshotB64 || null, elementCount: first.elements.length, signals: first.signals,
       usage: usage(r.message), model: servedBy(r.message, modelId), billed: true,
       startedAt: r.startedAt, durationMs: Date.now() - r.t0,
     });
@@ -811,6 +865,11 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
     }
     next = null;
     acted = false;
+    // THE LOOP RULE. Before the call, so a run going round in circles stops without paying for another.
+    stale = obs.signals.fresh ? 0 : stale + 1;
+    if (stale >= LOOP_STOP) {
+      return stop('looped', `Stopped: ${LOOP_STOP} turns in a row showed nothing this run had not already seen.`);
+    }
     const unchanged = actedOn !== null && formatUiTree(obs.elements) === actedOn;
     actedOn = null;
     const image = imageFor(obs.elements, { first: turns === 0, trouble: trouble || unchanged, verifying: pendingVerdict !== null });
@@ -826,6 +885,10 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
         ? `STEPS SO FAR (${calls} of at most ${cap} turns used):\n${historyText(history)}`
         : 'No steps taken yet.',
       unchanged ? 'Your last actions did not change the screen.' : null,
+      stale >= LOOP_NOTICE
+        ? `The last ${stale} screens showed nothing you had not already seen in this run: you are going round in circles. `
+          + `Try a different way — another control, another screen, scroll, back — or finish. The run stops after ${LOOP_STOP}.`
+        : null,
       pendingVerdict
         ? `You called finish(passed=${pendingVerdict.passed}). This is the screen now. If it confirms that `
           + 'verdict, call finish again with the same verdict. If not, continue with an action.'
@@ -845,7 +908,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       await record({
         phase, thought: thoughtText || null, action: null,
         result: m.stop_reason === 'refusal' ? 'the model declined' : 'no action chosen',
-        screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length,
+        screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length, signals: obs.signals,
         usage: usage(m), model: servedBy(m, modelId), billed: true, startedAt: r.startedAt, durationMs: Date.now() - r.t0,
       });
       if (m.stop_reason === 'refusal') return stop('model_refused', 'The model declined to continue this task.');
@@ -924,6 +987,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
           if (verdict && !verdict.allowed) {
             result = verdict.result ?? 'refused';
           } else try {
+            didAct(use.name, actInput);
             result = hide(await act(device, use.name, actInput, current.elements, screen, secrets, timing));
             acted = true;
           } catch (err) {
@@ -942,7 +1006,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       await record({
         phase, thought: [hide(reason), first ? thoughtText : ''].filter(Boolean).join('\n') || null,
         action: { tool: use.name, input: hideAll(input) as Record<string, unknown>, target, screen, ...policyOf(verdict) }, result,
-        screenshotB64: current.screenshotB64 || null, elementCount: current.elements.length,
+        screenshotB64: current.screenshotB64 || null, elementCount: current.elements.length, signals: current.signals,
         usage: first ? usage(m) : { ...NO_USAGE }, model: servedBy(m, modelId), billed: first,
         startedAt, durationMs: Date.now() - t0,
       });
@@ -1001,9 +1065,14 @@ function historyText(lines: string[]): string {
  * Reads the screen until two reads agree — the element list, not the XML, so a node's bounds
  * flickering by a pixel does not count as change — then takes the screenshot of what settled.
  */
-async function observe(device: Device, t: AgentTiming, afterAction: boolean): Promise<{ xml: string; screenshotB64: string }> {
+async function observe(
+  device: Device, t: AgentTiming, afterAction: boolean,
+): Promise<{ xml: string; screenshotB64: string; readMs: number }> {
   if (afterAction && t.afterActionMs > 0) await sleep(t.afterActionMs);
+  // How long the first read took: an app whose main thread is blocked holds it (the `frozen` signal).
+  const started = performance.now();
   let xml = await device.source();
+  const readMs = performance.now() - started;
   let key = formatUiTree(parseUiTree(xml));
   const deadline = Date.now() + t.maxMs;
   while (Date.now() < deadline) {
@@ -1013,7 +1082,7 @@ async function observe(device: Device, t: AgentTiming, afterAction: boolean): Pr
     if (now === key) break;
     key = now;
   }
-  return { xml, screenshotB64: await device.screenshot() };
+  return { xml, screenshotB64: await device.screenshot(), readMs };
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

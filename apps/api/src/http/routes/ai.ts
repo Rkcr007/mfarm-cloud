@@ -236,9 +236,10 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
         n: number; phase: string; thought: string | null; action: unknown; result: string | null;
         screenshot_sha256: string | null; element_count: number | null; price_inr: string;
         input_tokens: number; output_tokens: number; started_at: Date; duration_ms: number; model: string;
+        signals: unknown;
       }>(
         `SELECT n, phase, thought, action, result, screenshot_sha256, element_count, price_inr,
-                input_tokens, output_tokens, started_at, duration_ms, model
+                input_tokens, output_tokens, started_at, duration_ms, model, signals
            FROM ai_steps WHERE org_id = $1 AND ai_run_id = $2 ORDER BY n`, [orgId, id],
       )).rows;
       // What the agent said and typed, masked with the task's own secrets: a model repeats what it
@@ -279,6 +280,9 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
           by: s.model,
           startedAt: s.started_at.toISOString(),
           durationMs: s.duration_ms,
+          // What the screen showed without a model (ADR-0064 §4): signature, novelty, a11y, crash. Null
+          // on steps recorded before migration 076. Element names in it are the app's, masked the same way.
+          signals: redactDeep(s.signals ?? null, secrets),
         })),
       };
     });

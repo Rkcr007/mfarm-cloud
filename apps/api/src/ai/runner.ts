@@ -394,6 +394,18 @@ function hubDevice(call: ReturnType<typeof hubCaller>, sessionId: string, platfo
       const args = platform === 'ios' ? { bundleId: appId } : { appId };
       await call('POST', `${s}/execute/sync`, { script: 'mobile: activateApp', args: [args] });
     },
+    // No shell: `queryAppState` is an ordinary driver command, allowed without `--allow-insecure`.
+    async appState(appId) {
+      const args = platform === 'ios' ? { bundleId: appId } : { appId };
+      const v = await call('POST', `${s}/execute/sync`, { script: 'mobile: queryAppState', args: [args] });
+      return typeof v === 'number' && v >= 0 && v <= 4 ? v as 0 | 1 | 2 | 3 | 4 : null;
+    },
+    // Appium's own logcat buffer, drained by each read. The session's logcat ARTIFACT is the worker's
+    // adb dump at release, a separate copy, so reading here takes nothing from it.
+    async logs() {
+      const v = await call('POST', `${s}/se/log`, { type: 'logcat' });
+      return Array.isArray(v) ? v.map((e) => String((e as { message?: unknown })?.message ?? '')) : [];
+    },
   };
 }
 
@@ -474,9 +486,13 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
         },
         firstMatch: [{}],
       },
-    }) as { sessionId?: string } | null;
+    }) as { sessionId?: string; capabilities?: { deviceScreenDensity?: unknown } } | null;
     if (!created?.sessionId) throw new HubError(502, 'session not created', 'The hub answered without a session.');
     sessionId = created.sessionId;
+    // The density turns pixels into dp for the touch-target check (ADR-0064 §4); Appium reports it on
+    // the session's answer, so it costs no call. Measured on the farm: 280 on cf-1.
+    const rawDensity = Number(created.capabilities?.deviceScreenDensity);
+    const density = Number.isFinite(rawDensity) && rawDensity > 0 ? rawDensity : null;
 
     await withTenant(orgId, (c) => c.query(
       `UPDATE ai_runs SET session_id = $3,
@@ -484,6 +500,12 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
         WHERE org_id = $1 AND id = $2`,
       [orgId, run.id, sessionId],
     ));
+    // The app under test, as the session resolved it: its state is read with each screen, so a run
+    // sees the app vanish after a tap (a first crash on Android shows no dialog).
+    const appId = await withTenant(orgId, async (c) => (await c.query<{ package_name: string }>(
+      `SELECT b.package_name FROM sessions s JOIN app_builds b ON b.id = s.app_build_id
+        WHERE s.org_id = $1 AND s.id = $2`, [orgId, sessionId],
+    )).rows[0]?.package_name ?? null);
 
     // A call is priced from what it used, once it has answered (ADR-0046 §6); before it, the budget is
     // asked whether a TYPICAL call would fit.
@@ -515,12 +537,13 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
           await c.query(
             `INSERT INTO ai_steps (org_id, ai_run_id, n, phase, thought, action, result, screenshot_sha256,
                                    element_count, model, input_tokens, output_tokens, cache_read_tokens,
-                                   cache_write_tokens, price_inr, started_at, duration_ms)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+                                   cache_write_tokens, price_inr, started_at, duration_ms, signals)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
             [orgId, run.id, step.n, step.phase, step.thought?.slice(0, 4000) ?? null,
              step.action ? JSON.stringify(step.action) : null, step.result?.slice(0, 1000) ?? null, sha,
              step.elementCount, step.model, step.usage.input, step.usage.output, step.usage.cacheRead,
-             step.usage.cacheWrite, charged, step.startedAt, step.durationMs],
+             step.usage.cacheWrite, charged, step.startedAt, step.durationMs,
+             step.signals ? JSON.stringify(step.signals) : null],
           );
           await c.query(
             'UPDATE ai_runs SET steps = $3, cost_inr = cost_inr + $4 WHERE org_id = $1 AND id = $2',
@@ -553,6 +576,8 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
       timing: agentTiming(),
       strongModelId: aiStrongModelId() ?? undefined,
       parallelTools: aiParallelTools(),
+      appId,
+      density,
     });
   } catch (err) {
     const e = err as Error;

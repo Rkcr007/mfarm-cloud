@@ -12746,6 +12746,7 @@ function aiStopText(r) {
     budget: 'Stopped: the monthly AI budget would have been exceeded by the next step.',
     step_cap: `Stopped after ${r.stepCap} AI turns without reaching a verdict.`,
     no_action: 'The agent stopped choosing actions.',
+    looped: 'Stopped: twelve turns in a row showed nothing this run had not already seen.',
     model_refused: 'The model declined this task.',
     model_error: 'The model could not be reached.',
     device_lost: 'The device stopped answering during the run.',
@@ -13906,7 +13907,8 @@ function aiTimeline(steps, chosen, active) {
                 // Who took it (ADR-0046): the saved route, with no AI; or a rule, for a prompt no model saw.
                 s.by === 'replay' ? h('span', { class: 'chip', text: 'replayed', title: 'From the saved route — no AI call' }) : null,
                 s.by === 'rule' ? h('span', { class: 'chip', text: 'by rule', title: 'Answered by MFARM — no AI call' }) : null,
-                s.phase !== 'act' ? h('span', { class: 'chip', text: s.phase }) : null)),
+                s.phase !== 'act' ? h('span', { class: 'chip', text: s.phase }) : null,
+                ...aiSignalChips(s.signals))),
             on ? aiStepBody(s, failed) : null);
         }))
       : h('p', { class: 'caption', text: active ? 'The first step appears once a device is ready.' : 'No steps were taken.' }),
@@ -13926,7 +13928,53 @@ function aiStepBody(s, failed) {
           h('summary', { class: 'caption', text: 'What the device said' }),
           h('p', { class: 'mono caption', text: raw }))
       : null,
-    note ? h('p', { class: 'caption mono', text: note }) : null);
+    note ? h('p', { class: 'caption mono', text: note }) : null,
+    aiSignalList(s.signals));
+}
+
+/**
+ * WHAT THE SCREEN SHOWED WITHOUT A MODEL (ADR-0064 §4): a crash or a not-responding dialog the system
+ * drew, the app gone after a tap, and the accessibility check. Read from the step's `signals`; a step
+ * recorded before migration 076 has none and shows nothing.
+ */
+const AI_CRASH_WORDS = {
+  crash: ['crash', 'The app crashed: the system said so, in its log or its \u201chas stopped\u201d dialog.'],
+  anr: ['not responding', 'The app stopped responding: the system said so, in its log or its \u201cisn\u2019t responding\u201d dialog.'],
+  gone: ['app gone', 'The app under test was no longer running after this step, and nothing the run did explains it.'],
+};
+
+function aiSignalChips(sig) {
+  if (!sig) return [];
+  const out = [];
+  const crash = AI_CRASH_WORDS[sig.crash];
+  if (crash) out.push(pill(crash[0], 'bad', { dot: false, title: crash[1] }));
+  if (sig.frozen) out.push(pill(`froze ${(sig.frozen / 1000).toFixed(1)} s`, 'warn', { dot: false, title: aiFrozenWords(sig.frozen) }));
+  const a = sig.a11y;
+  const n = a ? (a.unnamed?.length || 0) + (a.small?.length || 0) : 0;
+  if (n) out.push(h('span', { class: 'chip', text: `a11y ${n}`, title: 'Controls a screen reader cannot name, or too small to tap' }));
+  return out;
+}
+
+const aiFrozenWords = (ms) => `The screen took ${(ms / 1000).toFixed(1)} s to read after this step: the app was not answering.`;
+
+function aiSignalList(sig) {
+  if (!sig || (!sig.a11y && !sig.crash && !sig.app && !sig.frozen)) return null;
+  const crash = AI_CRASH_WORDS[sig.crash];
+  const a = sig.a11y;
+  const where = (e) => `at ${Math.round(e.x + e.width / 2)},${Math.round(e.y + e.height / 2)}`;
+  return h('div', { class: 'ai-signals' },
+    crash ? h('p', { class: 'ai-step-err', text: crash[1] }) : null,
+    sig.fault ? h('p', { class: 'caption mono', text: sig.fault.at ? `${sig.fault.exception} at ${sig.fault.at}` : sig.fault.exception }) : null,
+    sig.frozen ? h('p', { class: 'caption', text: aiFrozenWords(sig.frozen) }) : null,
+    sig.app === 'background' ? h('p', { class: 'caption', text: 'The app under test was in the background after this step.' }) : null,
+    a?.unnamed?.length
+      ? h('p', { class: 'caption', text: `No name a screen reader can read: ${a.unnamed.length} control${a.unnamed.length === 1 ? '' : 's'} `
+          + `(${a.unnamed.map(where).join('; ')}).` })
+      : null,
+    a?.small?.length
+      ? h('p', { class: 'caption', text: `Smaller than ${a.min} ${a.unit} to tap: `
+          + a.small.map((e) => `${e.name ? `\u201c${e.name}\u201d ` : ''}${e.size.w}\u00d7${e.size.h} ${a.unit} ${where(e)}`).join('; ') + '.' })
+      : null);
 }
 
 /**
