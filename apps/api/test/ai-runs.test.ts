@@ -2250,6 +2250,44 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.deepEqual(crawlFound.findings, []);
   });
 
+  test('E4.6: a passing run on an app exports as an ECR trace and a Maestro flow; a run on no app cannot', async () => {
+    await resetFleet();
+    await seedDevice(); // two runs, and no worker here to bring a released device back
+    await canExplore();
+    const up = await upload('dev.mfarm.ai.ecr');
+    const buildId = (up.json() as { app: { id: string } }).app.id;
+    scripts.set('Log in for the ECR export', [
+      { tool: 'tap_element', input: { index: 1, why: 'log in' } },
+      { tool: 'finish', input: { passed: true, summary: 'Logged in', evidence: 'Log in', expect: 'Log in', why: 'done' } },
+    ]);
+    const r = await startRun({ prompt: 'Log in for the ECR export', appId: buildId });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const done = await settleDoingActions(r.body.aiRun.id);
+    assert.equal(done.aiRun.status, 'passed', done.aiRun.summary);
+    const get = (id: string, lang: string) => app.inject({ method: 'GET', url: `/v1/ai/runs/${id}/script?lang=${lang}`, headers: auth(keyA) });
+    const ecr = await get(r.body.aiRun.id, 'ecr');
+    assert.equal(ecr.statusCode, 200, ecr.body);
+    assert.match(String(ecr.headers['content-type']), /application\/json/);
+    assert.match(String(ecr.headers['content-disposition']), /\.trace\.json"/);
+    const trace = ecr.json();
+    assert.equal(trace.schema, 'ecr.trace/0');
+    assert.deepEqual(trace.steps.map((x: { action: { kind: string } }) => x.action.kind), ['launchApp', 'tapOn']);
+    assert.equal(trace.steps[0].action.appId, 'dev.mfarm.ai.ecr', 'the app the session installed');
+    assert.deepEqual(trace.steps[1].action.target, { id: 'com.acme:id/login' });
+    assert.deepEqual(trace.steps[1].checkpoints, [{ id: 'verdict', check: { kind: 'visible', target: { text: 'Log in' } } }]);
+    const flow = await get(r.body.aiRun.id, 'maestro');
+    assert.equal(flow.statusCode, 200);
+    assert.match(String(flow.headers['content-type']), /text\/yaml/);
+    assert.match(flow.body, /^# Compiled by MFARM[^]*\nappId: dev\.mfarm\.ai\.ecr\n[^]*- tapOn:\n {4}id: "com\.acme:id\/login"/);
+
+    scripts.set('Nothing installed for the ECR export', [{ tool: 'finish', input: { passed: true, summary: 'ok', evidence: 'ok', why: 'done' } }]);
+    const bare = await startRun({ prompt: 'Nothing installed for the ECR export', region: REGION });
+    await settleDoingActions(bare.body.aiRun.id);
+    const refused = await get(bare.body.aiRun.id, 'ecr');
+    assert.equal(refused.statusCode, 400);
+    assert.match(refused.json().error.message, /no app to launch/);
+  });
+
   test('a map brief gets twice the budget, a caller’s cap never more than a map’s, and the person’s words are kept', async () => {
     await resetFleet();
     await seedDevice(); // two runs, and no worker here to bring a released device back

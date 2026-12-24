@@ -25,3 +25,13 @@ Released under the MIT License.
   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Explore-Compile-Replay (ECR)
+Copyright 2026 Pierre Raffalli
+https://github.com/pierridotite/explore-compile-replay
+Licensed under the Apache License, Version 2.0: the text is in LICENSES/Apache-2.0.txt.
+
+  apps/api/src/ai/ecr.ts writes an AI run as an ECR trace (the ecr.trace/0 format and the
+  mobile-maestro adapter's vocabulary) and compiles it to a Maestro flow, adapted from ECR's
+  compileToMaestro (packages/adapter-maestro/src/adapter.ts). apps/api/test/fixtures/ecr/ holds
+  two of ECR's JSON schemas, unchanged, to validate that export.
