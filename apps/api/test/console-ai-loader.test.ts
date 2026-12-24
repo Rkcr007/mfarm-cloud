@@ -224,6 +224,33 @@ describe('AI Explore (E2.5): the lens LOADS what it shows', () => {
     assert.equal(findByText(now, 'Ravi, step 4', 'a').getAttribute('href'), '#/ai/air-r?step=4');
   });
 
+  test('a report tried by several personas reads as one table, each answer with the step that decided it (E4.2)', async () => {
+    arrive('b1');
+    const report = 'The list empties after rotating the phone.';
+    const repro = (id: string, name: string, reproduced: unknown, over: Record<string, unknown> = {}) => ({
+      ...RUN, id, mode: 'explore', brief: 'reproduce', appRef: 'b1', status: 'explored', prompt: report, reproduced,
+      persona: { id: `builtin:${name.toLowerCase()}`, name, settingsText: 'font 115%' }, ...over,
+    });
+    mod.SCREENS.ai();
+    take('/v1/ai/findings?build=b1').answer({ findings: [], groups: [] });
+    take('/v1/ai/runs?limit=100').answer({ aiRuns: [
+      repro('air-1', 'Layla', { answer: 'yes', step: 6 }), repro('air-2', 'Ravi', { answer: 'no', step: 9 }),
+      repro('air-3', 'Olga', null, { status: 'running' }), EXPLORED,
+    ] });
+    take('/v1/ai/personas').answer({ aiPersonas: [] });
+    await settle();
+    const tree = mod.SCREENS.ai();
+    const text = textOf(tree);
+    assert.match(text, /Does it happen\?/);
+    assert.match(text, /“The list empties after rotating the phone\.”/);
+    assert.match(text, /Happens on 1 of 2 phones\./, 'a run still trying is not an answer');
+    assert.match(text, /Layla.*it happens/s);
+    assert.match(text, /Ravi.*did not happen/s);
+    assert.match(text, /trying…/);
+    assert.equal(findByText(tree, 'step 6', 'a').getAttribute('href'), '#/ai/air-1?step=6');
+    assert.equal(findByText(tree, 'step 9', 'a').getAttribute('href'), '#/ai/air-2?step=9');
+  });
+
   test('Start explores with each persona chosen: one run each, as an exploration, then the build’s page', async () => {
     arrive(null);
     mod.state.apps = [{ id: 'b1', packageName: 'dev.mfarm.bench', versionName: '1.0', platform: 'android' }];

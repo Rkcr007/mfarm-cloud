@@ -1,4 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk';
+import { REPRODUCE_BRIEF, reportWords } from './reproduce.ts';
 
 /**
  * EXPLORE MODE (ADR-0064 §1-§3, AI Explore E2.3): an AI run that looks for what breaks, as a persona
@@ -53,8 +54,8 @@ export function briefWords(brief: Brief, focus: string | null): string {
       return `Explore one feature closely: try it the way you would, then the ways it might break (empty, very long, `
         + `wrong or repeated input; going back half way; leaving and returning).${about}`;
     case 'reproduce':
-      return `Try to reproduce a problem someone reported. Follow what they describe, vary it a little, and report `
-        + `exactly what you see, whether or not it happens.${about}`;
+      // The report is quoted as data (E4.2): it was written by a person, and may be pasted from anywhere.
+      return focus ? `${REPRODUCE_BRIEF}\n\n${reportWords(focus)}` : REPRODUCE_BRIEF;
     case 'improve':
       return `Use the app for its main purpose and report what got in your way: anything confusing, slow, hard to `
         + `read or hard to reach for someone like you. Suggestions count.${about}`;

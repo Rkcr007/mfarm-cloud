@@ -259,6 +259,8 @@ function aiStepText(s) {
     case 'launch_app': return `Opened ${i.app_id}`;
     case 'wait': return `Waited ${i.seconds}s`;
     case 'finish': return i.passed ? 'Concluded: passed' : 'Concluded: failed';
+    // One try at a reported problem (E4.2): the answer only.
+    case 'record_try': return `Tried to reproduce the report${i.happened === 'yes' ? ': it happened' : i.happened === 'no' ? ': it did not happen' : ''}`;
     // What was done to the phone before the first step (E4.5).
     case 'setup': return i.permissions ? `Set up: granted ${i.permissions.map((p) => String(p).replace('android.permission.', '')).join(', ')}`
       : i.file ? `Set up: put ${i.file} in Download` : i.deepLink ? `Set up: opened ${i.deepLink}` : i.test ? 'Set up: signed in with a saved test, no AI' : 'Set up';
