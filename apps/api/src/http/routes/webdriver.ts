@@ -13,7 +13,7 @@ import { findOrCreateRun, stampSessionRun, type Run } from '../../runs.ts';
 import {
   WebDriverError, invalidSessionId, sessionNotCreated, toW3cBody, fromApiError, invalidArgument,
 } from '../webdriver/errors.ts';
-import { parseTunnelAutomationUrl } from '@mfarm/protocol';
+import { parseTunnelAutomationUrl, DEVICE_SETTINGS_CAPABILITY, describeDeviceSettings, type DeviceSettings } from '@mfarm/protocol';
 import { callOverTunnel } from '../automation-tunnel.ts';
 import type { TunnelRegistry } from '../tunnel.ts';
 import { recordSessionEvent, recordRunEvent } from '../../executionEvents.ts';
@@ -355,6 +355,8 @@ export async function webdriverRoutes(app: FastifyInstance) {
           'webdriver',
           ...(build ? ['app-install'] : []),
           ...(caps.tunnel ? ['network-proxy'] : []),
+          // Only a device whose reset is proven to undo them (ADR-0064 §5). A phone never has it.
+          ...(caps.deviceSettings ? ['device-settings'] : []),
         ],
         /**
          * WHAT THE SUITE ASKED FOR THAT IS NOT AN ALLOCATION CONSTRAINT (migration 052).
@@ -368,7 +370,14 @@ export async function webdriverRoutes(app: FastifyInstance) {
          * Written only when there is one, so a session that asked for no tunnel has an empty
          * `requested` rather than a key with `undefined` in it.
          */
-        requested: caps.tunnel ? { 'mfarm:tunnel': caps.tunnel } : undefined,
+        // `mfarm:deviceSettings` too: the session page and its share link say what the phone was set
+        // to (ADR-0064 §5), and this row is where they read it.
+        requested: caps.tunnel || caps.deviceSettings
+          ? {
+            ...(caps.tunnel ? { 'mfarm:tunnel': caps.tunnel } : {}),
+            ...(caps.deviceSettings ? { [DEVICE_SETTINGS_CAPABILITY]: caps.deviceSettings } : {}),
+          }
+          : undefined,
       });
       sessionId = alloc.sessionId;
       deviceId = alloc.deviceId;
@@ -513,6 +522,12 @@ export async function webdriverRoutes(app: FastifyInstance) {
       // the error the suite gets is about its APK rather than about Appium.
       if (build) {
         await installBeforeSession(req, gone, orgId, sessionId, deviceId!, target.capabilities, build);
+      }
+      // Settings after the install, because the app's language names the installed app, and before
+      // Appium's session, because the screen size is read once when a run starts (ADR-0064,
+      // "Measured"). A setting that did not take fails the session here, never silently.
+      if (caps.deviceSettings) {
+        await applySettingsBeforeSession(req, gone, orgId, sessionId, target.capabilities, caps.deviceSettings, build);
       }
 
       const base = target.automation_endpoint.replace(/\/+$/, '');
@@ -1097,7 +1112,9 @@ export async function webdriverRoutes(app: FastifyInstance) {
     const cls = !caps.matchDeviceClass ? ''
       : caps.deviceClass === null ? ' of no device class (unprofiled)'
       : ` of class ${caps.deviceClass}`;
-    return `${cls} ${build ? 'with an automation server that can install apps' : 'with an automation server'}`.trim();
+    const settings = caps.deviceSettings
+      ? ' whose reset is proven to undo device settings (Cuttlefish in powerwash mode)' : '';
+    return `${cls} ${build ? 'with an automation server that can install apps' : 'with an automation server'}${settings}`.trim();
   };
 
   /**
@@ -1170,6 +1187,61 @@ export async function webdriverRoutes(app: FastifyInstance) {
    * already installed — and the fix if it starts to hurt is a shorter beat or a nudge on the
    * automation endpoint, not a second install path.
    */
+  /**
+   * THE PHONE SET UP AS ASKED, OR NO SESSION (ADR-0064 §5, AI Explore E2.1). One `settings` action:
+   * the worker applies each setting with adb, reads it back, and reports DONE only when every one
+   * reads back as asked. Its words otherwise name the setting and what the device said.
+   */
+  async function applySettingsBeforeSession(
+    req: FastifyRequest,
+    gone: () => boolean,
+    orgId: string,
+    sessionId: string,
+    deviceCapabilities: string[] | null,
+    settings: DeviceSettings,
+    build: ResolvedApp | null | undefined,
+  ): Promise<void> {
+    // The bound path chose its device without the allocator, so the allocator's filter is checked
+    // again here: a device whose reset cannot undo the settings is never set up with them.
+    if (!(deviceCapabilities ?? []).includes('device-settings')) {
+      throw sessionNotCreated(
+        `The device on session ${sessionId} cannot take \`${DEVICE_SETTINGS_CAPABILITY}\`: its reset is not `
+        + 'proven to undo them, so the next session would inherit them.',
+        'no_device_settings',
+      );
+    }
+    const action = await withTenant(orgId, (c) =>
+      requestAppAction(c, { sessionId, appId: build?.id ?? null, kind: 'settings', settings }));
+    if (!action) {
+      throw sessionNotCreated(
+        `Session ${sessionId} stopped holding a device before its settings could be applied.`,
+        'device_settings_unqueued',
+      );
+    }
+    const words = describeDeviceSettings(settings);
+    req.log.info({ sessionId, actionId: action.id, settings }, 'applying device settings before the webdriver session');
+    const outcome = await awaitAppAction(orgId, action.id, {
+      timeoutMs: appInstallTimeoutMs(), pollIntervalMs: POLL_INTERVAL_MS, abandoned: gone,
+    });
+    if (outcome.state === 'DONE') return;
+    if (outcome.state === 'FAILED') {
+      throw sessionNotCreated(
+        `The device could not be set to ${words}: ${outcome.error ?? 'the worker reported no reason'}`,
+        'device_settings_failed',
+      );
+    }
+    if (outcome.state === 'GONE') {
+      throw sessionNotCreated(`The settings for session ${sessionId} were discarded before they ran.`, 'device_settings_lost');
+    }
+    const waited = Math.round(outcome.waitedMs / 1000);
+    throw sessionNotCreated(
+      outcome.gaveUp === 'abandoned'
+        ? `The client went away after ${waited}s, while the device was being set to ${words}.`
+        : `The device was not set to ${words} after ${waited}s: its worker did not answer.`,
+      outcome.gaveUp === 'abandoned' ? 'device_settings_abandoned' : 'device_settings_timeout',
+    );
+  }
+
   async function installBeforeSession(
     req: FastifyRequest,
     gone: () => boolean,

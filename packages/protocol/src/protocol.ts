@@ -58,6 +58,11 @@ export const CAPABILITIES = [
   'gpu',                 // hardware rendering available; absent means software rendering only
   'webdriver',           // an automation (Appium) server fronts this device, so it can serve the
                          // WebDriver hub (v2 decision 10). Not required for interactive use.
+  'device-settings',     // the worker can apply `mfarm:deviceSettings` (font, theme, contrast, the
+                         // app's locale, the screen) AND its reset is proven to undo them (ADR-0064
+                         // §5): declared only by a Cuttlefish device in powerwash mode, measured in
+                         // E0.2. A phone's reset undoes only what a session installed, so a phone
+                         // never declares it, and a session asking for settings never reaches one.
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -380,7 +385,7 @@ export interface WorkerHeartbeatResponse {
  * in the common case and fails in precisely the cases video exists to explain.
  */
 export type AppActionKind =
-  'install' | 'launch' | 'uninstall' | 'screenshot' | 'logcat' | 'video-start';
+  'install' | 'launch' | 'uninstall' | 'screenshot' | 'logcat' | 'video-start' | 'settings';
 
 /**
  * The verbs that produce EVIDENCE rather than acting on an app.
@@ -451,6 +456,12 @@ export interface AppActionRequest {
    * migration 040, which uploads with an empty context exactly as it did.
    */
   context?: Record<string, unknown>;
+  /**
+   * `settings` only: what to apply (ADR-0064 §5). The worker applies each setting, reads it back,
+   * and reports `ok` only when every one reads back as asked; otherwise `error` names the setting
+   * and what the device said. `packageName` is the app the locale is for.
+   */
+  settings?: DeviceSettings;
 }
 
 /** What the worker reports back. `ok: false` carries adb's own words in `error`. */
@@ -1075,6 +1086,83 @@ export type TunnelControlFrame = TunnelHello | TunnelReady | TunnelBye;
  * silently cannot reach anything.
  */
 export const TUNNEL_CAPABILITY = 'mfarm:tunnel';
+
+/**
+ * DEVICE SETTINGS FOR A SESSION (ADR-0064 §5, AI Explore E2.1): what a persona's phone is set to.
+ *
+ * Not called a "profile": that word already means a device CLASS here (`mfarm:deviceClass`, the
+ * allocator's `profile`). Each setting was applied, read back and undone by a powerwash on the farm
+ * before this was written (ADR-0064, "Measured").
+ *
+ * - `fontScale`: Settings' font size, 0.85 to 2.0.
+ * - `theme`: the system's dark or light mode.
+ * - `highContrast`: high-contrast text.
+ * - `locale`: the APP's locale (Android 13+ per-app language), so it needs the session's app. The
+ *   system locale cannot be set live on the farm's build.
+ * - `screen`: another screen size and density, for a tablet-shaped device.
+ */
+export const DEVICE_SETTINGS_CAPABILITY = 'mfarm:deviceSettings';
+
+export interface DeviceSettings {
+  fontScale?: number;
+  theme?: 'light' | 'dark';
+  highContrast?: boolean;
+  locale?: string;
+  screen?: { width: number; height: number; density: number };
+}
+
+const LOCALE_RE = /^[a-z]{2,3}(-[A-Z][a-z]{3})?(-(?:[A-Z]{2}|\d{3}))?$/;
+const SETTING_KEYS = new Set(['fontScale', 'theme', 'highContrast', 'locale', 'screen']);
+
+/**
+ * Settings as asked for, or why they cannot be. Strict, because a setting the worker silently
+ * ignored would be a test of the wrong thing: an unknown key is an error, not a no-op.
+ */
+export function parseDeviceSettings(v: unknown): { settings: DeviceSettings } | { error: string } {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { error: 'must be an object' };
+  const o = v as Record<string, unknown>;
+  const unknown = Object.keys(o).filter((k) => !SETTING_KEYS.has(k));
+  if (unknown.length) return { error: `unknown setting ${unknown.map((k) => JSON.stringify(k)).join(', ')}; known: ${[...SETTING_KEYS].join(', ')}` };
+  const out: DeviceSettings = {};
+  if (o.fontScale !== undefined) {
+    if (typeof o.fontScale !== 'number' || !(o.fontScale >= 0.85 && o.fontScale <= 2)) return { error: 'fontScale must be a number from 0.85 to 2.0' };
+    out.fontScale = Math.round(o.fontScale * 100) / 100;
+  }
+  if (o.theme !== undefined) {
+    if (o.theme !== 'light' && o.theme !== 'dark') return { error: 'theme must be "light" or "dark"' };
+    out.theme = o.theme;
+  }
+  if (o.highContrast !== undefined) {
+    if (typeof o.highContrast !== 'boolean') return { error: 'highContrast must be true or false' };
+    out.highContrast = o.highContrast;
+  }
+  if (o.locale !== undefined) {
+    if (typeof o.locale !== 'string' || !LOCALE_RE.test(o.locale)) return { error: 'locale must be a language tag such as "ar-EG" or "ja"' };
+    out.locale = o.locale;
+  }
+  if (o.screen !== undefined) {
+    const sc = o.screen as Record<string, unknown> | null;
+    const int = (x: unknown, lo: number, hi: number) => Number.isInteger(x) && (x as number) >= lo && (x as number) <= hi;
+    if (!sc || typeof sc !== 'object' || !int(sc.width, 320, 4096) || !int(sc.height, 320, 4096) || !int(sc.density, 120, 640)
+      || Object.keys(sc).some((k) => !['width', 'height', 'density'].includes(k))) {
+      return { error: 'screen must be { width, height, density }: whole pixels from 320 to 4096, and a density from 120 to 640' };
+    }
+    out.screen = { width: sc.width as number, height: sc.height as number, density: sc.density as number };
+  }
+  if (!Object.keys(out).length) return { error: 'names no setting' };
+  return { settings: out };
+}
+
+/** Settings in words, for a session page, a share link and an error. */
+export function describeDeviceSettings(s: DeviceSettings): string {
+  const parts: string[] = [];
+  if (s.fontScale !== undefined) parts.push(`font ${Math.round(s.fontScale * 100)}%`);
+  if (s.theme) parts.push(`${s.theme} theme`);
+  if (s.highContrast !== undefined) parts.push(s.highContrast ? 'high-contrast text' : 'normal-contrast text');
+  if (s.locale) parts.push(`app language ${s.locale}`);
+  if (s.screen) parts.push(`screen ${s.screen.width}\u00d7${s.screen.height} at ${s.screen.density} dpi`);
+  return parts.join(', ');
+}
 
 /**
  * Raw bytes per proxied body chunk before base64 — the same number and the same reasoning as

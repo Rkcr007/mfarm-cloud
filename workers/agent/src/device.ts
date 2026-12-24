@@ -1,4 +1,4 @@
-import type { Capability, FailureReason } from '@mfarm/protocol';
+import type { Capability, DeviceSettings, FailureReason } from '@mfarm/protocol';
 
 /**
  * The device abstraction — v2 decision 4, and deliberately NOT the v1 `DeviceAdapter`.
@@ -318,6 +318,21 @@ export interface DeviceControl {
    * second time.
    */
   setHttpProxy?(value: string | null): Promise<void>;
+
+  /**
+   * Set the phone up as a persona's (ADR-0064 §5): apply each of `settings` and read every one back.
+   * Throws naming what did not take. `packageName` is the app a language is set for.
+   *
+   * OPTIONAL, and a backend implements it only alongside `settingsLeft`, declaring `device-settings`
+   * only when its reset is proven to undo them: setting a phone up is safe only where it is undone.
+   */
+  applySettings?(settings: DeviceSettings, packageName?: string): Promise<void>;
+
+  /**
+   * After a reset: what is not back at its default (a sentence), or null. A device that says
+   * anything here is not handed to the next tenant (`device-settings.ts`).
+   */
+  settingsLeft?(packages: string[]): Promise<string | null>;
 
   /**
    * The address on THIS host that THIS device can reach it on — where `DeviceProxy` must listen.

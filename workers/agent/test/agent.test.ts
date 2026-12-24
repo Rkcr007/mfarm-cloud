@@ -2327,3 +2327,79 @@ describe('a capability that arrives late still gets published', () => {
     await agent.shutdown();
   });
 });
+
+/**
+ * PROVEN UNDONE (ADR-0064 §5, E2.1): a device that can take a persona's settings is read back after
+ * every reset, and one whose settings survive two resets is quarantined by the control plane, with
+ * the reason, instead of being handed to the next tenant.
+ */
+class SettingsDevice extends FakeDevice {
+  /** What `settingsLeft` answers, one per read; then null. */
+  left: Array<string | null> = [];
+  asked: string[][] = [];
+  async applySettings() { this.calls.push('settings'); }
+  async settingsLeft(packages: string[]) { this.asked.push(packages); this.calls.push('read-back'); return this.left.shift() ?? null; }
+}
+
+describe('device settings are proven undone by the reset', () => {
+  const cleaningDevice = async (hostId: string) => withSystem(async (c) =>
+    (await c.query(
+      `INSERT INTO devices (host_id, region, platform, tier, model, os_version, state, fence, local_id)
+       VALUES ($1,$2,'android','cuttlefish','fake','15','CLEANING',1,$3) RETURNING id`,
+      [hostId, REGION, `settings-dev-${randomUUID().slice(0, 8)}`])).rows[0].id as string);
+  const stateOf = (id: string) => withSystem(async (c) =>
+    (await c.query('SELECT state::text, quarantine_reason, quarantine_source FROM devices WHERE id = $1', [id])).rows[0]);
+
+  test('settings that survive two resets quarantine the device, and say which', async () => {
+    const control = new SettingsDevice('settings-1');
+    const b: DeviceBackend & { control: SettingsDevice } = { control, media: fakeBackend().media };
+    control.left = ['font_scale 2', 'font_scale 2'];
+    const agent = makeAgent([b], `leak-${randomUUID().slice(0, 8)}`);
+    const registered = await agent.start();
+    const deviceId = await cleaningDevice(registered.hostId);
+
+    await agent.resetAndRelease(b, deviceId, 1);
+
+    assert.deepEqual(control.calls, ['reset', 'read-back', 'reset', 'read-back'], 'read back, reset once more, read back');
+    const d = await stateOf(deviceId);
+    assert.equal(d.state, 'QUARANTINED', 'never handed to the next tenant');
+    assert.equal(d.quarantine_source, 'host');
+    assert.match(d.quarantine_reason, /left the last session's settings behind: font_scale 2/);
+    await agent.shutdown();
+  });
+
+  test('a second reset that clears them returns the device to the pool; a clean reset reads back once', async () => {
+    const control = new SettingsDevice('settings-2');
+    const b: DeviceBackend & { control: SettingsDevice } = { control, media: fakeBackend().media };
+    control.left = ['night mode "Night mode: yes"', null];
+    const agent = makeAgent([b], `leak2-${randomUUID().slice(0, 8)}`);
+    const registered = await agent.start();
+    const first = await cleaningDevice(registered.hostId);
+    await agent.resetAndRelease(b, first, 1);
+    assert.deepEqual(control.calls, ['reset', 'read-back', 'reset', 'read-back']);
+    assert.equal((await stateOf(first)).state, 'READY');
+
+    control.calls.length = 0;
+    const second = await cleaningDevice(registered.hostId);
+    await agent.resetAndRelease(b, second, 1);
+    assert.deepEqual(control.calls, ['reset', 'read-back']);
+    assert.equal((await stateOf(second)).state, 'READY');
+    await agent.shutdown();
+  });
+
+  test('a worker cannot quarantine another host’s device by reporting a leak for it', async () => {
+    const control = new SettingsDevice('settings-3');
+    const b: DeviceBackend & { control: SettingsDevice } = { control, media: fakeBackend().media };
+    control.left = ['font_scale 2', 'font_scale 2'];
+    const agent = makeAgent([b], `leak3-${randomUUID().slice(0, 8)}`);
+    await agent.start();
+    const other = makeAgent([fakeBackend('other-1')], `leak3o-${randomUUID().slice(0, 8)}`);
+    const otherHost = await other.start();
+    const theirs = await cleaningDevice(otherHost.hostId);
+
+    await agent.resetAndRelease(b, theirs, 1);
+    assert.equal((await stateOf(theirs)).state, 'CLEANING', 'untouched: not this host’s device');
+    await agent.shutdown();
+    await other.shutdown();
+  });
+});

@@ -209,7 +209,13 @@ export class Agent {
   private readonly lastHealth = new Map<string, DeviceHealth['status']>();
   private readonly active = new Map<string, ActiveSession>();
   private readonly buffer = new Map<string, MeterEvent>();
-  private readonly pendingResets: Array<{ deviceId: string; fence: number }> = [];
+  private readonly pendingResets: Array<{ deviceId: string; fence: number; leaked?: string }> = [];
+  /**
+   * The apps a session set a language for, per device (ADR-0064 §5): checked after the reset, with
+   * the rest of the settings. Memory only. An agent that restarted forgets them, and a powerwash
+   * removes the app, and with it the language, anyway.
+   */
+  private readonly localeApps = new Map<string, Set<string>>();
 
   /**
    * Recovery outcomes waiting to be reported (ADR-0024).
@@ -1211,12 +1217,42 @@ export class Agent {
           `[agent] could not sweep recordings on ${backend.control.info.localId}: ${(e as Error).message}`));
     }
     await backend.control.resetToSnapshot();
+    const leaked = await this.settingsAfterReset(backend);
     // Before the report, because the report is what lets the control plane hand the device out
     // again: by the time anyone else can hold it, a stale request for this fence is already
     // refused (D117). A restore that throws is not recorded, so the re-sent request retries it.
     this.markResetDone(deviceId, fence);
-    this.pendingResets.push({ deviceId, fence });
+    this.pendingResets.push({ deviceId, fence, ...(leaked ? { leaked } : {}) });
     await this.flush();
+  }
+
+  /**
+   * PROVEN UNDONE (ADR-0064 §5). After the reset of a device that can take a persona's settings,
+   * read them all back. One that survived gets one more reset; one that survives that is reported
+   * as `leaked`, and the control plane quarantines the device rather than handing a stranger a
+   * phone at 200% font in Arabic. Every reset of such a device, not only after a session that asked:
+   * the read is cheap and an agent that restarted cannot know which sessions did.
+   *
+   * A read that THROWS is not a leak and not a pass: it throws on, so the reset goes unreported
+   * and is offered again on the next beat, as any failed restore is.
+   */
+  private async settingsAfterReset(backend: DeviceBackend): Promise<string | null> {
+    const control = backend.control;
+    if (!control.settingsLeft) return null;
+    const name = control.info.localId;
+    const apps = [...(this.localeApps.get(name) ?? [])];
+    let left = await control.settingsLeft(apps);
+    if (left) {
+      console.warn(`[agent] ${name}: the reset left settings behind (${left}); resetting again`);
+      await control.resetToSnapshot();
+      left = await control.settingsLeft(apps);
+    }
+    if (left) {
+      console.error(`[agent] ${name}: settings survived two resets (${left}); reporting it for quarantine`);
+      return left;
+    }
+    this.localeApps.delete(name);
+    return null;
   }
 
   private markResetDone(deviceId: string, fence: number): void {
@@ -1570,6 +1606,19 @@ export class Agent {
       health, automation: this.automation.get(name) ?? null, hadAutomation, probes: attempts,
     };
 
+    // A recovered device is held to the same proof as a released one (ADR-0064 §5).
+    if (control.settingsLeft) {
+      let left: string | null;
+      try { left = await control.settingsLeft([...(this.localeApps.get(name) ?? [])]); } catch (e) {
+        left = `its settings could not be read back: ${(e as Error).message}`;
+      }
+      if (left) {
+        await this.reportRecovery(deviceId, fence, false, `the device reset but kept a session's settings: ${left}`, detail);
+        return;
+      }
+      this.localeApps.delete(name);
+    }
+
     if (health.status !== 'healthy') {
       await this.reportRecovery(deviceId, fence, false,
         `the device reset but its health check reports ${health.status}: `
@@ -1685,6 +1734,24 @@ export class Agent {
    */
   private async performAction(backend: DeviceBackend, r: AppActionRequest): Promise<void> {
     const control = backend.control;
+    if (r.kind === 'settings') {
+      // Both halves, or neither: a backend that can set a phone up but not prove it undone must
+      // not set it up (ADR-0064 §5). The control plane never offers this to such a device; this
+      // is the second lock.
+      if (!control.applySettings || !control.settingsLeft) {
+        throw new Error(`${control.info.localId} cannot take device settings: its reset is not proven to undo them.`);
+      }
+      if (!r.settings) throw new Error('the control plane offered device settings with nothing to set');
+      if (r.settings.locale) {
+        if (!r.packageName) throw new Error('a language was asked for with no app to set it on');
+        // Remembered BEFORE applying: a half-applied language is still one to check after reset.
+        const apps = this.localeApps.get(control.info.localId) ?? new Set<string>();
+        apps.add(r.packageName);
+        this.localeApps.set(control.info.localId, apps);
+      }
+      await control.applySettings(r.settings, r.packageName);
+      return;
+    }
     if (r.kind === 'install') {
       if (!control.installApp) {
         throw new Error(`${control.info.localId} cannot install apps: this device tier has no install path.`);

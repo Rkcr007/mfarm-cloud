@@ -1,7 +1,7 @@
 import { AppRefError, parseAppRef, type AppRef } from '../../appref.ts';
 import { parseRunId, RunRefError } from '../../runs.ts';
 import { invalidArgument } from './errors.ts';
-import { isValidTunnelName } from '@mfarm/protocol';
+import { isValidTunnelName, parseDeviceSettings, type DeviceSettings } from '@mfarm/protocol';
 
 /**
  * Capability negotiation for `POST /session`.
@@ -43,7 +43,7 @@ const MFARM_PREFIX = 'mfarm:';
  */
 export const MFARM_KEYS = new Set([
   'region', 'tier', 'ttlMinutes', 'queueTimeoutSeconds', 'sessionId', 'appId', 'runId',
-  'runName', 'name', 'deviceClass', 'tunnel',
+  'runName', 'name', 'deviceClass', 'tunnel', 'deviceSettings',
 ]);
 
 function rejectUnknownMfarmKeys(caps: Record<string, unknown>): void {
@@ -125,6 +125,12 @@ export interface ParsedCapabilities {
    * session, and the router reads it when a device actually asks to fetch something.
    */
   tunnel?: string;
+  /**
+   * `mfarm:deviceSettings` (ADR-0064 §5): the font, theme, contrast, the app's language or the
+   * screen, applied by the worker and read back before the session opens. A session that asks for
+   * them is allocated only a device whose reset is proven to undo them (`device-settings`).
+   */
+  deviceSettings?: DeviceSettings;
   /** How long to wait for capacity before giving up. 0 = fail immediately. */
   queueTimeoutSeconds: number;
   /**
@@ -339,6 +345,28 @@ function interpret(
     );
   }
 
+  /**
+   * `mfarm:deviceSettings`, validated here for the reason `mfarm:tunnel` is: a misspelled setting is
+   * refused before a device is taken, never quietly ignored. Android only: nothing applies them to
+   * an iOS device. A language is the APP's (ADR-0064, "Measured"), so it needs `mfarm:appId`.
+   */
+  let deviceSettings: DeviceSettings | undefined;
+  const rawSettings = caps[`${MFARM_PREFIX}deviceSettings`];
+  if (rawSettings !== undefined) {
+    const parsed = parseDeviceSettings(rawSettings);
+    if ('error' in parsed) throw invalidArgument(`\`${MFARM_PREFIX}deviceSettings\` ${parsed.error}.`);
+    if (platform !== 'android') {
+      throw invalidArgument(`\`${MFARM_PREFIX}deviceSettings\` is for Android devices only.`);
+    }
+    if (parsed.settings.locale && !appRefRaw) {
+      throw invalidArgument(
+        `\`${MFARM_PREFIX}deviceSettings\` sets the app's language, so it needs \`${MFARM_PREFIX}appId\`: `
+        + 'the language is set for that app, not the whole phone.',
+      );
+    }
+    deviceSettings = parsed.settings;
+  }
+
   const hasDeviceClass = `${MFARM_PREFIX}deviceClass` in caps
     && caps[`${MFARM_PREFIX}deviceClass`] !== undefined;
   const deviceClass = hasDeviceClass ? (str(caps, `${MFARM_PREFIX}deviceClass`) ?? null) : undefined;
@@ -390,7 +418,7 @@ function interpret(
     platform, region, tier, ttlMinutes, queueTimeoutSeconds, upstream, protocol, bindSessionId,
     appRef, appRefRaw, runId, runName, name,
     deviceClass, matchDeviceClass: hasDeviceClass,
-    tunnel,
+    tunnel, deviceSettings,
   };
 }
 

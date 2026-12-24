@@ -164,6 +164,16 @@ describe('making a link', () => {
     assert.equal(body.device.model, 'MFARM X1 Pro');
   });
 
+  test('a session set up as a persona says so on the link, in the same words as the console (ADR-0064 §5)', async () => {
+    const { sessionId, resultIds } = await seedSession(orgA, [{ name: 'Checkout at large font', status: 'failed', failure: 'cut off' }]);
+    const plain = await open((await share(keyA, resultIds[0])).json().token);
+    assert.ok(!('deviceSettingsText' in plain.json().session), 'nothing said when nothing was set');
+    await withSystem((c) => c.query(
+      `UPDATE sessions SET requested = '{"mfarm:deviceSettings": {"fontScale": 2, "theme": "dark"}}'::jsonb WHERE id = $1`, [sessionId]));
+    const set = await open((await share(keyA, resultIds[0])).json().token);
+    assert.equal(set.json().session.deviceSettingsText, 'font 200%, dark theme');
+  });
+
   /**
    * THE TEST THAT CAUGHT THE FIRST REAL DEFECT, and it caught it before a line of route code
    * existed. The migration's policy read `current_setting('mfarm.org_id', true)` and nothing in

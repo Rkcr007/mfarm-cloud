@@ -108,10 +108,11 @@ function startUpstream(): Promise<string> {
 /** `webdriver: false` seeds a device that is otherwise perfect but has no automation server. */
 async function seedDevices(
   n: number,
-  opts: { webdriver?: boolean; platform?: string; appInstall?: boolean } = {},
+  opts: { webdriver?: boolean; platform?: string; appInstall?: boolean; deviceSettings?: boolean } = {},
 ) {
   const caps = ['screen-stream', 'input-datachannel', 'snapshot-reset'];
   if (opts.webdriver !== false) caps.push('webdriver');
+  if (opts.deviceSettings) caps.push('device-settings');
   // Off by default: `mfarm:appId` is the only thing here that needs it, and a fixture that quietly
   // declares every capability would hide the allocator refusing a device that cannot install.
   if (opts.appInstall) caps.push('app-install');
@@ -1531,6 +1532,94 @@ describe('mfarm:appId', () => {
     assert.equal(pinned.reply.statusCode, 200, pinned.reply.body);
     assert.equal(pinned.reply.json().value.capabilities['mfarm:appId'], old,
       'a pinned version is how a run is made reproducible, so it must not drift to the newest');
+  });
+
+  /**
+   * `mfarm:deviceSettings` (ADR-0064 §5, E2.1): a persona's phone, set up by the worker after the
+   * install and before Appium's session, and only on a device whose reset is proven to undo it.
+   */
+  describe('mfarm:deviceSettings', () => {
+    const PERSONA = { fontScale: 2, theme: 'dark', locale: 'ar-EG' };
+
+    /** A worker that answers each kind as told: the install fine, the settings as `settings`. */
+    async function serve(caps: Record<string, unknown>, settings: { ok: boolean; error?: string } = { ok: true }) {
+      const offered: Array<Record<string, unknown>> = [];
+      const pending = app.inject({ method: 'POST', url: '/wd/hub/session', headers: auth(keyA), payload: caps });
+      let settled = false;
+      void pending.then(() => { settled = true; }, () => { settled = true; });
+      for (let i = 0; i < 400 && !settled; i++) {
+        const beat = await app.inject({ method: 'POST', url: '/v1/workers/heartbeat', headers: auth(workerToken) });
+        const acts = (beat.json().actions ?? []) as Array<Record<string, unknown>>;
+        if (acts.length) {
+          offered.push(...acts);
+          await app.inject({
+            method: 'POST', url: '/v1/workers/events', headers: auth(workerToken),
+            payload: { actions: acts.map((a) => ({ actionId: a.actionId, ...(a.kind === 'settings' ? settings : { ok: true }) })) },
+          });
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.ok(settled, 'the hub never answered');
+      return { reply: await pending, offered };
+    }
+
+    test('installed first, then set up, then the session: the worker is handed the settings and the app', async () => {
+      await clearFleet();
+      await seedDevices(1, { appInstall: true, deviceSettings: true });
+      const appId = await seedBuild(orgA, { packageName: 'com.acme.persona' });
+      const { reply, offered } = await serve(androidCaps({ 'mfarm:appId': appId, 'mfarm:deviceSettings': PERSONA }));
+      assert.equal(reply.statusCode, 200, reply.body);
+      assert.deepEqual(offered.map((a) => a.kind), ['install', 'settings'], 'the language names the installed app');
+      assert.deepEqual(offered[1]!.settings, PERSONA);
+      assert.equal(offered[1]!.packageName, 'com.acme.persona');
+      const sent = recorded.find((r) => r.method === 'POST' && r.url === '/session')!.body as { capabilities: { alwaysMatch: Record<string, unknown> } };
+      assert.ok(!('mfarm:deviceSettings' in sent.capabilities.alwaysMatch), 'ours, never Appium\u2019s');
+      const requested = await withSystem(async (c) => (await c.query(
+        'SELECT requested FROM sessions WHERE id = $1', [reply.json().value.sessionId])).rows[0].requested);
+      assert.deepEqual(requested['mfarm:deviceSettings'], PERSONA, 'recorded on the session, for its page and share link');
+      const detail = await app.inject({ method: 'GET', url: `/v1/sessions/${reply.json().value.sessionId}`, headers: auth(keyA) });
+      assert.equal(detail.json().session.deviceSettingsText, 'font 200%, dark theme, app language ar-EG', 'the console reads it from here');
+    });
+
+    test('a setting that did not take fails the session with the worker\u2019s words, and gives the device back', async () => {
+      await clearFleet();
+      const [dev] = await seedDevices(1, { appInstall: true, deviceSettings: true });
+      const appId = await seedBuild(orgA, { packageName: 'com.acme.persona' });
+      const { reply } = await serve(
+        androidCaps({ 'mfarm:appId': appId, 'mfarm:deviceSettings': PERSONA }),
+        { ok: false, error: 'did not take: font_scale reads 1.0, asked 2' },
+      );
+      assert.notEqual(reply.statusCode, 200);
+      const v = reply.json().value;
+      assert.equal(v['mfarm:code'], 'device_settings_failed');
+      assert.match(v.message, /could not be set to font 200%, dark theme, app language ar-EG: did not take: font_scale reads 1\.0, asked 2/);
+      assert.equal(recorded.filter((r) => r.url === '/session').length, 0, 'no automation session on a phone set up wrong');
+      assert.notEqual(await deviceState(dev), 'SESSION_ACTIVE');
+    });
+
+    test('a device whose reset cannot undo them is never taken; the reason says so', async () => {
+      await clearFleet();
+      const [dev] = await seedDevices(1, { appInstall: true });
+      const r = await app.inject({
+        method: 'POST', url: '/wd/hub/session', headers: auth(keyA),
+        payload: androidCaps({ 'mfarm:deviceSettings': { fontScale: 1.3 } }),
+      });
+      assert.equal(r.json().value['mfarm:code'], 'no_capacity');
+      assert.match(r.json().value.message, /proven to undo device settings/);
+      assert.equal(await deviceState(dev), 'READY');
+    });
+
+    test('refused before a device is taken: an unknown setting, a language with no app, iOS', async () => {
+      await clearFleet();
+      const [dev] = await seedDevices(1, { appInstall: true, deviceSettings: true });
+      const ask = async (caps: Record<string, unknown>) => (await app.inject({
+        method: 'POST', url: '/wd/hub/session', headers: auth(keyA), payload: caps })).json().value;
+      assert.match((await ask(androidCaps({ 'mfarm:deviceSettings': { fontSize: 2 } }))).message, /unknown setting "fontSize"/);
+      assert.match((await ask(androidCaps({ 'mfarm:deviceSettings': { fontScale: 3 } }))).message, /fontScale must be a number from 0\.85 to 2\.0/);
+      assert.match((await ask(androidCaps({ 'mfarm:deviceSettings': { locale: 'ar-EG' } }))).message, /needs `mfarm:appId`/);
+      assert.match((await ask({ capabilities: { alwaysMatch: { platformName: 'iOS', 'appium:automationName': 'XCUITest', 'mfarm:region': REGION, 'mfarm:deviceSettings': { theme: 'dark' } } } })).message, /Android devices only/);
+      assert.equal(await deviceState(dev), 'READY');
+    });
   });
 
   /**
