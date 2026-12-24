@@ -89,6 +89,8 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
         // Where an approved bug is filed through this connection, if anywhere (Linear only).
         bugs: r.provider === 'linear' && typeof r.config?.bugTeamId === 'string'
           ? { teamId: r.config.bugTeamId, labelIds: Array.isArray(r.config.bugLabelIds) ? r.config.bugLabelIds : [] } : null,
+        // Where the weekly shadow-mode report is posted, if anywhere (Slack only, Arc P2-1).
+        reports: r.provider === 'slack' && typeof r.config?.reportsChannel === 'string' ? { channel: r.config.reportsChannel } : null,
         credentials: creds.filter((cr) => cr.connection_id === r.id).map((cr) => ({
           kind: cr.kind, setAt: cr.set_at.toISOString(), setBy: cr.set_by_email,
           readable: openCredential(k, orgId, r.id, cr.kind, cr.sealed) !== null,
@@ -128,7 +130,7 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ integration });
   });
 
-  app.patch<{ Params: { id: string }; Body: { label?: string; status?: 'active' | 'disabled'; bugs?: { teamId: string | null; labelIds?: string[] } } }>('/integrations/:id', {
+  app.patch<{ Params: { id: string }; Body: { label?: string; status?: 'active' | 'disabled'; bugs?: { teamId: string | null; labelIds?: string[] }; reports?: { channel: string | null } } }>('/integrations/:id', {
     schema: {
       body: {
         type: 'object', additionalProperties: false, minProperties: 1,
@@ -144,6 +146,11 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
               labelIds: { type: 'array', maxItems: 10, items: { type: 'string', minLength: 1, maxLength: 100 } },
             },
           },
+          // Where the weekly shadow-mode report goes (Arc P2-1, #310): a Slack channel id. `null` stops it.
+          reports: {
+            type: 'object', additionalProperties: false, required: ['channel'],
+            properties: { channel: { type: ['string', 'null'], pattern: '^[A-Z0-9]{2,40}$' } },
+          },
         },
       },
     },
@@ -153,21 +160,27 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
     const label = req.body.label?.trim();
     if (req.body.label !== undefined && !label) throw badRequest('A label cannot be blank.');
     const bugs = req.body.bugs;
+    const reports = req.body.reports;
     const n = await withTenant(orgId, async (c) => {
-      if (bugs) {
+      if (bugs || reports) {
         const provider = (await c.query<{ provider: string }>('SELECT provider FROM integration_connections WHERE org_id = $1 AND id = $2', [orgId, id])).rows[0]?.provider;
         if (!provider) return 0;
-        if (provider !== 'linear') throw badRequest('Bugs are filed in Linear only: this connection is ' + provider + '.');
+        if (bugs && provider !== 'linear') throw badRequest('Bugs are filed in Linear only: this connection is ' + provider + '.');
+        if (reports && provider !== 'slack') throw badRequest('The weekly report is posted in Slack only: this connection is ' + provider + '.');
       }
       return (await c.query(
         `UPDATE integration_connections SET label = COALESCE($3, label), status = COALESCE($4, status),
-                config = CASE WHEN $5::boolean THEN
-                           (config - 'bugTeamId' - 'bugLabelIds')
-                           || CASE WHEN $6::text IS NULL THEN '{}'::jsonb
-                                   ELSE jsonb_build_object('bugTeamId', $6::text, 'bugLabelIds', $7::jsonb) END
-                         ELSE config END
+                config = (CASE WHEN $5::boolean THEN
+                            (config - 'bugTeamId' - 'bugLabelIds')
+                            || CASE WHEN $6::text IS NULL THEN '{}'::jsonb
+                                    ELSE jsonb_build_object('bugTeamId', $6::text, 'bugLabelIds', $7::jsonb) END
+                          ELSE config END)
+                         -- Then the report's channel on top of that, when asked.
+                         - CASE WHEN $8::boolean THEN 'reportsChannel' ELSE '' END
+                         || CASE WHEN $8::boolean AND $9::text IS NOT NULL THEN jsonb_build_object('reportsChannel', $9::text)
+                                 ELSE '{}'::jsonb END
           WHERE org_id = $1 AND id = $2`,
-        [orgId, id, label ?? null, req.body.status ?? null, !!bugs, bugs?.teamId ?? null, JSON.stringify(bugs?.labelIds ?? [])])).rowCount;
+        [orgId, id, label ?? null, req.body.status ?? null, !!bugs, bugs?.teamId ?? null, JSON.stringify(bugs?.labelIds ?? []), !!reports, reports?.channel ?? null])).rowCount;
     });
     if (!n) throw notFound('Integration');
     const [integration] = await list(orgId, id);
