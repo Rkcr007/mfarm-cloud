@@ -6343,4 +6343,11 @@ when the feature is broken. See issues 37 and 38.
     - The schedule loop runs only when `scheduleIntervalMs` is given (`main.ts`: 60 s), so a test server
       never starts another file's schedule.
     - Farm check owed: a nightly exploration that ran by itself (needs a model, #397).
+192. **E5.1 ON THE FARM, NO MODEL.** 2026-12-24, cc08f74 (migration 086) on mfarm-cp.
+    - An explore mission for Layla and Ravi on the bench: intake, understand (skipped) and plan done.
+      Prepare failed `environment` ("no model key"); retried 5 times, then the mission ended `error`
+      with that reason, as a smoke mission does. No run was queued and no device was touched.
+    - My RUNBOOK line had said `model_error`, without running it. Corrected.
+    - A schedule saved after its hour read back with `lastStartedOn` = today (first night tomorrow),
+      then deleted (204).
 
