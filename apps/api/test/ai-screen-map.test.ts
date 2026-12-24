@@ -77,3 +77,29 @@ test('steps from before signals have no screen and are left out, not counted as 
   const m = buildScreenMap([{ id: 'old', who: 'Task', steps: [step(null, 'tap_element', tgt('x')), step(HOME, 'tap_element')] }]);
   assert.deepEqual(m.screens.map((s) => s.screen), [HOME]);
 });
+
+// ---------------------------------------------------------------- E3.2
+
+import { aimWords, diffMaps } from '../src/ai/screen-map.ts';
+
+test('between two builds: the same move leading somewhere new is changed; a screen only the new build reached is new', () => {
+  const NEW_SETTINGS = 'eeeeeeeeeeee', ABOUT = 'ffffffffffff';
+  const base = buildScreenMap(runs());
+  n = 0;
+  const head = buildScreenMap([{ id: 'r3', who: 'Layla', steps: [
+    step(HOME, 'tap_element', tgt('Settings', 900, 100)),
+    step(NEW_SETTINGS, 'tap_element', tgt('About')), // Settings now opens a redesigned screen
+    step(ABOUT, 'press_key'),
+    step(NEW_SETTINGS, 'press_key'),
+    step(HOME, 'end_exploration'),
+  ] }]);
+  const d = diffMaps(base, head);
+  assert.deepEqual(d.same, [HOME]);
+  assert.deepEqual(d.changed, [{ screen: NEW_SETTINGS, was: SETTINGS, via: { from: HOME, label: 'Settings' } }]);
+  assert.deepEqual(d.added, [{ screen: ABOUT, via: { from: NEW_SETTINGS, label: 'About' } }]);
+  assert.deepEqual(d.notReached.sort(), [ADD, DIALOG].sort(), 'Settings was replaced, not lost');
+  assert.equal(aimWords(d),
+    'Spend your turns on what this build changed, and report what is wrong there: the screen you reach by tapping “Settings” '
+    + '(changed in this build); the screen you reach by tapping “About” (new in this build).');
+  assert.equal(aimWords(diffMaps(base, base)), null, 'nothing changed: nothing to aim at');
+});

@@ -317,6 +317,8 @@ export const state = {
       /** The build's screen map (E3.1), and the two cards a person picked to merge. */
       map: { build: null, data: null, loaded: false, loading: false, failed: false },
       pick: [],
+      /** What this build changed since another of the same app (E3.2). */
+      diff: { build: null, base: null, data: null, loading: false, failed: false },
     },
     secretForm: { name: '', value: '', busy: false },
     /** MFarm Arc (P1-2, P1-3): missions, the open one, the start form, and the approval queue. */
@@ -13685,6 +13687,55 @@ export async function splitScreens(build, id) {
 
 const aiScreenName = (sig) => `Screen ${String(sig).slice(0, 6)}`;
 
+export async function loadAiMapDiff(build, base) {
+  if (!base) { state.ai.explore.diff = { build, base: null, data: null, loading: false, failed: false }; render(); return; }
+  state.ai.explore.diff = { build, base, data: null, loading: true, failed: false };
+  render();
+  try {
+    const data = await api(`/v1/ai/screen-map/diff?build=${encodeURIComponent(build)}&base=${encodeURIComponent(base)}`);
+    if (state.ai.explore.diff.base !== base || state.ai.explore.diff.build !== build) return;
+    state.ai.explore.diff = { build, base, data, loading: false, failed: false };
+  } catch (e) {
+    state.ai.explore.diff = { build, base, data: null, loading: false, failed: e.message || true };
+  }
+  scheduleRender();
+}
+
+/** An exploration aimed at what changed: the Explore form, filled with the diff's own words. */
+function aimAtChanges(build, aim) {
+  state.ai.explore.form = { ...state.ai.explore.form, build, brief: 'explore', focus: aim };
+  toast('Aimed at what changed', 'Pick the personas, then press Start exploring.', '');
+  if (typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+  render();
+}
+
+/** E3.2: compare this build's map with another build of the same app. */
+function aiMapDiffBlock(build, appPackage) {
+  const others = state.apps.filter((a) => a.id !== build && a.packageName === appPackage);
+  const df = state.ai.explore.diff.build === build ? state.ai.explore.diff : { base: null, data: null, loading: false, failed: false };
+  const d = df.data;
+  const list = (label, items) => (items.length ? h('p', { class: 'caption' }, h('span', { class: 'micro', text: `${label} ` }), items.join(', ')) : null);
+  const via = (v) => (v?.label ? ` via “${v.label}”` : '');
+  return h('div', { class: 'stack tight mt-md' },
+    h('span', { class: 'micro', text: 'Compare with another build' }),
+    others.length
+      ? h('select', { class: 'field', 'aria-label': 'Compare with', onchange: (e) => void loadAiMapDiff(build, e.target.value) },
+          h('option', { value: '', selected: !df.base, text: 'Choose a build of this app' }),
+          others.map((a) => h('option', { value: a.id, selected: df.base === a.id, text: `${a.label || a.packageName} ${a.versionName || ''}`.trim() })))
+      : h('p', { class: 'caption', text: 'No other build of this app to compare with.' }),
+    df.loading ? h('p', { class: 'caption', text: 'Comparing…' }) : null,
+    df.failed ? h('p', { class: 'caption', text: `Could not compare them${typeof df.failed === 'string' ? `: ${df.failed}` : '.'}` }) : null,
+    d ? [
+      h('p', { class: 'caption', text: `${d.changed.length} changed, ${d.added.length} new, ${d.notReached.length} not reached, ${d.same.length} the same.` }),
+      list('Changed:', d.changed.map((c) => `${aiScreenName(c.screen)} (was ${aiScreenName(c.was)})${via(c.via)}`)),
+      list('New:', d.added.map((a) => `${aiScreenName(a.screen)}${via(a.via)}`)),
+      list('Not reached:', d.notReached.map(aiScreenName)),
+      d.note ? h('p', { class: 'caption', text: d.note }) : null,
+      h('div', { class: 'row' },
+        btn('Explore what changed', 'primary', () => aimAtChanges(build, d.aim), { disabled: !d.aim, title: d.aim ? null : 'Nothing changed between them.' })),
+    ] : null);
+}
+
 function aiScreenMapCard(build) {
   const m = state.ai.explore.map;
   if (m.build !== build || !m.loaded) return card('Screen map', {}, h('p', { class: 'caption', text: 'Loading…' }));
@@ -13708,6 +13759,8 @@ function aiScreenMapCard(build) {
     h('ul', { class: 'ai-map mt-sm' }, d.screens.map((sc) => {
       const missed = missedBy(sc.screen);
       const picked = pick.includes(sc.screen);
+      const dd = state.ai.explore.diff.build === build ? state.ai.explore.diff.data : null;
+      const mark = dd ? (dd.changed.some((c) => c.screen === sc.screen) ? 'changed' : dd.added.some((a) => a.screen === sc.screen) ? 'new' : null) : null;
       return h('li', { class: `ai-map-card${picked ? ' on' : ''}` },
         h('div', { class: 'ai-map-shot' },
           sc.first.screenshotUrl ? h('img', { src: sc.first.screenshotUrl, alt: aiScreenName(sc.screen), loading: 'lazy' }) : null,
@@ -13715,7 +13768,7 @@ function aiScreenMapCard(build) {
             class: 'ai-map-tap', title: `${t.label || 'a control'} ×${t.count}`,
             style: { left: `${(((t.x + t.width / 2) / sc.size.width) * 100).toFixed(1)}%`, top: `${(((t.y + t.height / 2) / sc.size.height) * 100).toFixed(1)}%` },
           })) : null),
-        h('strong', { text: aiScreenName(sc.screen) }),
+        h('div', { class: 'row tight' }, h('strong', { text: aiScreenName(sc.screen) }), mark ? pill(mark, 'warn', { dot: false }) : null),
         sc.reachedBy ? h('p', { class: 'caption', text: `via “${sc.reachedBy}”` }) : null,
         h('p', { class: 'caption', text: `${sc.visits} visit${sc.visits === 1 ? '' : 's'} · ${sc.who.join(', ')}` }),
         missed.length ? h('p', { class: 'caption', text: `Not reached by ${missed.join(', ')}` }) : null,
@@ -13725,6 +13778,7 @@ function aiScreenMapCard(build) {
         })) : null,
         h('button', { type: 'button', class: 'link', 'aria-pressed': String(picked), onclick: () => toggle(sc.screen) }, picked ? 'Picked' : 'Pick'));
     })),
+    aiMapDiffBlock(build, d.appPackage),
     h('div', { class: 'stack tight mt-md' },
       h('span', { class: 'micro', text: 'Lanes' }),
       h('ul', { class: 'stack tight' }, (d.lanes || []).map((l) => h('li', { class: 'caption mono' },

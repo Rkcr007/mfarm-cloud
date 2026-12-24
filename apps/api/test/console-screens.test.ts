@@ -235,6 +235,7 @@ function aiState(over: Record<string, unknown> = {}) {
       findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
       map: { build: null, data: null, loaded: false, loading: false, failed: false },
       pick: [],
+      diff: { build: null, base: null, data: null, loading: false, failed: false },
     },
     personas: { items: [], loaded: true, loading: false },
     pricing: {

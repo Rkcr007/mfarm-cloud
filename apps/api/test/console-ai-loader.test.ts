@@ -193,7 +193,8 @@ describe('AI Explore (E2.5): the lens LOADS what it shows', () => {
     mod.state.ai.personas = { items: [], loaded: false, loading: false };
     mod.state.ai.explore = { form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
       findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
-      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [] };
+      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [],
+      diff: { build: null, base: null, data: null, loading: false, failed: false } };
   }
 
   test('arriving at a build asks for its findings, the runs and the personas, and shows each persona and each problem once', async () => {
@@ -303,7 +304,8 @@ describe('the screen map (E3.1) LOADS the build’s map and sends a person’s m
     mod.state.ai.personas = { items: [], loaded: false, loading: false };
     mod.state.ai.explore = { form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
       findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
-      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [] };
+      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [],
+      diff: { build: null, base: null, data: null, loading: false, failed: false } };
     mod.SCREENS.ai();
     await settle();
     assert.ok(sent.some((x) => x.url === '/v1/ai/screen-map?build=b1'), 'the map was asked for');
@@ -328,5 +330,54 @@ describe('the screen map (E3.1) LOADS the build’s map and sends a person’s m
     findByText(mod.SCREENS.ai(), 'Split Screen eeeeee').click();
     await settle();
     assert.ok(sent.some((x) => x.method === 'DELETE' && x.url === '/v1/ai/screen-map/merges/m1'));
+  });
+});
+
+describe('the map diff (E3.2) compares two builds of one app and aims an exploration at what changed', () => {
+  test('choosing a build to compare with asks for the diff, says what changed, and fills the Explore form with its words', async () => {
+    const sent: string[] = [];
+    const AIM = 'Spend your turns on what this build changed, and report what is wrong there: the screen you reach by tapping “Settings” (changed in this build).';
+    (globalThis as unknown as { fetch: unknown }).fetch = (url: string) => {
+      sent.push(String(url));
+      const u = String(url);
+      const body = u.startsWith('/v1/ai/screen-map/diff') ? {
+        build: 'b2', base: 'b1', appPackage: 'dev.mfarm.bench', runs: { build: 1, base: 2 },
+        same: ['aaaaaaaaaaaa'], changed: [{ screen: 'eeeeeeeeeeee', was: 'cccccccccccc', via: { from: 'aaaaaaaaaaaa', label: 'Settings' } }],
+        added: [], notReached: ['bbbbbbbbbbbb'], aim: AIM, note: 'This build has had fewer runs than the one it is compared with, so some screens may only not be visited yet.',
+      } : u.startsWith('/v1/ai/screen-map?') ? {
+        build: 'b2', appPackage: 'dev.mfarm.bench', runs: 1, moves: [], lanes: [], unreached: {}, merges: [],
+        screens: [{ screen: 'eeeeeeeeeeee', first: { runId: 'r', n: 1, screenshotUrl: null }, visits: 1, who: ['Layla'], reachedBy: 'Settings', taps: [], size: null, merged: [] }],
+      } : u.startsWith('/v1/ai/findings') ? { findings: [], groups: [] } : u.startsWith('/v1/ai/runs') ? { aiRuns: [] } : { aiPersonas: [] };
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+    };
+    fresh({ name: 'ai' });
+    mod.state.apps = [
+      { id: 'b1', packageName: 'dev.mfarm.bench', versionName: '1.0', platform: 'android' },
+      { id: 'b2', packageName: 'dev.mfarm.bench', versionName: '1.1', platform: 'android' },
+      { id: 'x9', packageName: 'com.other', versionName: '3.0', platform: 'android' },
+    ];
+    mod.state.route = { name: 'ai', id: null, lens: 'explore', intent: { build: 'b2' } };
+    mod.state.ai.personas = { items: [], loaded: false, loading: false };
+    mod.state.ai.explore = { form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
+      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [],
+      diff: { build: null, base: null, data: null, loading: false, failed: false } };
+    mod.SCREENS.ai();
+    await settle();
+    let tree = mod.SCREENS.ai();
+    const pick = findByText(tree, 'Choose a build of this app', 'select');
+    assert.doesNotMatch(textOf(pick), /com\.other/, 'only builds of this app are offered');
+    pick.value = 'b1';
+    pick.dispatch('change');
+    await settle();
+    assert.ok(sent.includes('/v1/ai/screen-map/diff?build=b2&base=b1'));
+    tree = mod.SCREENS.ai();
+    const text = textOf(tree);
+    assert.match(text, /1 changed, 0 new, 1 not reached, 1 the same\./);
+    assert.match(text, /Changed:\s+Screen eeeeee \(was Screen cccccc\) via “Settings”/);
+    assert.match(text, /fewer runs than the one it is compared with/);
+    assert.match(text, /\bchanged\b/);
+    findByText(tree, 'Explore what changed').click();
+    assert.deepEqual([mod.state.ai.explore.form.build, mod.state.ai.explore.form.focus], ['b2', AIM]);
   });
 });
