@@ -473,13 +473,17 @@ interface DriveContext {
 async function finishRun(
   orgId: string,
   runId: string,
-  fields: { status: string; stop_reason?: string | null; summary?: string | null; evidence?: string | null; score?: number | null; checks?: CheckResult[] | null },
+  fields: {
+    status: string; stop_reason?: string | null; summary?: string | null; evidence?: string | null; score?: number | null;
+    checks?: CheckResult[] | null; reproduced?: { answer: string; step: number | null } | null;
+  },
 ): Promise<void> {
   await withTenant(orgId, (c) => c.query(
-    `UPDATE ai_runs SET status = $3, stop_reason = $4, summary = $5, evidence = $6, score = $7, checks = $8::jsonb, ended_at = now()
+    `UPDATE ai_runs SET status = $3, stop_reason = $4, summary = $5, evidence = $6, score = $7, checks = $8::jsonb,
+            reproduced = $9, reproduced_step = $10, ended_at = now()
       WHERE org_id = $1 AND id = $2`,
     [orgId, runId, fields.status, fields.stop_reason ?? null, fields.summary ?? null, fields.evidence ?? null, fields.score ?? null,
-      fields.checks ? JSON.stringify(fields.checks) : null],
+      fields.checks ? JSON.stringify(fields.checks) : null, fields.reproduced?.answer ?? null, fields.reproduced?.step ?? null],
   ));
 }
 
@@ -864,7 +868,9 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
       await crossCheckBuild(orgId, buildId, run.id)
         .catch((err) => app.log.warn({ err, aiRun: run.id }, 'ai: the cross-persona checks failed'));
     }
-    await finishRun(orgId, run.id, { status: 'explored', stop_reason: outcome.reason, summary: outcome.summary, score: outcome.score });
+    await finishRun(orgId, run.id, {
+      status: 'explored', stop_reason: outcome.reason, summary: outcome.summary, score: outcome.score, reproduced: outcome.reproduced ?? null,
+    });
   } else if ('summary' in outcome) {
     await finishRun(orgId, run.id, { status: outcome.status, summary: outcome.summary, evidence: outcome.evidence,
       checks: outcome.checks ?? null });

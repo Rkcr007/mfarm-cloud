@@ -7842,6 +7842,22 @@ describe('the AI testing screen', () => {
     assert.match(tests, /guards 1/);
   });
 
+  test('each try at a report reads as a try with its answer, on its own step line (E4.2)', () => {
+    seed({ name: 'airun', id: 'p' });
+    const run = aiRun({ id: 'p', status: 'explored', mode: 'explore', brief: 'reproduce', prompt: 'The list empties after rotating.',
+      persona: { id: 'builtin:layla', name: 'Layla', settingsText: 'font 115%' }, reproduced: { answer: 'yes', step: 2 }, summary: 'Reproduced, on try 2 of 4.' });
+    mod.state.ai = aiState({ detail: { aiRun: run, fetchedAt: Date.now(), steps: [
+      { n: 1, phase: 'act', thought: null, action: { tool: 'record_try', input: { what: 'as written', happened: 'no', seen: 'The list' } },
+        result: 'recorded try 1 of 4', screenshotUrl: null, elementCount: 3, priceInr: 0.2, by: 'model', signals: null },
+      { n: 2, phase: 'act', thought: null, action: { tool: 'record_try', input: { what: 'rotated twice', happened: 'yes', seen: 'Empty' } },
+        result: 'recorded try 2 of 4', screenshotUrl: null, elementCount: 3, priceInr: 0.2, by: 'model', signals: null },
+    ] } });
+    const page = textOf(mod.SCREENS.airun());
+    assert.match(page, /Tried it — did not happen: “as written”/);
+    assert.match(page, /Tried it — it happens: “rotated twice”/);
+    assert.doesNotMatch(page, /record_try/, 'never the tool’s own name');
+  });
+
   test('a replay that stopped says why on its own step line, the owner seeing the app\'s words (E4.4)', () => {
     seed({ name: 'airun', id: 'r' });
     const run = aiRun({ id: 'r', status: 'passed', planVersion: 2, prompt: 'Log in' });

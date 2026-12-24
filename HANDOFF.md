@@ -6329,4 +6329,10 @@ when the feature is broken. See issues 37 and 38.
       is one problem on both builds (the change may have renamed the screen).
     - Console: the screen map's "compare with" now also shows a Compared-with card.
     - Farm check owed: the benchmark with and without its fixes, explored by personas (needs a model, #397).
+190. **E4.2: DOES IT HAPPEN ON THESE PHONES?** 2026-12-24. #414. Migration 085.
+    - A reproduce brief offers `record_try` (`ai/reproduce.ts`); each try is a step with its screenshot.
+    - The answer is code's: yes on the try that saw it, no only after the report + 3 variations, else
+      unclear; kept on `ai_runs.reproduced` / `reproduced_step`. The report is quoted as data.
+    - Console: a "Does it happen?" card on the build, one table per report.
+    - Farm check owed: a benchmark bug reproduced on the personas it should, not the others (model, #397).
 

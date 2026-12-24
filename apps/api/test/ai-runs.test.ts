@@ -2152,6 +2152,38 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     }
   });
 
+  test('one report, two personas: each one’s answer is code’s from its tries, kept on the run, and refused for any other brief (E4.2)', async () => {
+    await resetFleet();
+    await seedDevice(); await seedDevice(); await seedDevice();
+    await canExplore();
+    const up = await upload('dev.mfarm.ai.repro');
+    const buildId = (up.json() as { app: { id: string } }).app.id;
+    const report = 'The list empties after rotating the phone.';
+    const tryIt = (happened: string, what: string) => ({ tool: 'record_try', input: { what, happened, seen: 'Log in', why: 'tried' } });
+    // Layla sees it on her second try; Ravi says "no" twice, then ends: two noes are not a no.
+    scripts.set('You are Layla, on brief “reproduce”', [tryIt('no', 'as written'), tryIt('yes', 'rotated twice')]);
+    const layla = await startRun({ mode: 'explore', persona: 'builtin:layla', brief: 'reproduce', appId: buildId, prompt: report });
+    assert.equal(layla.status, 201, JSON.stringify(layla.body));
+    const l = await settleDoingActions(layla.body.aiRun.id);
+    assert.equal(l.aiRun.status, 'explored', JSON.stringify(l.aiRun));
+    const lSteps = l.steps as Array<{ n: number; action: { tool: string; input: Record<string, unknown> } | null; result: string }>;
+    const yes = lSteps.find((x) => x.action?.tool === 'record_try' && x.action.input.happened === 'yes')!;
+    assert.deepEqual(l.aiRun.reproduced, { answer: 'yes', step: yes.n });
+    assert.match(String(l.aiRun.summary), /Reproduced, on try 2 of 4/);
+    assert.equal(yes.result, 'recorded try 2 of 4');
+
+    scripts.set('You are Ravi, on brief “reproduce”', [tryIt('no', 'as written'), tryIt('no', 'slowly'),
+      { tool: 'end_exploration', input: { summary: 'Never happened.', score: 8, why: 'done' } }]);
+    const ravi = await settleDoingActions((await startRun({ mode: 'explore', persona: 'builtin:ravi', brief: 'reproduce', appId: buildId, prompt: report })).body.aiRun.id);
+    assert.equal(ravi.aiRun.reproduced.answer, 'unclear');
+
+    // Any other brief has no answer, and the database refuses one.
+    scripts.set('You are Layla, on brief “explore”', [{ tool: 'end_exploration', input: { summary: 'Fine.', score: 7, why: 'done' } }]);
+    const plain = await settleDoingActions((await startRun({ mode: 'explore', persona: 'builtin:layla', appId: buildId })).body.aiRun.id);
+    assert.equal(plain.aiRun.reproduced, null);
+    await assert.rejects(withSystem((c) => c.query(`UPDATE ai_runs SET reproduced = 'yes' WHERE id = $1`, [plain.aiRun.id])), /ai_runs_reproduced_is_reproduce/);
+  });
+
   test('an exploration starts set up: permissions, a file, the sign-in replayed with no AI, a deep link — and a stuck sign-in stops it before the persona (E4.5)', async () => {
     await resetFleet();
     await seedDevice(); await seedDevice(); await seedDevice();

@@ -14,6 +14,9 @@ import {
   END_EXPLORATION_TOOL, REPORT_ISSUE_TOOL, SEVERITIES, exploreSystemPrompt, type ExploreSpec, type Severity,
 } from './explore.ts';
 import { gradeFinding, type Graded } from './findings.ts';
+import {
+  MAX_TRIES, RECORD_TRY_TOOL, decidingStep, isReproduced, reproDone, reproVerdict, reproWords, type ReproTry, type Reproduced,
+} from './reproduce.ts';
 
 /**
  * THE AI RUN LOOP — observe, decide, act, record (ADR-0043, capabilities C2 and C3).
@@ -241,7 +244,11 @@ export type AgentOutcome =
    * An exploration's end (ADR-0064, E2.3): never a verdict. `score` is the persona's, when it ended the
    * run itself with `end_exploration`; `reason` says what ended it otherwise (the turn budget, the loop rule).
    */
-  | { status: 'explored'; summary: string; score: number | null; reason: StopReason | null; findings: number; steps: number };
+  | {
+    status: 'explored'; summary: string; score: number | null; reason: StopReason | null; findings: number; steps: number;
+    /** A reproduce brief's answer (E4.2), decided by code from its tries, and the step that decided it. */
+    reproduced?: { answer: Reproduced; step: number | null };
+  };
 
 /** What ends an exploration as `explored`, with what it found, rather than as an error. */
 const EXPLORE_ENDS: ReadonlySet<StopReason> = new Set(['step_cap', 'looped', 'no_action']);
@@ -440,11 +447,12 @@ function withRisk(t: Anthropic.Beta.BetaTool): Anthropic.Beta.BetaTool {
  * The tools a model is offered: `fill_form` too when it cannot write several tool calls an answer, and
  * under an action policy each with a `risk` (ADR-0060).
  */
-export function agentTools(parallel: boolean, guarded = false, explore = false): Anthropic.Beta.BetaTool[] {
+export function agentTools(parallel: boolean, guarded = false, explore = false, reproduce = false): Anthropic.Beta.BetaTool[] {
   if (parallel && !guarded && !explore) return AGENT_TOOLS;
   const finish = AGENT_TOOLS.length - 1;
   const acting = [...AGENT_TOOLS.slice(0, finish), ...(parallel ? [] : [FILL_FORM_TOOL])];
-  const ends = explore ? [REPORT_ISSUE_TOOL, END_EXPLORATION_TOOL] : [AGENT_TOOLS[finish]!];
+  const ends = explore
+    ? [REPORT_ISSUE_TOOL, ...(reproduce ? [RECORD_TRY_TOOL] : []), END_EXPLORATION_TOOL] : [AGENT_TOOLS[finish]!];
   return [...(guarded ? acting.map(withRisk) : acting), ...ends];
 }
 
@@ -549,6 +557,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
   const timing: AgentTiming = { ...DEFAULT_TIMING, ...opts.timing };
   const parallel = opts.parallelTools ?? true;
   const explore = opts.explore ?? null;
+  const reproducing = explore?.brief === 'reproduce';
   const system = explore
     ? exploreSystemPrompt(device.platform, explore, secretNamesIn(task), parallel, !!opts.guard)
     : systemPrompt(device.platform, opts.profile, secretNamesIn(task), parallel, !!opts.guard);
@@ -670,10 +679,14 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
   let reported = false;
   /** Turns in a row whose actions left the element list exactly as it was: three make a finding `stuck`. */
   let fruitless = 0;
+  /** Reproduce (E4.2): each try the persona recorded, in order. */
+  const tries: ReproTry[] = [];
+  const answer = (): { reproduced?: { answer: Reproduced; step: number | null } } =>
+    (reproducing ? { reproduced: { answer: reproVerdict(tries), step: decidingStep(tries) } } : {});
 
   const stop = (reason: StopReason, message: string): AgentOutcome =>
     explore && EXPLORE_ENDS.has(reason)
-      ? { status: 'explored', summary: message, score: null, reason, findings: findings.length, steps: n }
+      ? { status: 'explored', summary: message, score: null, reason, findings: findings.length, steps: n, ...answer() }
       : { status: reason === 'cancelled' ? 'cancelled' : 'error', reason, message, steps: n };
   const record = (s: Omit<StepRecord, 'n'>): Promise<void> => sink.record({ ...s, n: ++n });
 
@@ -700,7 +713,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
         max_tokens: 16000,
         system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
         ...(withTools
-          ? { tools: agentTools(parallel, !!opts.guard, !!explore), tool_choice: { type: 'auto', disable_parallel_tool_use: !parallel } }
+          ? { tools: agentTools(parallel, !!opts.guard, !!explore, reproducing), tool_choice: { type: 'auto', disable_parallel_tool_use: !parallel } }
           : {}),
         thinking: { type: 'adaptive' },
         output_config: { effort: spec.effort },
@@ -1000,6 +1013,12 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
             + findings.map((f, i) => `${i + 1}. [${f.severity}] ${f.title} (step ${f.step})`).join('\n')
           : 'You have reported no problems yet.')
         : null,
+      reproducing
+        ? (tries.length
+          ? `TRIES SO FAR (${tries.length} of ${MAX_TRIES}): ${tries.map((t, i) => `${i + 1}. ${t.happened} (step ${t.step})`).join('; ')}. `
+            + `Next: try ${tries.length + 1}, a variation you have not tried.`
+          : `No try recorded yet. Try 1 of ${MAX_TRIES}: do what the report describes, then call record_try.`)
+        : null,
       plan ? `YOUR PLAN:\n${plan}` : null,
       history.length
         ? `STEPS SO FAR (${calls} of at most ${cap} turns used):\n${historyText(history)}`
@@ -1054,7 +1073,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
 
       // EXPLORE'S OWN TOOLS. Neither touches the phone, so neither is classified or reads the screen
       // again: a finding belongs to the screen the model decided on, the one it says it sees.
-      if (explore && (use.name === 'report_issue' || use.name === 'end_exploration')) {
+      if (explore && (use.name === 'report_issue' || use.name === 'end_exploration' || (reproducing && use.name === 'record_try'))) {
         let result: string;
         let outcome: AgentOutcome | null = null;
         let line: string;
@@ -1078,12 +1097,28 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
             );
           }
           line = `${n + 1}. report_issue [${severity}] “${title}” → ${result}`;
+        } else if (use.name === 'record_try') {
+          // The answer is code's (E4.2): a try says what this screen shows, and the tries decide.
+          const happened = isReproduced(input.happened) ? input.happened : null;
+          if (!happened || !String(input.what ?? '').trim()) {
+            result = 'refused: a try needs what you did and whether it happened (yes, no or unclear)';
+          } else {
+            tries.push({ step: n + 1, happened });
+            result = `recorded try ${tries.length} of ${MAX_TRIES}`;
+            if (reproDone(tries)) {
+              outcome = {
+                status: 'explored', summary: reproWords(tries), score: null, reason: null,
+                findings: findings.length, steps: n + 1, ...answer(),
+              };
+            }
+          }
+          line = `${n + 1}. record_try [${happened ?? '?'}] “${hide(String(input.what ?? '')).slice(0, 120)}” → ${result}`;
         } else {
           const score = Number(input.score);
           outcome = {
             status: 'explored', summary: hide(String(input.summary ?? '')).slice(0, 4000),
             score: Number.isInteger(score) && score >= 1 && score <= 10 ? score : null,
-            reason: null, findings: findings.length, steps: n + 1,
+            reason: null, findings: findings.length, steps: n + 1, ...answer(),
           };
           result = 'explored';
           line = `${n + 1}. end_exploration → explored`;

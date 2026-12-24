@@ -66,12 +66,13 @@ interface RunRow {
   mission_id: string | null;
   mode: string; brief: string | null; persona: { id?: string; name?: string; settingsText?: string } | null;
   score: number | null; finding_count: number; stall_calls: number | null; model_calls: number | null;
+  reproduced: string | null; reproduced_step: number | null;
 }
 
 const RUN_COLUMNS = `r.id, r.prompt, r.profile, r.platform, r.region, r.app_ref, r.step_cap, r.status,
   r.stop_reason, r.summary, r.evidence, r.model, r.session_id, r.run_id, r.steps, r.cost_inr,
   r.created_at, r.started_at, r.ended_at, r.cancel_requested_at, u.email AS created_by_email,
-  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, r.stall_calls, r.checks, r.setup,
+  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, r.stall_calls, r.checks, r.setup, r.reproduced, r.reproduced_step,
   CASE WHEN r.mode = 'crawl' THEN (SELECT count(*)::int FROM ai_steps st WHERE st.ai_run_id = r.id AND st.input_tokens > 0) END AS model_calls,
   (SELECT count(*)::int FROM ai_findings f WHERE f.ai_run_id = r.id) AS finding_count, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
   (SELECT p.version FROM ai_test_plans p WHERE p.id = r.plan_id) AS plan_version`;
@@ -132,6 +133,11 @@ function runJson(r: RunRow) {
     score: r.score,
     /** Findings an exploration reported (E2.4); 0 for a task. */
     findings: r.finding_count ?? 0,
+    /**
+     * A reproduce brief's answer (E4.2): yes, no or unclear, decided by code from the persona's tries,
+     * and the step whose screen decided it. Null for every other run, and while one runs.
+     */
+    reproduced: r.reproduced ? { answer: r.reproduced, step: r.reproduced_step } : null,
   };
 }
 

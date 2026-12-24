@@ -50,7 +50,7 @@ export interface ScreenMap {
 }
 
 /** Steps that describe the screen rather than move on it: a finding, the end, a verdict, a plan. */
-const NOT_A_MOVE = new Set(['report_issue', 'end_exploration', 'finish', 'replay_stopped', 'setup']);
+const NOT_A_MOVE = new Set(['report_issue', 'end_exploration', 'finish', 'replay_stopped', 'setup', 'record_try']);
 const TOUCHES = new Set(['tap_element', 'tap_point', 'type_text']);
 
 const nameOf = (t: MapStep['target']) => (t ? t.text || t.label || t.id || null : null);

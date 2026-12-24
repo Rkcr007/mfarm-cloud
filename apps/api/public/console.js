@@ -12882,6 +12882,9 @@ function aiActionText(action, failed = false) {
     case 'report_issue': return said(`Reported${i.severity ? ` (${i.severity})` : ''}: “${String(i.title ?? '').slice(0, 120)}”`,
       `Tried to report “${String(i.title ?? '').slice(0, 120)}”`);
     case 'end_exploration': return `Ended the exploration${Number.isInteger(i.score) ? ` — ${i.score}/10` : ''}`;
+    // One try at a reported problem (E4.2), in the persona's words.
+    case 'record_try': return said(`Tried it${i.happened ? ` — ${AI_REPRODUCED[i.happened]?.[0] || i.happened}` : ''}: “${String(i.what ?? '').slice(0, 120)}”`,
+      `Tried to record a try: “${String(i.what ?? '').slice(0, 120)}”`);
     // What was done to the phone before the first step (E4.5).
     case 'setup': return i.permissions ? `Set up: granted ${i.permissions.map((p) => String(p).replace('android.permission.', '')).join(', ')}`
       : i.file ? `Set up: put ${i.file} in Download` : i.deepLink ? `Set up: opened ${i.deepLink}` : i.test ? 'Set up: signed in with a saved test, no AI' : 'Set up';
@@ -13666,6 +13669,49 @@ function aiExploreMatrix(build) {
         h('td', { class: 'caption', text: r.status === 'explored' ? (r.summary || '') : r.status === 'error' || r.status === 'cancelled' ? aiStopText(r) : '' }))))));
 }
 
+/** A reproduce brief's answer (E4.2): words and the pill's tone. A problem that happens is the bad news. */
+const AI_REPRODUCED = {
+  yes: ['it happens', 'bad'],
+  no: ['did not happen', 'ok'],
+  unclear: ['unclear', 'warn'],
+};
+
+/**
+ * DOES IT HAPPEN ON THESE PHONES? (E4.2): every report reproduced on the build, one table each — the
+ * personas down the side, each one's answer, decided by code from its tries, and the step whose screen
+ * decided it. `no` only after the report as written and three variations of it.
+ */
+export function aiReproduceCard(build) {
+  const runs = state.ai.runs.filter((r) => r.mode === 'explore' && r.brief === 'reproduce' && r.appRef === build);
+  if (!runs.length) return null;
+  const reports = new Map();
+  for (const r of runs) {
+    const key = String(r.prompt || '').trim();
+    if (!reports.has(key)) reports.set(key, []);
+    reports.get(key).push(r);
+  }
+  return card('Does it happen?', {},
+    h('p', { class: 'caption', text: 'Each report, tried by each persona on its own phone: the report as written, then up to three '
+      + 'variations. “Did not happen” means all four were tried.' }),
+    [...reports].map(([report, rs]) => {
+      const answered = rs.filter((r) => r.reproduced);
+      const yes = answered.filter((r) => r.reproduced.answer === 'yes').length;
+      return h('div', { class: 'stack tight mt-md' },
+        h('p', { class: 'caption' }, h('span', { class: 'micro', text: 'Report ' }), `“${report.slice(0, 240)}${report.length > 240 ? '…' : ''}”`),
+        h('p', { class: 'caption', text: answered.length ? `Happens on ${yes} of ${answered.length} phone${answered.length === 1 ? '' : 's'}.` : 'No answer yet.' }),
+        h('table', { class: 'table' },
+          h('thead', {}, h('tr', {}, ['Persona', 'Answer', 'Seen on'].map((t) => h('th', { text: t })))),
+          h('tbody', {}, rs.map((r) => {
+            const a = r.reproduced;
+            const [words, tone] = a ? AI_REPRODUCED[a.answer] || [a.answer, ''] : [r.status === 'running' || r.status === 'queued' ? 'trying…' : aiStopText(r) || r.status, ''];
+            return h('tr', {},
+              h('td', {}, h('strong', { text: r.persona?.name || 'Persona' }), r.persona?.settingsText ? h('div', { class: 'caption mono', text: r.persona.settingsText }) : null),
+              h('td', {}, a ? pill(words, tone) : h('span', { class: 'caption', text: words })),
+              h('td', {}, a?.step ? h('a', { href: `#/ai/${r.id}?step=${a.step}`, text: `step ${a.step}` }) : h('a', { href: `#/ai/${r.id}`, class: 'caption', text: 'the run' })));
+          }))));
+    }));
+}
+
 function aiEvidenceChip(f) {
   const [words, tone] = AI_EVIDENCE[f.evidence] || [f.evidence, ''];
   return pill(words, tone, { dot: f.evidence !== 'none' && f.evidence !== 'screenshot', title: f.evidenceDetail || null });
@@ -13780,6 +13826,7 @@ function aiExploreSection(off) {
   return h('div', { class: 'stack' },
     aiExploreStart(off),
     build ? aiExploreMatrix(build) : null,
+    build ? aiReproduceCard(build) : null,
     build ? aiCompareCard(build) : null,
     build ? aiExploreFindings(build) : null,
     build ? aiScreenMapCard(build) : null);
