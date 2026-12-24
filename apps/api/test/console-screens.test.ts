@@ -7835,7 +7835,7 @@ describe('the AI testing screen', () => {
 
     tree = mod.SCREENS.airun();
     findByText(tree, 'Run again').click();
-    assert.equal(location.hash, '#/ai/explore');
+    assert.equal((globalThis as any).location.hash, '#/ai/explore');
     assert.deepEqual(
       (({ build, personas, brief, focus }) => ({ build, personas, brief, focus }))(mod.state.ai.explore.form),
       { build: 'app-1', personas: ['builtin:layla'], brief: 'reproduce', focus: 'The list empties after rotating.' });

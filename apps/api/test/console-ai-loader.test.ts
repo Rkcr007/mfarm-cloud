@@ -258,7 +258,7 @@ describe('AI Explore (E2.5): the lens LOADS what it shows', () => {
       ['/v1/ai/runs', 'explore', 'builtin:layla', 'reproduce', 'b1', 'The list empties after rotating.'],
       ['/v1/ai/runs', 'explore', 'builtin:ravi', 'reproduce', 'b1', 'The list empties after rotating.'],
     ]);
-    assert.equal(location.hash, '#/ai/explore?build=b1');
+    assert.equal((globalThis as any).location.hash, '#/ai/explore?build=b1');
   });
 
   test('a finding’s link opens its run ON its step', async () => {
