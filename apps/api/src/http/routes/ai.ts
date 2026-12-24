@@ -26,6 +26,7 @@ import { latestPlan, writePlan } from '../../ai/plan-store.ts';
 import { BRIEFS, BRIEFS_WITH_FOCUS, defaultExplorePrompt, isBrief, type Brief } from '../../ai/explore.ts';
 import { BUILT_IN_PERSONAS, personaJson } from '../../ai/personas.ts';
 import { BENCH_APP, benchScore } from '../../ai/bench.ts';
+import { explorerFingerprint } from '../../ai/prompt-fingerprint.ts';
 import { resolvePersona } from './ai-personas.ts';
 import { byEvidence, groupFindings } from '../../ai/findings.ts';
 import { CRAWL_MAX_STALL_CALLS, CRAWL_MAX_STEPS, CRAWL_PROMPT, CRAWL_STALL_CALLS } from '../../ai/crawl.ts';
@@ -386,6 +387,8 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
     const findings = rows.map((f) => ({ id: f.id, run: f.ai_run_id, title: f.title, expected: f.expected, actual: f.actual }));
     return {
       build, app: pkg, ...benchScore(findings),
+      // Which prompt and model this score is of (E5.3): `deploy/bench-gate.mjs` refuses a score of another prompt.
+      promptFingerprint: explorerFingerprint(), model: opts.aiModelId ?? cfg.aiModel,
       // The screen is not checked here: a finding knows its screen by signature, the key by title.
       screenChecked: false,
       runs: runs.map((r) => {

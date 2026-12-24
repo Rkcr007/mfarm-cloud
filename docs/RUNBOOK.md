@@ -763,6 +763,40 @@ and the reason "AI runs are not switched on for this farm: it has no model key".
 retried (30 s, doubling, five attempts), so the mission ends `error` after about eight minutes, as a
 smoke mission does. Seen on the farm, 2026-12-24.
 
+## The benchmark gate (AI Explore E5.3)
+
+A change to the explorer's prompt or model may not find fewer of the benchmark's planted bugs
+(`bench/android`) than the one before it. The gate has two halves:
+
+- **In CI.** `bench-gate.test.ts` hashes what the explorer is told: its system prompts, every brief,
+  the tools and their schemas, and the limits of a run. The test fails when that hash is not the one
+  in `bench/baseline.json`. After a deliberate change, run
+  `npm run -s bench:fingerprint -w apps/api` and commit the file. A score measured on the old prompt
+  stays in it, marked `"stale": true`.
+- **On the farm, after the deploy.** The farm can only measure the prompt it runs, so this half comes
+  after the merge. Explore a build of the benchmark app with the usual personas, then:
+
+```bash
+curl -s -H "authorization: Bearer $MFARM_KEY" "https://farm.mfarm.app/v1/ai/bench?build=$BUILD_ID" > bench.json
+node deploy/bench-gate.mjs bench.json            # PASS or REFUSED, and why
+node deploy/bench-gate.mjs bench.json --record   # on PASS, writes bench/baseline.json: commit it
+```
+
+The gate refuses a score when:
+
+- the farm ran another prompt (`promptFingerprint` in the answer). Measure the deployed commit.
+- recall dropped (`--allow-drop N` lets N planted bugs go).
+- findings that match no planted bug grew by more than 2 (`--allow-noise N`). They may be real bugs
+  nobody planted or false findings, so read them first.
+- the answer key changed size.
+- the runs found nothing at all.
+
+A REFUSED score means the change made the explorer worse: revert it. The model the score was
+measured on is recorded beside it. A model change keeps the hash and is judged by the same rule.
+
+Until a model key is set (#397), the baseline holds the hash and no score. The first measured score
+is always recorded.
+
 ## Decide a risky action: the approval queue (ADR-0060)
 
 An agent run with an action policy (an MFarm Arc mission) classifies every action before it reaches

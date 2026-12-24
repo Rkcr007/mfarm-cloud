@@ -46,3 +46,10 @@ node deploy/bench-score.mjs findings.json
 A finding matches a bug when its title or text matches one of the bug's `match` expressions and,
 when both name a screen, it was on that screen. The output gives recall, what found each bug, what
 was missed, and the findings that match nothing planted, for a person to read.
+
+## Gate
+
+`bench/baseline.json` holds the last score the farm measured and the fingerprint of the explorer's
+prompt it was measured on. A prompt or model change may not lower it: `deploy/bench-gate.mjs` reads
+the farm's `GET /v1/ai/bench` and records a new score only if it is no worse (RUNBOOK, "The benchmark
+gate").

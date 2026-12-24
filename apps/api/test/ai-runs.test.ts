@@ -58,6 +58,7 @@ import { buildApk } from './fixtures/apk.ts';
 import { seal, vaultKey } from '../src/ai/vault.ts';
 import { decodePng, encodePng } from '../src/ai/png-cover.ts';
 import { tickMissions } from '../src/missions/engine.ts';
+import { explorerFingerprint } from '../src/ai/prompt-fingerprint.ts';
 import { MISSION_STAGES } from '../src/missions/kinds.ts';
 import { startDueSchedules } from '../src/missions/schedule.ts';
 
@@ -2404,6 +2405,9 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.ok(!b.missed.some((m: { bug: string }) => m.bug === 'B01'));
     assert.ok(b.unmatched.length >= 1, 'the logo finding matched nothing planted');
     assert.equal(b.screenChecked, false);
+    // The score says which prompt it is of, so the gate can refuse a score of another one (E5.3).
+    assert.equal(b.promptFingerprint, explorerFingerprint());
+    assert.equal(typeof b.model, 'string');
     const mine = b.runs.find((r: { aiRunId: string }) => r.aiRunId === run.aiRun.id);
     assert.deepEqual([mine.persona, mine.found >= 1], ['Layla', true]);
     // Another app has no key; another org's build is not found.
