@@ -1892,3 +1892,120 @@ describe('a build smoke mission (MFarm Arc P1-2, ADR-0056/0058): its runs are re
     await app.inject({ method: 'POST', url: `/v1/missions/${person.json().mission.id}/cancel`, headers: auth(keyA) });
   });
 });
+
+describe('an exploration (AI Explore E2.3): a persona with a brief, findings and a score, never a verdict', () => {
+  const upload = (pkg: string) => app.inject({
+    method: 'POST', url: '/v1/apps?filename=app.apk',
+    headers: { ...auth(keyA), 'content-type': 'application/vnd.android.package-archive' },
+    payload: buildApk({ packageName: pkg, versionName: `5.${Date.now()}` }),
+  });
+  /** No worker in this file: the device can install and take settings, and a pending action is reported done. */
+  const canExplore = () => withSystem((c) => c.query(
+    `UPDATE devices SET capabilities = capabilities || '["app-install","device-settings"]'::jsonb WHERE host_id = $1`, [hostId]));
+  async function settleDoingActions(id: string) {
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      await withSystem((c) => c.query(
+        `UPDATE app_actions SET state = 'DONE', finished_at = now() WHERE org_id = $1 AND state = 'PENDING'`, [orgA]));
+      const body = (await app.inject({ method: 'GET', url: `/v1/ai/runs/${id}`, headers: auth(keyA) })).json();
+      if (!['queued', 'running'].includes(body.aiRun.status)) return body;
+      if (Date.now() > deadline) throw new Error(`exploration ${id} never settled (still ${body.aiRun.status})`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+
+  test('what an exploration needs is said in words, and nothing is queued without it', async () => {
+    await resetFleet();
+    const before = await runCount();
+    const up = await upload('dev.mfarm.ai.explore.refuse');
+    const appId = (up.json() as { app: { id: string } }).app.id;
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ mode: 'explore', persona: 'builtin:layla' }, /needs the app to explore/],
+      [{ mode: 'explore', appId, platform: 'ios', persona: 'builtin:layla' }, /runs on Android/],
+      [{ mode: 'explore', appId }, /needs a persona/],
+      [{ mode: 'explore', appId, persona: 'builtin:nobody' }, /No persona "builtin:nobody"/],
+      [{ mode: 'explore', appId, persona: randomUUID() }, /No persona/],
+      [{ mode: 'explore', appId, persona: 'builtin:layla', brief: 'feature' }, /feature brief needs the feature/],
+      [{ mode: 'explore', appId, persona: 'builtin:layla', brief: 'reproduce' }, /reproduce brief needs the report/],
+      [{ prompt: 'Log in', persona: 'builtin:layla' }, /send mode "explore"/],
+      [{ mode: 'task' }, /prompt is empty/],
+    ];
+    for (const [body, words] of cases) {
+      const r = await startRun(body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.match(String((r.body as unknown as { error?: { message?: string } }).error?.message), words, JSON.stringify(body));
+    }
+    assert.equal(await runCount(), before);
+  });
+
+  test('Layla explores: the phone is set up as her, her finding is a step, and the run ends explored with her score', async () => {
+    await resetFleet();
+    await canExplore();
+    const up = await upload('dev.mfarm.ai.explore');
+    assert.equal(up.statusCode, 201, up.body);
+    const appId = (up.json() as { app: { id: string } }).app.id;
+    scripts.set('You are Layla, on brief “explore”', [
+      { tools: [
+        { tool: 'tap_element', input: { index: 1, why: 'open the form', risk: 'navigate' } },
+        { tool: 'report_issue', input: { title: 'Title is in English', severity: 'major', expected: 'Arabic', actual: '“Log in”', why: 'seen' } },
+      ] },
+      { tool: 'end_exploration', input: { summary: 'Most of it was in English.', score: 4, why: 'done' } },
+    ]);
+    const r = await startRun({ mode: 'explore', persona: 'builtin:layla', appId });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const queued = r.body.aiRun as unknown as { mode: string; brief: string; stepCap: number; prompt: string; persona: { id: string; name: string; settingsText: string } };
+    assert.equal(queued.mode, 'explore');
+    assert.equal(queued.brief, 'explore');
+    assert.equal(queued.stepCap, 30, 'an exploration’s own budget');
+    assert.equal(queued.prompt, 'Explore the app as Layla.');
+    assert.deepEqual([queued.persona.id, queued.persona.name], ['builtin:layla', 'Layla']);
+    assert.match(queued.persona.settingsText, /ar-EG/);
+
+    const done = await settleDoingActions(r.body.aiRun.id);
+    assert.equal(done.aiRun.status, 'explored', JSON.stringify(done.aiRun));
+    assert.equal(done.aiRun.score, 4);
+    assert.equal(done.aiRun.stopReason, null);
+    assert.equal(done.aiRun.summary, 'Most of it was in English.');
+    const steps = done.steps as Array<{ action: { tool: string; policy?: { class: string } } | null; result: string }>;
+    assert.deepEqual(steps.map((s) => [s.action?.tool, s.result]), [
+      ['tap_element', 'ok'], ['report_issue', 'reported'], ['end_exploration', 'explored'],
+    ]);
+    // UNDER THE ACTION POLICY: the tap was classified; the report touched nothing and was not.
+    assert.equal(steps[0]!.action!.policy?.class, 'navigate');
+    assert.equal(steps[1]!.action!.policy, undefined);
+    // The persona's phone: a settings action with her settings, before the session.
+    const settings = await withSystem(async (c) => (await c.query(
+      `SELECT settings FROM app_actions WHERE org_id = $1 AND kind = 'settings'`, [orgA])).rows.map((x) => x.settings));
+    assert.equal(settings.length, 1);
+    assert.equal(settings[0].locale, 'ar-EG');
+    // Her prompt was the exploration's, not a task's.
+    const system = (calls.find((p) => JSON.stringify(p.messages).includes('You are Layla'))!.system as Array<{ text: string }>)[0]!.text;
+    assert.match(system, /WHO YOU ARE: Layla\./);
+    // NO VERDICT ON THE SESSION: an exploration never passes or fails it.
+    const results = (await app.inject({ method: 'GET', url: `/v1/sessions/${done.aiRun.sessionId}/results`, headers: auth(keyA) })).json();
+    assert.deepEqual(results.results ?? [], [], JSON.stringify(results));
+  });
+
+  test('a map brief gets twice the budget, a caller’s cap never more than a map’s, and the person’s words are kept', async () => {
+    await resetFleet();
+    await seedDevice(); // two runs, and no worker here to bring a released device back
+    await canExplore();
+    const up = await upload('dev.mfarm.ai.explore.map');
+    const appId = (up.json() as { app: { id: string } }).app.id;
+    // Each ends at once, so the runner is left holding nothing when the file closes.
+    scripts.set('You are Olga, on brief “map”', [{ tool: 'end_exploration', input: { summary: 'Seen.', score: 8, why: 'done' } }]);
+    scripts.set('You are Olga, on brief “explore”', [{ tool: 'end_exploration', input: { summary: 'Seen.', score: 9, why: 'done' } }]);
+    const map = await startRun({ mode: 'explore', persona: 'builtin:olga', brief: 'map', appId });
+    assert.equal(map.status, 201, JSON.stringify(map.body));
+    assert.equal((map.body.aiRun as unknown as { stepCap: number }).stepCap, 60);
+    const big = await startRun({ mode: 'explore', persona: 'builtin:olga', appId, stepCap: 200, prompt: 'Look at the settings screens.' });
+    assert.equal((big.body.aiRun as unknown as { stepCap: number; prompt: string }).stepCap, 60);
+    assert.equal((big.body.aiRun as unknown as { prompt: string }).prompt, 'Look at the settings screens.');
+    const ended = [await settleDoingActions(map.body.aiRun.id), await settleDoingActions(big.body.aiRun.id)];
+    assert.deepEqual(ended.map((d) => [d.aiRun.status, d.aiRun.score]), [['explored', 8], ['explored', 9]]);
+    // The person's words reach the model as theirs; the default sentence never does.
+    const said = calls.map((p) => (p.system as Array<{ text: string }> | undefined)?.[0]?.text ?? '').filter((t) => t.includes('Olga'));
+    assert.ok(said.some((t) => /What the person who started this run said: Look at the settings screens\./.test(t)));
+    assert.ok(said.every((t) => !/said: Explore the app as/.test(t)));
+  });
+});

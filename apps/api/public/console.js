@@ -12719,7 +12719,7 @@ async function loadTunnels() {
 const AI_ACTIVE = new Set(['queued', 'running']);
 
 /** The list's filters. "No verdict" is `error` AND `cancelled`: neither says anything about the app. */
-const AI_FILTERS = [['all', 'All'], ['active', 'In progress'], ['passed', 'Passed'], ['failed', 'Failed'], ['error', 'No verdict']];
+const AI_FILTERS = [['all', 'All'], ['active', 'In progress'], ['passed', 'Passed'], ['failed', 'Failed'], ['explored', 'Explored'], ['error', 'No verdict']];
 function aiFilterMatches(k, r) {
   if (k === 'active') return AI_ACTIVE.has(r.status);
   if (k === 'error') return r.status === 'error' || r.status === 'cancelled';
@@ -12738,6 +12738,12 @@ function aiStatusPill(r) {
   // verdict on the APP; error is that no verdict was reached. Different words, different colours.
   if (r.status === 'error') return pill('no verdict', 'warn', { title: aiStopText(r) });
   if (r.status === 'cancelled') return pill('cancelled', '', { dot: false });
+  // An exploration never passes or fails (E2.3): it ends with what it found, and the persona's score.
+  if (r.status === 'explored') {
+    return pill(r.score ? `explored · ${r.score}/10` : 'explored', '', {
+      title: [r.persona?.name ? `Explored as ${r.persona.name}` : 'Explored', r.stopReason ? aiStopText(r) : null].filter(Boolean).join('. '),
+    });
+  }
   if (r.status === 'running') return pill(r.cancelRequested ? 'stopping' : 'running', 'ok', { live: true });
   return pill('queued', '', { live: true });
 }
@@ -12748,7 +12754,7 @@ function aiStopText(r) {
   if (r.stopReason === 'model_error' && aiRateLimited(r.summary)) return 'The AI model provider\u2019s usage limit was reached.';
   return ({
     budget: 'Stopped: the monthly AI budget would have been exceeded by the next step.',
-    step_cap: `Stopped after ${r.stepCap} AI turns without reaching a verdict.`,
+    step_cap: r.status === 'explored' ? `Ended when its ${r.stepCap} AI turns ran out.` : `Stopped after ${r.stepCap} AI turns without reaching a verdict.`,
     no_action: 'The agent stopped choosing actions.',
     looped: 'Stopped: twelve turns in a row showed nothing this run had not already seen.',
     model_refused: 'The model declined this task.',
@@ -12844,6 +12850,9 @@ function aiActionText(action, failed = false) {
     case 'launch_app': return said(`Opened ${i.app_id}`, `Tried to open ${i.app_id}`);
     case 'wait': return `Waited ${i.seconds}s`;
     case 'finish': return i.passed ? 'Concluded: passed' : 'Concluded: failed';
+    case 'report_issue': return said(`Reported${i.severity ? ` (${i.severity})` : ''}: “${String(i.title ?? '').slice(0, 120)}”`,
+      `Tried to report “${String(i.title ?? '').slice(0, 120)}”`);
+    case 'end_exploration': return `Ended the exploration${Number.isInteger(i.score) ? ` — ${i.score}/10` : ''}`;
     default: return action.tool;
   }
 }

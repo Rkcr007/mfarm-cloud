@@ -11,6 +11,8 @@ import { aiParallelTools, aiProviderConfig, aiStrongModelId, configuredSlots, en
 import { aiRunNames, redact, secretsIn } from './secrets.ts';
 import { runAgent, type ActionGuard, type AgentOutcome, type AgentTiming, type Device, type DeviceKey, type Model, type Sink, type StopReason } from './agent.ts';
 import { policyGuard } from './guard.ts';
+import { defaultExplorePrompt, isBrief } from './explore.ts';
+import { COLOUR_FILTERS, type ColourFilter } from './personas.ts';
 import { approvalTiming } from './approvals.ts';
 import { loadRunSecrets } from './secret-store.ts';
 import { hasRouteSql, keepRoute, latestPlan } from './plan-store.ts';
@@ -86,6 +88,11 @@ export interface ClaimedRun {
   ai_test_id: string | null;
   /** The mission that queued it (migration 075). Its actions go through the action policy (ADR-0060). */
   mission_id: string | null;
+  /** `explore` (E2.3, migration 079): a persona with a brief, ending in findings and a score. */
+  mode?: 'task' | 'explore';
+  brief?: string | null;
+  /** The persona as it was when the run was queued (`personaJson`). */
+  persona?: { name?: string; about?: string; goal?: string; settings?: Record<string, unknown>; colourFilter?: unknown } | null;
 }
 
 export function startAiRunner(app: FastifyInstance, opts: AiRunnerOptions): void {
@@ -241,7 +248,8 @@ async function claimNext(replayableOnly = false): Promise<ClaimedRun | null> {
         WHERE id = (SELECT id FROM ai_runs r WHERE status = 'queued'
                        ${replayableOnly ? `AND ${hasRouteSql('r')}` : ''}
                      ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
-        RETURNING id, org_id, prompt, profile, platform, region, app_ref, step_cap, ai_test_id, mission_id`,
+        RETURNING id, org_id, prompt, profile, platform, region, app_ref, step_cap, ai_test_id, mission_id,
+                  mode, brief, persona`,
     );
     return rows[0] ?? null;
   });
@@ -437,12 +445,12 @@ interface DriveContext {
 async function finishRun(
   orgId: string,
   runId: string,
-  fields: { status: string; stop_reason?: string | null; summary?: string | null; evidence?: string | null },
+  fields: { status: string; stop_reason?: string | null; summary?: string | null; evidence?: string | null; score?: number | null },
 ): Promise<void> {
   await withTenant(orgId, (c) => c.query(
-    `UPDATE ai_runs SET status = $3, stop_reason = $4, summary = $5, evidence = $6, ended_at = now()
+    `UPDATE ai_runs SET status = $3, stop_reason = $4, summary = $5, evidence = $6, score = $7, ended_at = now()
       WHERE org_id = $1 AND id = $2`,
-    [orgId, runId, fields.status, fields.stop_reason ?? null, fields.summary ?? null, fields.evidence ?? null],
+    [orgId, runId, fields.status, fields.stop_reason ?? null, fields.summary ?? null, fields.evidence ?? null, fields.score ?? null],
   ));
 }
 
@@ -465,6 +473,9 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
 
   const call = hubCaller(app, key.plaintext);
   const names = aiRunNames(run.prompt);
+  const explore = run.mode === 'explore' && run.persona && isBrief(run.brief) ? { persona: run.persona, brief: run.brief } : null;
+  const personaSettings = explore?.persona.settings && Object.keys(explore.persona.settings).length
+    ? explore.persona.settings : null;
   let sessionId: string | null = null;
   let outcome: AgentOutcome | null = null;
   try {
@@ -483,6 +494,8 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
           'mfarm:name': names.sessionName,
           ...(run.region ? { 'mfarm:region': run.region } : {}),
           ...(run.app_ref ? { 'mfarm:appId': run.app_ref } : {}),
+          // The phone as the persona uses it (E2.1): set before the session, proven undone by the reset.
+          ...(personaSettings ? { 'mfarm:deviceSettings': personaSettings } : {}),
         },
         firstMatch: [{}],
       },
@@ -564,7 +577,18 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     }
     outcome = await runAgent({
       plan,
-      guard: run.mission_id ? await missionGuard(orgId, run.id, run.mission_id) : undefined,
+      // An exploration decides its own actions on an app nobody scripted, so it acts under the policy
+      // as a mission does: nothing is taken to be staging, and leaving the app is leaving its package.
+      guard: run.mission_id ? await missionGuard(orgId, run.id, run.mission_id)
+        : explore ? runGuard(orgId, run.id, 'unknown', appId) : undefined,
+      ...(explore ? {
+        explore: {
+          persona: { name: String(explore.persona.name ?? 'A user'), about: String(explore.persona.about ?? ''), goal: String(explore.persona.goal ?? '') },
+          brief: explore.brief,
+          colourFilter: isColourFilter(explore.persona.colourFilter) ? explore.persona.colourFilter : null,
+          focus: run.prompt === defaultExplorePrompt(String(explore.persona.name ?? ''), explore.brief) ? null : run.prompt,
+        },
+      } : {}),
       task: run.prompt,
       secrets,
       profile,
@@ -610,7 +634,9 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
       .catch((err) => app.log.warn({ err, aiRun: run.id }, 'ai: the route of a passing run was not kept'));
   }
 
-  if ('summary' in outcome) {
+  if (outcome.status === 'explored') {
+    await finishRun(orgId, run.id, { status: 'explored', stop_reason: outcome.reason, summary: outcome.summary, score: outcome.score });
+  } else if ('summary' in outcome) {
     await finishRun(orgId, run.id, { status: outcome.status, summary: outcome.summary, evidence: outcome.evidence });
   } else {
     await finishRun(orgId, run.id, { status: outcome.status, stop_reason: outcome.reason, summary: outcome.message });
@@ -626,10 +652,17 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
 async function missionGuard(orgId: string, runId: string, missionId: string): Promise<ActionGuard> {
   const m = await withTenant(orgId, async (c) => (await c.query<{ environment: 'staging' | 'unknown'; app_package: string }>(
     'SELECT environment, app_package FROM missions WHERE id = $1', [missionId])).rows[0]);
+  return runGuard(orgId, runId, m?.environment ?? 'unknown', m?.app_package ?? null);
+}
+
+/** The action policy for one run, on one app. A cancel withdraws an approval it is waiting on. */
+function runGuard(orgId: string, runId: string, environment: 'staging' | 'unknown', appId: string | null): ActionGuard {
   return policyGuard({
-    orgId, runId, environment: m?.environment ?? 'unknown', appId: m?.app_package ?? null, timing: approvalTiming(),
+    orgId, runId, environment, appId, timing: approvalTiming(),
     cancelled: async () => withTenant(orgId, async (c) => (await c.query<{ cancelled: boolean }>(
       'SELECT (cancel_requested_at IS NOT NULL) AS cancelled FROM ai_runs WHERE org_id = $1 AND id = $2', [orgId, runId],
     )).rows[0]?.cancelled ?? true),
   });
 }
+
+const isColourFilter = (v: unknown): v is ColourFilter => (COLOUR_FILTERS as readonly unknown[]).includes(v);

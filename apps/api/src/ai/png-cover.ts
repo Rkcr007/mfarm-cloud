@@ -171,3 +171,30 @@ function crc32(buf: Buffer): number {
   for (const byte of buf) c = CRC_TABLE[(c ^ byte) & 0xff]! ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
+
+/**
+ * THE SCREEN AS A COLOUR-BLIND PERSONA SEES IT (AI Explore E2.3). Android has a colour-correction
+ * setting but no colour-BLINDNESS one, so the persona's eyes are applied to the image the model is
+ * sent — never to the screenshot the run keeps, which stays the evidence of what the app drew.
+ * Machado, Oliveira & Fernandes (2009), severity 1.0, on the 8-bit values. Null when the image is
+ * not one this can read; the caller then sends it unfiltered.
+ */
+export const COLOUR_MATRICES: Readonly<Record<'protanopia' | 'deuteranopia' | 'tritanopia', readonly number[]>> = Object.freeze({
+  protanopia: [0.152286, 1.052583, -0.204868, 0.114503, 0.786281, 0.099216, -0.003882, -0.048116, 1.051998],
+  deuteranopia: [0.367322, 0.860646, -0.227968, 0.280085, 0.672501, 0.047413, -0.01182, 0.04294, 0.968881],
+  tritanopia: [1.255528, -0.076749, -0.178779, -0.078411, 0.930809, 0.147602, 0.004733, 0.691367, 0.3039],
+});
+
+export function filterColours(pngB64: string, filter: keyof typeof COLOUR_MATRICES): string | null {
+  const img = decodePng(Buffer.from(pngB64, 'base64'));
+  if (!img) return null;
+  const m = COLOUR_MATRICES[filter];
+  const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
+  for (let o = 0; o < img.pixels.length; o += img.channels) {
+    const r = img.pixels[o]!, g = img.pixels[o + 1]!, b = img.pixels[o + 2]!;
+    img.pixels[o] = clamp(m[0]! * r + m[1]! * g + m[2]! * b);
+    img.pixels[o + 1] = clamp(m[3]! * r + m[4]! * g + m[5]! * b);
+    img.pixels[o + 2] = clamp(m[6]! * r + m[7]! * g + m[8]! * b);
+  }
+  return encodePng(img).toString('base64');
+}

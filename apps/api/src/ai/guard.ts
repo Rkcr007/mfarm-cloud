@@ -3,9 +3,10 @@
  * `ActionGuard` an agent run is given. Each action is classified, the model's own `risk` may raise it,
  * and the class's ruling is carried out: run it, refuse it in words, or ask a person and wait.
  *
- * WHO TURNS IT ON. A mission (P1-2, #300) passes one to `runAgent`. An AI run started from the console
- * or the API today passes none and acts as it always has: ADR-0060 governs what Arc does, and changing
- * what a customer's saved tests do is a decision of its own.
+ * WHO TURNS IT ON. A mission (P1-2, #300) passes one to `runAgent`, and so does an exploration (AI
+ * Explore E2.3), which decides its own actions on an app nobody scripted. A task run started from the
+ * console or the API passes none and acts as it always has: changing what a customer's saved tests do
+ * is a decision of its own.
  *
  * "APPROVE FOR THE REST OF THIS RUN" (§8) covers the same CLASS for this guard's run, and nothing
  * else: approving one external message does not approve a payment.

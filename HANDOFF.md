@@ -6144,3 +6144,31 @@ when the feature is broken. See issues 37 and 38.
       language together with a reset.
     - The fixed path still has to be watched once on the farm after this deploys (open the same
       persona session with no `noReset` of the caller's: it must read Arabic).
+178. **E2.3: AN AI RUN CAN EXPLORE.** 2026-12-24. #406.
+    - `POST /v1/ai/runs {mode: "explore", persona, brief, appId}`. The persona is resolved when the
+      run is queued (`builtin:<key>` or an org's live one) and kept on the run as a snapshot, so
+      editing or archiving it never rewrites a past run. Migration 079 adds `mode`, `brief`,
+      `persona`, `score` and the status `explored`; the status CHECK was rewritten from the live one.
+    - `ai/explore.ts` holds the briefs, the two tools and the persona's system prompt. The agent
+      swaps `finish` for `report_issue` and `end_exploration`. A finding is recorded as its own step
+      on the screen the model decided on, even when a tap earlier in the same turn changed it. The
+      same title twice, or a finding with nothing seen, is refused in words.
+    - The turn budget (30, 60 for a map), the loop rule and three idle turns end an exploration
+      `explored` with the reason. A turn that reported something does not count toward the loop
+      rule. No replay and no Pro plan for an exploration.
+    - The runner sends the persona's settings as `mfarm:deviceSettings` (E2.1) and runs the agent
+      under the action policy (`runGuard`, environment `unknown`). It posts no session result. A
+      colour-blind persona's screenshots are passed through Machado's matrix before the model sees
+      them (`filterColours`); the step keeps the real image.
+    - Tests: `ai-explore.test.ts` (10, the loop-rule exemption mutation-checked), three in
+      `ai-runs.test.ts` (refusals; Layla end to end with her settings action, the policy class on her
+      tap and no session result; the map budget and the person's own words), and a console test
+      (the `explored · 4/10` pill, its filter, "Reported (major): …").
+    - Local trap: a killed `ai-runs.test.ts` leaves its `ai-a`/`ai-b` orgs behind, and the next run's
+      `before()` fails on the unique slug, so every test in the file reads as cancelled, with no
+      error printed. Delete the fixture orgs and run it again.
+    - Not watched on the farm: that needs a model (#397).
+    - **D123's fix watched on the farm** the same day (`abf6651`, the lab started for it): the persona
+      session with no `noReset` from the caller opened in 18 s with Pantry in Arabic ("المؤن", "ابدأ")
+      and "font 200%, dark theme, app language ar-EG" on the session. The device was READY 60 s after
+      release, not quarantined. That closes entry 177's last open step.
