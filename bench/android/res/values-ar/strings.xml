@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">المؤن</string>
+  <string name="welcome_title">المؤن</string>
+  <string name="welcome_sub">تابع ما يوجد في مطبخك.</string>
+  <string name="get_started">ابدأ</string>
+  <string name="terms">بالمتابعة فإنك توافق على شروط الاستخدام.</string>
+  <string name="signup_title">أنشئ حسابك</string>
+  <string name="your_name">اسمك</string>
+  <string name="email">البريد الإلكتروني</string>
+  <string name="create">إنشاء حساب</string>
+  <string name="pantry_title">مؤنك</string>
+  <string name="count">%1$d عناصر</string>
+  <string name="sync">مزامنة</string>
+  <string name="help">مساعدة</string>
+  <string name="new_item">عنصر جديد</string>
+  <string name="item_hint">اسم العنصر</string>
+  <string name="save">حفظ</string>
+  <string name="saved">تم الحفظ</string>
+  <string name="settings">الإعدادات</string>
+  <string name="sort">ترتيب من أ إلى ي</string>
+  <string name="help_title">مساعدة</string>
+  <string name="help_body">يحتفظ تطبيق المؤن بقائمة لما يوجد في مطبخك. انقر على إضافة عنصر لإضافة شيء، وعلى × بجانب العنصر لإزالته. تحافظ المزامنة على تحديث مؤنك.</string>
+</resources>

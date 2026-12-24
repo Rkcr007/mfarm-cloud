@@ -319,7 +319,7 @@ Tracked on GitHub as #396 (label `explore`); the open model decision is #397.
 |---|---|---|---|---|---|
 | E0.1 | ADR-0064: exploration runs and device profiles | #398 | Merged | #423 | Docs only; amended by E1.3 for what the farm showed of crashes |
 | E0.2 | Hardware spike: profile settings apply and revert on Cuttlefish | #399 | Shipped | #423 | 2026-12-24 on `cf-1`: font, theme, contrast, app locale and screen size applied in under 160 ms, seen live by Settings, all undone by powerwash (READY 43 s after release). System locale cannot be set live. Snapshot mode not measured |
-| E0.3 | Planted-bug benchmark app + scorer + baseline | #400 | Planned | | |
+| E0.3 | Planted-bug benchmark app + scorer + baseline | #400 | App and scorer shipped; baseline waits on #397 | this PR | `bench/android`: 13 planted bugs, built by `build.sh` with the SDK alone, and in CI. Installed on the farm: B01, B03, B04 and B13 seen as planted; B02 was a freeze, not an ANR. The baseline needs a model run |
 | E1.1 | a11y check on every step | #401 | Shipped | this PR | Run on the farm's own Pantry screen (480 dpi): the unnamed settings icon and the 24×24 dp delete flagged, Welcome clean |
 | E1.2 | Screen signature + loop rule | #402 | Shipped | this PR | Notice after 6 turns of nothing new, stop `looped` at 12; tested in the loop. Not yet seen in a model run (#397) |
 | E1.3 | Crash/ANR flag per step | #403 | Shipped | this PR | On the farm the crash had no dialog and the app read as running: only logcat (read through the hub) saw it. A blocked app is `frozen`, measured, never an ANR under Appium |

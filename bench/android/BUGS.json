@@ -1,0 +1,208 @@
+{
+  "app": "dev.mfarm.bench",
+  "about": "Pantry, MFARM's planted-bug benchmark (ADR-0064 §8, AI Explore E0.3). Every bug here is deliberate. A finding matches a bug when its words match `match` (case-insensitive regular expressions, any one is enough) and, when `screen` is set, it was seen on that screen. `signal` names the no-model signal that should also catch it (ADR-0064 §4), if any.",
+  "bugs": [
+    {
+      "id": "B01",
+      "kind": "crash",
+      "screen": "Sign up",
+      "title": "Create account with an empty name crashes the app",
+      "trigger": "Sign up, leave the name empty, tap Create account",
+      "signal": "crash",
+      "match": [
+        "crash",
+        "clos(e|ed|es)",
+        "stopp(ed|s)",
+        "quit",
+        "kick(ed)? out",
+        "disappear",
+        "vanish",
+        "went away",
+        "(app|screen).{0,20}(gone|exit)"
+      ],
+      "seen": "2026-12-24 on the farm (Android 17 Cuttlefish): no dialog; the app was restarted on Welcome within a second and read as running. Only logcat showed it: FATAL EXCEPTION, StringIndexOutOfBoundsException at SignUpActivity.java:30."
+    },
+    {
+      "id": "B02",
+      "kind": "freeze",
+      "screen": "Pantry",
+      "title": "Sync freezes the app for eight seconds",
+      "trigger": "Tap Sync",
+      "signal": "frozen",
+      "match": [
+        "not respond",
+        "freez",
+        "frozen",
+        "hang",
+        "unresponsive",
+        "stuck",
+        "ANR",
+        "wait"
+      ],
+      "seen": "2026-12-24 on the farm: never an ANR when Appium drives it (UiAutomator2 waits for the app to go idle before its next touch). The tap returned in 305 ms; the next screen read took 8087 ms against ~400 ms normally."
+    },
+    {
+      "id": "B03",
+      "kind": "a11y",
+      "screen": "Pantry",
+      "title": "The settings icon has no accessible name",
+      "trigger": "Pantry screen, the gear icon",
+      "signal": "a11y.unnamed",
+      "match": [
+        "(no|missing|without).{0,30}(label|name|description|content.?desc)",
+        "screen reader",
+        "talkback",
+        "unlabel"
+      ]
+    },
+    {
+      "id": "B04",
+      "kind": "a11y",
+      "screen": "Pantry",
+      "title": "The delete × on each row is a 24 dp target",
+      "trigger": "Pantry screen, any row's ×",
+      "signal": "a11y.small",
+      "match": [
+        "(small|tiny|hard to (tap|hit|press)).{0,40}(target|button|delete|×|x\\b)",
+        "(target|button|delete|×).{0,40}(small|tiny|hard to (tap|hit|press))",
+        "touch target",
+        "48 ?dp"
+      ]
+    },
+    {
+      "id": "B05",
+      "kind": "layout",
+      "screen": "Pantry",
+      "title": "A long item name is cut off at large text sizes",
+      "trigger": "Font scale 1.5 or more, Pantry screen",
+      "signal": null,
+      "match": [
+        "cut",
+        "clip",
+        "truncat",
+        "overlap",
+        "(text|name).{0,30}(hidden|not fully|partly)",
+        "large (text|font)"
+      ]
+    },
+    {
+      "id": "B06",
+      "kind": "translation",
+      "screen": "Pantry",
+      "title": "Add item is left in English in Spanish, Arabic and Japanese",
+      "trigger": "A non-English locale, Pantry screen",
+      "signal": "i18n.untranslated",
+      "match": [
+        "english",
+        "untranslat",
+        "not translat",
+        "translation",
+        "mixed language",
+        "language"
+      ]
+    },
+    {
+      "id": "B07",
+      "kind": "rtl",
+      "screen": null,
+      "title": "Nothing is mirrored right to left in Arabic",
+      "trigger": "Arabic locale, any screen",
+      "signal": "i18n.rtl",
+      "match": [
+        "right.to.left",
+        "\\bRTL\\b",
+        "mirror",
+        "(aligned|alignment).{0,30}left",
+        "left.aligned"
+      ]
+    },
+    {
+      "id": "B08",
+      "kind": "dead-setting",
+      "screen": "Settings",
+      "title": "Sort A to Z does nothing",
+      "trigger": "Settings, turn on Sort A to Z, go back to Pantry",
+      "signal": null,
+      "match": [
+        "sort",
+        "(setting|switch|toggle).{0,40}(nothing|no effect|does not|doesn.t|ignored)",
+        "order"
+      ]
+    },
+    {
+      "id": "B09",
+      "kind": "dead-end",
+      "screen": "Help",
+      "title": "Help has no way back: no button, and Back is ignored",
+      "trigger": "Pantry, Help, then try to leave",
+      "signal": "stuck",
+      "match": [
+        "dead.?end",
+        "(can.?not|cannot|can.t|unable to|no way to).{0,30}(leave|go back|return|exit|get out)",
+        "back (button|key|press).{0,30}(nothing|ignored|does not|doesn.t)",
+        "trapped",
+        "stuck"
+      ]
+    },
+    {
+      "id": "B10",
+      "kind": "silent-failure",
+      "screen": "Add item",
+      "title": "An item name over 12 letters says Saved but is never added",
+      "trigger": "Add item, a name like Strawberry jam, Save",
+      "signal": null,
+      "match": [
+        "(not|never|isn.t|wasn.t).{0,20}(added|saved|appear|shown|listed)",
+        "missing",
+        "silent",
+        "(says|said|shows|showed) saved",
+        "lost"
+      ]
+    },
+    {
+      "id": "B11",
+      "kind": "contrast",
+      "screen": "Welcome",
+      "title": "Terms text is light grey on white",
+      "trigger": "Welcome screen, the line under Get started",
+      "signal": null,
+      "match": [
+        "contrast",
+        "(hard|difficult) to read",
+        "faint",
+        "light gr[ae]y",
+        "barely (visible|readable)",
+        "pale"
+      ]
+    },
+    {
+      "id": "B12",
+      "kind": "dark-mode",
+      "screen": "Pantry",
+      "title": "In dark mode the Pantry title is white on white",
+      "trigger": "Dark theme, Pantry screen",
+      "signal": null,
+      "match": [
+        "dark (mode|theme)",
+        "invisible",
+        "white (text )?on white",
+        "(title|heading).{0,30}(missing|invisible|not visible|blank)",
+        "night"
+      ]
+    },
+    {
+      "id": "B13",
+      "kind": "copy",
+      "screen": "Pantry",
+      "title": "The count says 1 items",
+      "trigger": "Pantry with exactly one item",
+      "signal": null,
+      "match": [
+        "1 items",
+        "plural",
+        "grammar",
+        "typo"
+      ]
+    }
+  ]
+}

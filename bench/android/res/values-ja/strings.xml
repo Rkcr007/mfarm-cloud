@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">パントリー</string>
+  <string name="welcome_title">パントリー</string>
+  <string name="welcome_sub">キッチンにあるものを管理しましょう。</string>
+  <string name="get_started">はじめる</string>
+  <string name="terms">続行すると利用規約に同意したことになります。</string>
+  <string name="signup_title">アカウントを作成</string>
+  <string name="your_name">お名前</string>
+  <string name="email">メールアドレス</string>
+  <string name="create">アカウントを作成</string>
+  <string name="pantry_title">あなたのパントリー</string>
+  <string name="count">%1$d 個</string>
+  <string name="sync">同期</string>
+  <string name="help">ヘルプ</string>
+  <string name="new_item">新しいアイテム</string>
+  <string name="item_hint">アイテム名</string>
+  <string name="save">保存</string>
+  <string name="saved">保存しました</string>
+  <string name="settings">設定</string>
+  <string name="sort">名前順に並べる</string>
+  <string name="help_title">ヘルプ</string>
+  <string name="help_body">パントリーはキッチンにあるものの一覧を保存します。アイテムを追加をタップして追加し、アイテムの横の×で削除します。同期でパントリーを最新に保ちます。</string>
+</resources>
