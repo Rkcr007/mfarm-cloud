@@ -6573,5 +6573,12 @@ when the feature is broken. See issues 37 and 38.
         mask fails it.
     - Not covered:
       - one-time codes and personal data (#281);
-      - a diagnosis's evidence (`diagnose.ts` sends the session's own screenshots and log).
+      - a diagnosis's screenshot (see 209).
+
+209. **A DIAGNOSIS'S TEXT IS MASKED TOO.** 2026-12-24. ADR-0061 §8. No migration.
+    - `diagnose.ts` passes everything it renders through `maskCardNumbers`: the reported failures,
+      the WebDriver commands, the logcat tail and an AI run's steps.
+    - Its screenshot is sent as it was. A session keeps no element tree to say where a number is
+      drawn, and withholding the image would blind most diagnoses to protect a few.
+    - Test: a card number in the log reaches the model as `•••• 4242`; without the mask the test fails.
 
