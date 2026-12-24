@@ -7810,6 +7810,38 @@ describe('the AI testing screen', () => {
     assert.match(page, /Ended the exploration — 4\/10/);
   });
 
+  test('a bug kept as a test reads known bug, then fixed — never failed — with each check on its page, and the test says what it keeps (E4.1)', () => {
+    seed({ name: 'ai' });
+    const known = { kind: 'not_visible', text: 'Log in', observed: 'failed', finding: 'f1' };
+    const bug = aiRun({ id: 'b', status: 'bug', prompt: 'Reach it', summary: 'The known bug is still there: “Log in” is still on the screen.',
+      checks: [{ ...known, held: false }] });
+    const fixed = aiRun({ id: 'x', status: 'fixed', prompt: 'Reach it again', summary: 'Fixed.', checks: [{ ...known, held: true }] });
+    mod.state.ai = aiState({ runs: [bug, fixed] });
+    const list = textOf(mod.SCREENS.ai());
+    assert.match(list, /known bug/);
+    assert.match(list, /fixed/);
+    mod.state.route.intent = { status: 'bug' };
+    assert.doesNotMatch(textOf(mod.SCREENS.ai()), /Reach it again/, 'its own filter');
+
+    seed({ name: 'airun', id: 'b' });
+    mod.state.ai = aiState({ detail: { aiRun: bug, fetchedAt: Date.now(), steps: [] } });
+    const page = textOf(mod.SCREENS.airun());
+    assert.match(page, /Checks/);
+    assert.match(page, /known bug, still there\s*“Log in” is not on the screen/);
+    assert.match(page, /0 of 1 hold/);
+    seed({ name: 'airun', id: 'x' });
+    mod.state.ai = aiState({ detail: { aiRun: fixed, fetchedAt: Date.now(), steps: [] } });
+    assert.match(textOf(mod.SCREENS.airun()), /Kept as a guard: from the next run, this check failing is a regression/);
+
+    seed({ name: 'ai', lens: 'tests' });
+    mod.state.route.lens = 'tests';
+    mod.state.ai = aiState({ testsLoaded: true, tests: [{ id: 't1', name: 'Bug: Login left in English', prompt: 'Reach it', profile: 'flash', platform: 'android',
+      replay: true, routeVersion: 2, recent: [], runOnUpload: false, checks: [{ kind: 'not_visible', text: 'Log in', observed: 'failed' }, { kind: 'visible', text: 'Welcome', observed: null }] }] });
+    const tests = textOf(mod.SCREENS.ai());
+    assert.match(tests, /known bug/);
+    assert.match(tests, /guards 1/);
+  });
+
   test('a replay that stopped says why on its own step line, the owner seeing the app\'s words (E4.4)', () => {
     seed({ name: 'airun', id: 'r' });
     const run = aiRun({ id: 'r', status: 'passed', planVersion: 2, prompt: 'Log in' });

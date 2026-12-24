@@ -2056,6 +2056,102 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.equal(byRun.findings.length, 2);
   });
 
+  test('a finding kept as a test: its run ends `bug` with no model while the text is there, `fixed` once it is gone, and then guards it (E4.1)', async () => {
+    await resetFleet();
+    await seedDevice(); await seedDevice(); await seedDevice();
+    await canExplore();
+    // Three texts, so the screen can speak for what is NOT on it.
+    const READABLE = SOURCE.replace('</hierarchy>', '  <android.widget.TextView class="android.widget.TextView" text="Welcome" bounds="[40,100][1040,200]" displayed="true"/>\n</hierarchy>');
+    source = READABLE;
+    try {
+      const up = await upload('dev.mfarm.ai.bugtest');
+      const buildId = (up.json() as { app: { id: string } }).app.id;
+      scripts.set('You are Layla, on brief “explore”', [
+        { tools: [
+          { tool: 'tap_element', input: { index: 1, why: 'open the form', risk: 'navigate' } },
+          { tool: 'report_issue', input: { title: 'Login button left in English', severity: 'major', expected: 'Arabic', actual: 'It reads “Log in”', why: 'seen' } },
+          { tool: 'end_exploration', input: { summary: 'English.', score: 4, why: 'done' } },
+        ] },
+      ]);
+      const r = await startRun({ mode: 'explore', persona: 'builtin:layla', appId: buildId });
+      const explored = await settleDoingActions(r.body.aiRun.id);
+      const finding = (explored.findings as Array<{ id: string; title: string; evidence: string }>)
+        .find((f) => f.title === 'Login button left in English')!;
+      assert.equal(finding.evidence, 'text_found');
+
+      // Kept as a test: the exploration's way there, the finding's text as the known bug, Layla's phone.
+      const kept = await app.inject({ method: 'POST', url: `/v1/ai/findings/${finding.id}/test`, headers: auth(keyA) });
+      assert.equal(kept.statusCode, 201, kept.body);
+      const t = kept.json().aiTest as { id: string; name: string; checks: unknown[]; deviceSettings: { locale?: string }; routeVersion: number; appPackage: string };
+      assert.equal(t.name, 'Bug: Login button left in English');
+      assert.deepEqual(t.checks, [{ kind: 'not_visible', text: 'Log in', observed: 'failed' }]);
+      assert.equal(t.deviceSettings.locale, 'ar-EG');
+      assert.equal(t.routeVersion, 1);
+      assert.equal(t.appPackage, 'dev.mfarm.ai.bugtest');
+      const again = await app.inject({ method: 'POST', url: `/v1/ai/findings/${finding.id}/test`, headers: auth(keyA) });
+      assert.equal(again.statusCode, 200, 'asked twice: the test it already made');
+      assert.equal(again.json().aiTest.id, t.id);
+      // A finding with nothing on the screen to look for is not a test.
+      const vague = (explored.findings as Array<{ id: string; evidence: string }>).find((f) => f.evidence === 'screenshot');
+      if (vague) assert.equal((await app.inject({ method: 'POST', url: `/v1/ai/findings/${vague.id}/test`, headers: auth(keyA) })).statusCode, 400);
+
+      // Run it: the bug is still there. No model call; the session's result is SKIPPED, an expected failure.
+      const runIt = async () => {
+        const res = await app.inject({ method: 'POST', url: `/v1/ai/tests/${t.id}/run`, headers: auth(keyA) });
+        assert.equal(res.statusCode, 201, res.body);
+        return settleDoingActions(res.json().aiRun.id);
+      };
+      const before = calls.length;
+      const bug = await runIt();
+      assert.equal(bug.aiRun.status, 'bug', JSON.stringify(bug.aiRun));
+      assert.equal(calls.length, before, 'no model');
+      assert.deepEqual(bug.aiRun.checks.map((c: { text: string; held: boolean }) => [c.text, c.held]), [['Log in', false]]);
+      const results = (await app.inject({ method: 'GET', url: `/v1/sessions/${bug.aiRun.sessionId}/results`, headers: auth(keyA) })).json();
+      assert.deepEqual(results.results.map((x: { status: string }) => x.status), ['skipped']);
+      const settings = await withSystem(async (c) => (await c.query(
+        `SELECT settings FROM app_actions WHERE org_id = $1 AND kind = 'settings'`, [orgA])).rows.map((x) => x.settings.locale));
+      assert.deepEqual(settings, ['ar-EG', 'ar-EG'], 'the test ran on her phone, as she found it');
+
+      // The next build translates it. The button keeps its id, so the route still finds it.
+      source = READABLE.replace('text="Log in"', 'text="تسجيل الدخول"');
+      const fixed = await runIt();
+      assert.equal(fixed.aiRun.status, 'fixed', JSON.stringify(fixed.aiRun));
+      const guarded = ((await app.inject({ method: 'GET', url: '/v1/ai/tests', headers: auth(keyA) })).json().aiTests as Array<{ id: string; routeVersion: number; checks: unknown[] }>).find((x) => x.id === t.id)!;
+      assert.equal(guarded.routeVersion, 2, 'a fixed run writes the next version: the route is the same, what it guards is not');
+      assert.deepEqual(guarded.checks, [{ kind: 'not_visible', text: 'Log in', observed: null }]);
+      // A farm with no model credential still queues it: the route needs none. A test with no route is refused.
+      const names = ['MFARM_AI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'] as const;
+      const saved = names.map((k) => process.env[k]);
+      for (const k of names) delete process.env[k];
+      const bare = await buildServer({ logger: false });
+      let queuedBare: string;
+      try {
+        const plain = (await app.inject({ method: 'POST', url: '/v1/ai/tests', headers: auth(keyA), payload: { region: REGION, name: 'No route yet', prompt: 'A test nobody ran' } })).json().aiTest as { id: string };
+        assert.equal((await bare.inject({ method: 'POST', url: `/v1/ai/tests/${plain.id}/run`, headers: auth(keyA) })).statusCode, 503);
+        const routed = await bare.inject({ method: 'POST', url: `/v1/ai/tests/${t.id}/run`, headers: auth(keyA) });
+        assert.equal(routed.statusCode, 201, routed.body);
+        queuedBare = routed.json().aiRun.id;
+      } finally {
+        await bare.close();
+        names.forEach((k, i) => { if (saved[i] !== undefined) process.env[k] = saved[i]; });
+      }
+      await seedDevice();
+      await canExplore();
+      // The file's runner drives it. The bug is a guard now: still translated is simply a pass.
+      assert.equal((await settleDoingActions(queuedBare)).aiRun.status, 'passed');
+
+      // And a regression is a failure now, not a known bug.
+      source = READABLE;
+      await seedDevice();
+      await canExplore();
+      const back = await runIt();
+      assert.equal(back.aiRun.status, 'failed');
+      assert.match(back.aiRun.summary, /A check that held before does not: “Log in” is not on the screen/);
+    } finally {
+      source = SOURCE;
+    }
+  });
+
   test('the screen map of a build is drawn from its runs’ steps, a person can merge two cards and split them (E3.1), and two builds of one app are diffed (E3.2)', async () => {
     await resetFleet();
     await canExplore();

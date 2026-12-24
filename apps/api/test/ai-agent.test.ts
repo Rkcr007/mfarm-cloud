@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { UiElement } from '@mfarm/protocol';
@@ -725,4 +725,64 @@ test('an element that is nowhere is scrolled for only until the list stops movin
     plan: ROUTE, secrets: SECRETS });
   assert.equal(swipes, 3, 'two that moved the list, one that found its end');
   assert.match(textOf(model.calls[0]!), /“Log in” is not on the screen — not after 2 scrolls down either/);
+});
+
+// ---------------------------------------------------------------- E4.1: a route with checks, bug / fixed
+
+describe('a route with checks (E4.1)', () => {
+  // The known bug: the home screen says "Orders" where the persona's language has its own word.
+  const KNOWN = { kind: 'not_visible' as const, text: 'Orders', observed: 'failed' as const, finding: 'f-1' };
+  const GUARD = { kind: 'visible' as const, text: 'Account', observed: null, finding: null };
+  const FIXED_HOME = HOME.replace('text="Orders"', 'text="طلبات"');
+  const checked = (checks: typeof KNOWN[] | Array<typeof KNOWN | typeof GUARD>) => ({ ...ROUTE, expect: '', checks });
+
+  test('the known bug still there ends `bug`, with no model call, and says which text', async () => {
+    const device = phone(LOGIN, [{ box: [390, 1160, 690, 1260], to: HOME }]);
+    const model = scripted([]);
+    const s = sink();
+    const out = await runAgent({ task: 'Reach it', profile: 'flash', device, sink: s, model, modelId: 'm', timing: FAST,
+      plan: checked([KNOWN, GUARD]), secrets: SECRETS });
+    assert.equal(out.status, 'bug', JSON.stringify(out));
+    assert.equal(model.calls.length, 0);
+    assert.match((out as { summary: string }).summary, /The known bug is still there: “Orders” is still on the screen/);
+    assert.deepEqual((out as { checks: Array<{ held: boolean }> }).checks.map((c) => c.held), [false, true]);
+    const verdict = s.steps.at(-1)!;
+    assert.deepEqual([verdict.action?.tool, verdict.result, verdict.model], ['finish', 'bug', 'replay']);
+  });
+
+  test('gone: `fixed`; a guard missing: a regression, `failed` — even with the bug fixed', async () => {
+    const fixed = await runAgent({ task: 'Reach it', profile: 'flash', device: phone(LOGIN, [{ box: [390, 1160, 690, 1260], to: FIXED_HOME }]),
+      sink: sink(), model: scripted([]), modelId: 'm', timing: FAST, plan: checked([KNOWN, GUARD]), secrets: SECRETS });
+    assert.equal(fixed.status, 'fixed', JSON.stringify(fixed));
+    const broken = FIXED_HOME.replace('text="Account"', 'text="Profile"');
+    const regressed = await runAgent({ task: 'Reach it', profile: 'flash', device: phone(LOGIN, [{ box: [390, 1160, 690, 1260], to: broken }]),
+      sink: sink(), model: scripted([]), modelId: 'm', timing: FAST, plan: checked([KNOWN, GUARD]), secrets: SECRETS });
+    assert.equal(regressed.status, 'failed');
+    assert.match((regressed as { summary: string }).summary, /A check that held before does not: “Account” is on the screen/);
+  });
+
+  test('a known bug\'s text that shows LATE is still the bug: a loading screen never reads as fixed', async () => {
+    const LOADING = xml(node({ class: 'android.widget.TextView', text: 'Loading your home', bounds: '[40,200][1040,300]' }),
+      node({ class: 'android.widget.TextView', text: 'Please wait', bounds: '[40,400][1040,500]' }),
+      node({ class: 'android.widget.Button', text: 'Account', clickable: 'true', bounds: '[540,600][1040,700]' }));
+    const device = phone(LOGIN, [{ box: [390, 1160, 690, 1260], to: LOADING }]);
+    let reads = 0;
+    const source = device.source.bind(device);
+    device.source = async () => { if (device.screen === LOADING && ++reads > 3) device.screen = HOME; return source(); };
+    const out = await runAgent({ task: 'Reach it', profile: 'flash', device, sink: sink(), model: scripted([]), modelId: 'm',
+      timing: { ...FAST, expectMs: 400 }, plan: checked([KNOWN]), secrets: SECRETS });
+    assert.equal(out.status, 'bug', JSON.stringify(out));
+  });
+
+  test('after a takeover, the checks judge the screen the model reached', async () => {
+    const RENAMED = LOGIN.replace('text="Log in" resource-id="com.acme:id/login"', 'text="Sign in" resource-id="com.acme:id/sign_in"');
+    const model = scripted([
+      [{ tool: 'tap_element', input: { index: 2 } }],
+      [{ tool: 'finish', input: { passed: true, summary: 'On the home screen', evidence: 'Welcome', expect: 'Welcome back' } }],
+    ]);
+    const out = await runAgent({ task: 'Reach it', profile: 'flash', device: phone(RENAMED, [{ box: [390, 1160, 690, 1260], to: HOME }]),
+      sink: sink(), model, modelId: 'm', timing: FAST, plan: checked([KNOWN]), secrets: SECRETS });
+    assert.equal(model.calls.length, 2);
+    assert.equal(out.status, 'bug', 'the model reached the screen; the check, not the model, says the bug is there');
+  });
 });

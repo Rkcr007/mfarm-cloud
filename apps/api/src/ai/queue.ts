@@ -105,16 +105,21 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
   const platform = input.platform ?? 'android';
   const region = await resolveRegion(orgId, platform, input.region);
 
+  /** A run that replays without a model pays nothing until one takes over, and is asked then. */
+  let freeUntilTakeover = false;
   if (gate) {
     const r = await aiReadiness(orgId, { platform, region, slots: gate.slots, injected: gate.injected });
     // A saved test with a route replays it without a model (ADR-0046 phase 2): when the model is all
     // that says no, it is let through — the devices and the budget still decide.
     // So is a crawl: the robot needs no model, and one that is down only leaves its stalled forms unhanded.
+    // And since E4.1, a route needs no model configured at all: a farm with no key still runs the bugs
+    // it keeps as tests, and a route gone stale ends saying nothing could take over.
     const replayable = input.crawl && (r.blocking === 'model' || r.blocking === 'configured') ? true
-      : r.blocking === 'model' && input.aiTestId
+      : (r.blocking === 'model' || r.blocking === 'configured') && input.aiTestId
         ? Boolean(await latestPlan(orgId, input.aiTestId, input.prompt, platform))
         : false;
     const blocking = replayable ? (r.checks.devices.ok ? null : 'devices') : r.blocking;
+    if (replayable) freeUntilTakeover = true;
     const deferrable = gate.mode === 'defer' && blocking === 'model';
     // Budget keeps its own 409 below, which callers already branch on.
     if (blocking && blocking !== 'budget' && !deferrable) {
@@ -129,7 +134,7 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
   // part-way is allowed to start and stops cleanly at the call that would overspend.
   // A crawl is let through: its robot is free, and each call it would hand to the model is asked then.
   const { spentInr, budgetInr } = await spendThisMonth(orgId);
-  if (!input.crawl && spentInr + estimateInr(profile, aiModelId()) > budgetInr) {
+  if (!input.crawl && !freeUntilTakeover && spentInr + estimateInr(profile, aiModelId()) > budgetInr) {
     throw conflict('ai_budget_exhausted',
       `This organisation has spent ${AI_CURRENCY}${spentInr} of its ${AI_CURRENCY}${budgetInr} monthly AI budget. `
       + 'Raise the budget or wait for next month.');
@@ -138,8 +143,11 @@ export async function queueAiRun(orgId: string, input: QueueInput, gate?: QueueG
   return withTenant(orgId, async (c) => {
     const { rows } = await c.query<{ id: string }>(
       `INSERT INTO ai_runs (org_id, created_by, prompt, profile, platform, region, app_ref, step_cap,
-                            ai_test_id, trigger, mission_id, mode, brief, persona, stall_calls)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15) RETURNING id`,
+                            ai_test_id, trigger, mission_id, mode, brief, persona, stall_calls, device_settings)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,
+               -- A test's phone, as the persona it was kept from set it (E4.1): copied, so an edit later
+               -- does not rewrite a run that already happened.
+               (SELECT t.device_settings FROM ai_tests t WHERE t.id = $9)) RETURNING id`,
       [orgId, input.createdBy ?? null, input.prompt.trim(), profile, platform,
        region, input.appRef ?? null, stepCap, input.aiTestId ?? null, input.trigger ?? 'manual', input.missionId ?? null,
        input.crawl ? 'crawl' : input.explore ? 'explore' : 'task', input.explore?.brief ?? null,

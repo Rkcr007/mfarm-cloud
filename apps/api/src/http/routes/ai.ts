@@ -17,7 +17,9 @@ import { aiReadiness } from '../../ai/readiness.ts';
 import { MASK, redact, redactDeep, secretsIn, stripToolMarkup } from '../../ai/secrets.ts';
 import type { QueueGate } from '../../ai/queue.ts';
 import { refuseUnknownSecrets } from '../../ai/secret-store.ts';
-import { diffRoutes, type PlanStep } from '../../ai/plan.ts';
+import { diffRoutes, routeOf, type PlanStep, type RecordedStep } from '../../ai/plan.ts';
+import { checkFromFinding, isChecks, type CheckResult } from '../../ai/checks.ts';
+import { latestPlan, writePlan } from '../../ai/plan-store.ts';
 import { BRIEFS, BRIEFS_WITH_FOCUS, defaultExplorePrompt, isBrief, type Brief } from '../../ai/explore.ts';
 import { BUILT_IN_PERSONAS, personaJson } from '../../ai/personas.ts';
 import { resolvePersona } from './ai-personas.ts';
@@ -50,6 +52,7 @@ function requireSpender(req: FastifyRequest): { orgId: string; userId: string | 
 }
 
 interface RunRow {
+  checks?: unknown;
   id: string; prompt: string; profile: string; platform: string; region: string | null;
   app_ref: string | null; step_cap: number; status: string; stop_reason: string | null;
   summary: string | null; evidence: string | null; model: string | null; session_id: string | null;
@@ -64,7 +67,7 @@ interface RunRow {
 const RUN_COLUMNS = `r.id, r.prompt, r.profile, r.platform, r.region, r.app_ref, r.step_cap, r.status,
   r.stop_reason, r.summary, r.evidence, r.model, r.session_id, r.run_id, r.steps, r.cost_inr,
   r.created_at, r.started_at, r.ended_at, r.cancel_requested_at, u.email AS created_by_email,
-  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, r.stall_calls,
+  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, r.stall_calls, r.checks,
   CASE WHEN r.mode = 'crawl' THEN (SELECT count(*)::int FROM ai_steps st WHERE st.ai_run_id = r.id AND st.input_tokens > 0) END AS model_calls,
   (SELECT count(*)::int FROM ai_findings f WHERE f.ai_run_id = r.id) AS finding_count, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
   (SELECT p.version FROM ai_test_plans p WHERE p.id = r.plan_id) AS plan_version`;
@@ -111,6 +114,11 @@ function runJson(r: RunRow) {
     mode: r.mode,
     /** A crawl's: the forms it may hand to the model, and the model calls it has made (the robot's steps are free). */
     crawl: r.mode === 'crawl' ? { stallCalls: r.stall_calls ?? 0, modelCalls: r.model_calls ?? 0 } : null,
+    /**
+     * Its route's checks and whether each held (E4.1), or null. `observed: 'failed'` is a known bug: the
+     * run is `bug` while it still fails, `fixed` once it holds. The texts are the app's, for its owner.
+     */
+    checks: Array.isArray(r.checks) ? r.checks as CheckResult[] : null,
     brief: r.brief,
     /** Who explored, as they were when the run started; null for a task. */
     persona: r.persona ? { id: r.persona.id ?? null, name: r.persona.name ?? null, settingsText: r.persona.settingsText ?? null } : null,
@@ -537,6 +545,8 @@ interface TestRow {
   created_by_email: string | null;
   recent: { id: string; status: string; at: string }[] | null;
   route_version: number | null;
+  device_settings: Record<string, unknown> | null;
+  route_checks: unknown;
 }
 
 function testJson(t: TestRow) {
@@ -556,6 +566,10 @@ function testJson(t: TestRow) {
      * test can run while the model provider is down — the console keeps its Run button.
      */
     routeVersion: t.route_version ?? null,
+    /** The phone it runs on, as the persona it was kept from set it (E4.1); null: the phone as it came. */
+    deviceSettings: t.device_settings ?? null,
+    /** What its route checks at its end (E4.1): a known bug (`observed: 'failed'`) or a guard. */
+    checks: isChecks(t.route_checks) ? t.route_checks.map(({ kind, text, observed }) => ({ kind, text, observed })) : [],
   };
 }
 
@@ -566,7 +580,12 @@ const TEST_SELECT = `SELECT t.id, t.name, t.prompt, t.profile, t.platform, t.reg
                  ORDER BY created_at DESC LIMIT 10) r) AS recent,
        (SELECT max(p.version) FROM ai_test_plans p
          WHERE p.ai_test_id = t.id AND p.platform = t.platform
-           AND p.prompt_sha256 = encode(sha256(convert_to(t.prompt, 'UTF8')), 'hex')) AS route_version
+           AND p.prompt_sha256 = encode(sha256(convert_to(t.prompt, 'UTF8')), 'hex')) AS route_version,
+       t.device_settings,
+       (SELECT p.checks FROM ai_test_plans p
+         WHERE p.ai_test_id = t.id AND p.platform = t.platform
+           AND p.prompt_sha256 = encode(sha256(convert_to(t.prompt, 'UTF8')), 'hex')
+         ORDER BY p.version DESC LIMIT 1) AS route_checks
   FROM ai_tests t LEFT JOIN users u ON u.id = t.created_by`;
 
 const TEST_BODY = {
@@ -640,6 +659,78 @@ export async function aiTestRoutes(app: FastifyInstance, opts: AiRouteOptions): 
     return reply.code(201).send({ aiTest: testJson(row) });
   });
 
+  /**
+   * A FINDING KEPT AS A TEST (E4.1). Its route is the exploration's steps up to the one that saw it;
+   * its check, what the finding saw (“Pantry” still on the screen), marked as the known bug; its phone,
+   * the persona's. Every run of it then ends `bug` while the bug is there and `fixed` once it is gone
+   * — with no model, unless the app changed enough that the route needs repairing. Asked twice for
+   * one finding, it answers with the test it already made.
+   */
+  app.post<{ Params: { id: string } }>('/ai/findings/:id/test', async (req, reply) => {
+    const { orgId, userId } = requireSpender(req);
+    const id = uuidParam(req.params.id, 'finding');
+    const made = await withTenant(orgId, async (c) => {
+      const f = (await c.query<{
+        id: string; ai_run_id: string; step_n: number; title: string; evidence: string; evidence_detail: string; actual: string;
+        platform: 'android' | 'ios'; region: string | null; persona: { settings?: Record<string, unknown> } | null; pkg: string | null;
+      }>(
+        `SELECT f.id, f.ai_run_id, f.step_n, f.title, f.evidence, f.evidence_detail, f.actual,
+                r.platform, r.region, r.persona, b.package_name AS pkg
+           FROM ai_findings f JOIN ai_runs r ON r.id = f.ai_run_id
+           LEFT JOIN sessions s ON s.id = r.session_id LEFT JOIN app_builds b ON b.id = s.app_build_id
+          WHERE f.org_id = $1 AND f.id = $2`, [orgId, id],
+      )).rows[0];
+      if (!f) throw notFound('finding');
+      const already = (await c.query<{ id: string }>(
+        `SELECT t.id FROM ai_tests t JOIN ai_test_plans p ON p.ai_test_id = t.id
+          WHERE t.org_id = $1 AND t.archived_at IS NULL AND p.checks @> $2::jsonb
+          ORDER BY t.created_at LIMIT 1`, [orgId, JSON.stringify([{ finding: f.id }])],
+      )).rows[0];
+      if (already) return { id: already.id, created: false };
+      const check = checkFromFinding(f);
+      if (!check) {
+        throw badRequest('This finding names no text on its screen, so there is nothing a check can look for. '
+          + 'Findings that quote what the screen showed, or that MFARM measured (text left in English, cut off), can be kept as tests.');
+      }
+      if (!f.pkg) throw badRequest('The run that found this had no app installed, so a test has no app to launch.');
+      const steps = (await c.query<RecordedStep>(
+        'SELECT action, result, model FROM ai_steps WHERE org_id = $1 AND ai_run_id = $2 AND n < $3 ORDER BY n',
+        [orgId, f.ai_run_id, f.step_n],
+      )).rows;
+      const route = routeOf(steps);
+      if (!route) {
+        throw badRequest('The way to this finding cannot be replayed for certain: a step tapped a point, or an element '
+          + 'nothing named alone. Explore again, or write the test as a task.');
+      }
+      const prompt = `Reach the screen where this was found, and finish as passed once you are on it: “${f.title}”.`;
+      const settings = f.persona?.settings && Object.keys(f.persona.settings).length ? f.persona.settings : null;
+      // A name nobody has yet: the finding's title, numbered when another test already has it.
+      let testId: string | null = null;
+      for (let i = 1; i <= 20 && !testId; i++) {
+        const name = `Bug: ${f.title}`.slice(0, i === 1 ? 120 : 112) + (i === 1 ? '' : ` (${i})`);
+        await c.query('SAVEPOINT name_try');
+        try {
+          testId = (await c.query<{ id: string }>(
+            `INSERT INTO ai_tests (org_id, created_by, name, prompt, profile, platform, region, app_package, replay, device_settings)
+             VALUES ($1,$2,$3,$4,'flash',$5,$6,$7,true,$8::jsonb) RETURNING id`,
+            [orgId, userId, name, prompt, f.platform, f.region, f.pkg, settings ? JSON.stringify(settings) : null],
+          )).rows[0]!.id;
+          await c.query('RELEASE SAVEPOINT name_try');
+        } catch (err) {
+          await c.query('ROLLBACK TO SAVEPOINT name_try');
+          if ((err as { code?: string }).code !== '23505') throw err;
+        }
+      }
+      if (!testId) throw conflict('ai_test_name_taken', 'Every name this finding could take is taken.');
+      await writePlan(c, orgId, { id: f.ai_run_id, ai_test_id: testId, prompt, platform: f.platform },
+        { steps: route, expect: '', checks: [check] });
+      return { id: testId, created: true };
+    });
+    const row = await withTenant(orgId, async (c) =>
+      (await c.query<TestRow>(`${TEST_SELECT} WHERE t.org_id = $1 AND t.id = $2`, [orgId, made.id])).rows[0]!);
+    return reply.code(made.created ? 201 : 200).send({ aiTest: testJson(row) });
+  });
+
   app.patch<{ Params: { id: string }; Body: TestBody }>('/ai/tests/:id', {
     schema: { body: { type: 'object', additionalProperties: false, properties: TEST_BODY } },
   }, async (req) => {
@@ -705,13 +796,16 @@ export async function aiTestRoutes(app: FastifyInstance, opts: AiRouteOptions): 
     },
   }, async (req, reply) => {
     const { orgId, userId } = requireSpender(req);
-    if (!configured()) throw unavailable('AI runs are not configured on this farm (no model credential). Nothing was queued.');
     const id = uuidParam(req.params.id, 'AI test');
     const t = await withTenant(orgId, async (c) => (await c.query<{
       prompt: string; profile: string; platform: 'android' | 'ios'; region: string | null; app_package: string | null;
     }>('SELECT prompt, profile, platform, region, app_package FROM ai_tests WHERE org_id = $1 AND id = $2 AND archived_at IS NULL',
       [orgId, id])).rows[0]);
     if (!t) throw notFound('AI test');
+    // A test with a route replays it without a model (E4.1): a farm with no key still runs the bugs it keeps.
+    if (!configured() && !(await latestPlan(orgId, id, t.prompt, t.platform))) {
+      throw unavailable('AI runs are not configured on this farm (no model credential). Nothing was queued.');
+    }
     // Saved while its secrets existed; one may have been removed since.
     await refuseUnknownSecrets(orgId, t.prompt);
     const runId = await queueAiRun(orgId, {

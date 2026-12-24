@@ -3509,6 +3509,8 @@ button.shot { padding: 0; background: none; cursor: zoom-in; }
 .ai-dot.passed { background: var(--ok-dot, #6FCB63); }
 .ai-dot.failed { background: var(--bad-dot, #E0505F); }
 .ai-dot.error  { background: var(--warn, #E8A30E); }
+.ai-dot.bug    { background: var(--warn, #E8A30E); }
+.ai-dot.fixed  { background: var(--ok-dot, #6FCB63); }
 .ai-dot.queued, .ai-dot.running { background: var(--mf-accent, #755EB8); }
 
 /* C8: an AI diagnosis sits under the failure it explains. */

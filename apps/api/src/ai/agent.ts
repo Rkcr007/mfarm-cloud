@@ -9,6 +9,7 @@ import { locate, needsElement, type PlanStep } from './plan.ts';
 import { ACTION_CLASSES } from './policy.ts';
 import { SignalTracker, appFault, leavingExplained, type AppState, type StepSignals } from './signals.ts';
 import { explainReplayStop, stopWords, type StopContext } from './replay-stop.ts';
+import { checkWords, judgeChecks, type CheckResult, type RouteCheck } from './checks.ts';
 import {
   END_EXPLORATION_TOOL, REPORT_ISSUE_TOOL, SEVERITIES, exploreSystemPrompt, type ExploreSpec, type Severity,
 } from './explore.ts';
@@ -228,7 +229,11 @@ export type StopReason =
   | 'looped';
 
 export type AgentOutcome =
-  | { status: 'passed' | 'failed'; summary: string; evidence: string | null; steps: number }
+  /**
+   * A verdict. `bug` / `fixed` (E4.1) only for a route with checks: a known bug still there, or gone.
+   * `checks`: each of the route's checks and whether it held, when it has any.
+   */
+  | { status: 'passed' | 'failed' | 'bug' | 'fixed'; summary: string; evidence: string | null; steps: number; checks?: CheckResult[] }
   | { status: 'error' | 'cancelled'; reason: StopReason; message: string; steps: number }
   /**
    * An exploration's end (ADR-0064, E2.3): never a verdict. `score` is the persona's, when it ended the
@@ -260,7 +265,7 @@ export interface AgentOptions {
    * A saved test's route (ADR-0046 phase 2): replayed with no model first; the model takes over only
    * from the step the app no longer matches, or to judge a screen the route's `expect` is missing from.
    */
-  plan?: { steps: PlanStep[]; expect: string } | null;
+  plan?: { steps: PlanStep[]; expect: string; checks?: RouteCheck[] } | null;
   /**
    * Whether this model may name several actions in one answer (ADR-0046). Off for a model that cannot
    * write several tool calls reliably — qwen on Groq could not (D56) — where one answer is one action.
@@ -754,6 +759,35 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
   };
 
   /**
+   * THE ROUTE'S CHECKS (E4.1), on the screen it ended on. `visible` is waited for, as `expect` is. A
+   * `not_visible` is WATCHED for the same time and holds only if its text never shows: a screen still
+   * loading must not read as a bug fixed. A screen the element list cannot speak for judges nothing.
+   */
+  const judgeRoute = async (checks: RouteCheck[], now: UiElement[]): Promise<CheckResult[] | null> => {
+    if (!readable(now)) return null;
+    const out: CheckResult[] = [];
+    for (const c of checks) {
+      if (c.kind === 'visible') { out.push({ ...c, held: await lookFor(c.text, now) }); continue; }
+      out.push({ ...c, held: !(await lookFor(c.text, now)) });
+    }
+    return out;
+  };
+  /** A verdict the checks have a say in: a pass becomes `bug`, `fixed` or a regression's `failed`. */
+  const withChecks = async (
+    o: Extract<AgentOutcome, { evidence: string | null }>, now: UiElement[],
+  ): Promise<Extract<AgentOutcome, { evidence: string | null }>> => {
+    const checks = opts.plan?.checks;
+    if (!checks?.length || o.status !== 'passed') return o;
+    const results = await judgeRoute(checks, now);
+    if (!results) {
+      return { ...o, status: 'failed', summary: 'The route ended on a screen MFARM cannot read, so its checks could not be judged.', checks: [] };
+    }
+    const j = judgeChecks(results);
+    const held = results.filter((x) => x.held).map((x) => checkWords(x));
+    return { ...o, status: j.verdict, summary: j.summary, evidence: held.length ? held.join('; ') : o.evidence, checks: results };
+  };
+
+  /**
    * THE ROUTE, WITHOUT A MODEL. Each step's element is found again by the locator that named it alone
    * (`plan.ts` `locate`) — waited for while the screen loads — and acted on; each is recorded as a
    * `replay` step, billed nothing. When every step worked and `expect` is on the screen, that is the
@@ -866,16 +900,20 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
       }
       obs = await clearInterruptions(await see(true));
     }
-    if (await lookFor(plan.expect, obs.elements)) {
-      const summary = `Replayed the saved route — ${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'}, no AI — `
-        + `and “${plan.expect}” is on the screen.`;
+    if (!plan.expect || await lookFor(plan.expect, obs.elements)) {
+      const route = `Replayed the saved route — ${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'}, no AI`;
+      const base = plan.expect
+        ? { status: 'passed' as const, summary: `${route} — and “${plan.expect}” is on the screen.`, evidence: `“${plan.expect}” on the screen`, steps: n + 1 }
+        : { status: 'passed' as const, summary: `${route}.`, evidence: null, steps: n + 1 };
+      const o = await withChecks(base, obs.elements);
       await record({
-        phase: 'verify', thought: summary,
-        action: { tool: 'finish', input: { passed: true, summary, evidence: `“${plan.expect}” on the screen`, expect: plan.expect }, target: null, screen },
-        result: 'passed', screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length, signals: obs.signals,
+        phase: 'verify', thought: o.summary,
+        action: { tool: 'finish', input: { passed: o.status !== 'failed', summary: o.summary, evidence: o.evidence, expect: plan.expect,
+          ...(o.checks ? { checks: o.checks } : {}) }, target: null, screen },
+        result: o.status, screenshotB64: obs.screenshotB64 || null, elementCount: obs.elements.length, signals: obs.signals,
         usage: { ...NO_USAGE }, model: 'replay', billed: false, startedAt: new Date(), durationMs: 0,
       });
-      return { status: 'passed', summary, evidence: `“${plan.expect}” on the screen`, steps: n };
+      return { ...o, steps: n };
     }
     return stopped(`the end of the route, where “${plan.expect}” was expected but is not on the screen`, null, 'not_expected', null);
   };
@@ -887,7 +925,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
     return stop('device_lost', `The device stopped answering: ${(err as Error).message}`);
   }
   // --- A saved test's route, replayed with no model (ADR-0046 phase 2).
-  if (!explore && opts.plan?.steps.length) {
+  if (!explore && opts.plan && (opts.plan.steps.length || opts.plan.checks?.length)) {
     let r: Awaited<ReturnType<typeof replay>>;
     try {
       r = await replay(opts.plan, start);
@@ -1095,10 +1133,11 @@ export async function runAgent(opts: AgentOptions): Promise<AgentOutcome> {
           result = verdict;
         }
         if (result === verdict) {
-          outcome = {
+          // After a takeover, a route's checks judge the screen the model reached (E4.1).
+          outcome = await withChecks({
             status: verdict, summary: hide(String(input.summary ?? '')),
             evidence: typeof input.evidence === 'string' ? hide(input.evidence) : null, steps: n + 1,
-          };
+          }, current.elements);
         }
       } else {
         pendingVerdict = null;
