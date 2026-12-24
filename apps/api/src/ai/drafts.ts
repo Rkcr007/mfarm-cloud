@@ -3,6 +3,8 @@ import { withTenant } from '../db.ts';
 import { approvalOutcomes } from '../metrics.ts';
 import { byEvidence, evidenceRank, groupFindings, type Groupable } from './findings.ts';
 import type { StepSignals } from './signals.ts';
+import { enqueue } from '../integrations/outbox.ts';
+import { CREATE_ISSUE, type CreateIssuePayload } from '../integrations/linear.ts';
 
 /**
  * BUG DRAFTS (ADR-0060 §1 and §8, migration 087, AI Explore E5.2, MFarm Arc P1-6).
@@ -250,6 +252,8 @@ export interface DraftDetail extends DraftSummary {
   steps: DraftStep[];
   /** What the farm kept that backs it. (`evidence` is the grade, from DraftSummary.) */
   kept: DraftEvidence;
+  /** Its filing in a tracker, once approved with one connected. Null: nothing was asked of a tracker. */
+  filed: DraftFiling | null;
   seen: Array<{ findingId: string; runId: string; persona: string | null; build: string | null; at: string }>;
   markdown: string;
 }
@@ -278,7 +282,11 @@ export function stepLine(action: { tool?: string; input?: Record<string, unknown
 const NOT_A_MOVE = new Set(['report_issue', 'end_exploration', 'finish', 'replay_stopped', 'record_try', 'note']);
 
 export async function readDraft(orgId: string, id: string): Promise<DraftDetail | null> {
-  return withTenant(orgId, async (c) => {
+  return withTenant(orgId, (c) => readDraftOn(c, id));
+}
+
+async function readDraftOn(c: Q, id: string): Promise<DraftDetail | null> {
+  {
     await expireDueBugs(c, id);
     const d = (await c.query<SummaryRow & { lead_finding_id: string | null }>(
       `SELECT ${SUMMARY}, d.lead_finding_id FROM bug_drafts d ${LATEST} WHERE d.id = $1`, [id])).rows[0];
@@ -328,6 +336,9 @@ export async function readDraft(orgId: string, id: string): Promise<DraftDetail 
       `SELECT f.id, f.ai_run_id, f.persona_name, coalesce(b.version_name, b.version_code::text) AS version, f.created_at
          FROM bug_draft_findings x JOIN ai_findings f ON f.id = x.finding_id LEFT JOIN app_builds b ON b.id = f.app_build_id
         WHERE x.draft_id = $1 ORDER BY f.created_at DESC LIMIT 50`, [id])).rows;
+    const filing = (await c.query<{ state: string; external_id: string | null; last_error: string | null; provider: string }>(
+      `SELECT state, external_id, last_error, provider FROM integration_outbox WHERE dedupe_key = $1 ORDER BY created_at DESC LIMIT 1`,
+      [filingKey(id)])).rows[0];
     const detail: DraftDetail = {
       ...summaryOf(d),
       lead: lead ? {
@@ -337,12 +348,13 @@ export async function readDraft(orgId: string, id: string): Promise<DraftDetail 
       } : null,
       steps,
       kept,
+      filed: filing ? { provider: filing.provider, state: filing.state, url: filing.external_id, error: filing.last_error } : null,
       seen: seen.map((s) => ({ findingId: s.id, runId: s.ai_run_id, persona: s.persona_name, build: s.version, at: s.created_at.toISOString() })),
       markdown: '',
     };
     detail.markdown = draftMarkdown(detail);
     return detail;
-  });
+  }
 }
 
 const EVIDENCE_WORDS: Record<string, string> = {
@@ -384,6 +396,35 @@ export function draftMarkdown(d: Pick<DraftDetail, 'title' | 'severity' | 'evide
   }
   lines.push('', '_Drafted by an MFARM exploration and approved by a person._');
   return lines.join('\n');
+}
+
+export interface DraftFiling { provider: string; state: string; url: string | null; error: string | null }
+
+/** One filing per draft, ever: approving twice (it cannot) or a retry is the same outbox row. */
+export const filingKey = (draftId: string) => `bug-draft:${draftId}`;
+
+/**
+ * FILE AN APPROVED DRAFT (ADR-0059 §5): an outbox row, written in the transaction that approved it,
+ * through the org's active Linear connection that names a team for bugs and holds a token. None:
+ * nothing is filed, and the approval says so. The outbox's sender makes the call.
+ */
+export async function fileApproved(c: Q, orgId: string, draftId: string): Promise<'queued' | 'no_tracker'> {
+  const conn = (await c.query<{ id: string; config: { bugTeamId?: string; bugLabelIds?: string[] } }>(
+    `SELECT k.id, k.config FROM integration_connections k
+      WHERE k.org_id = $1 AND k.provider = 'linear' AND k.status = 'active' AND k.config ? 'bugTeamId'
+        AND EXISTS (SELECT 1 FROM integration_credentials cr WHERE cr.connection_id = k.id AND cr.kind = 'token')
+      ORDER BY k.created_at LIMIT 1`, [orgId])).rows[0];
+  if (!conn) return 'no_tracker';
+  const d = await readDraftOn(c, draftId);
+  if (!d) return 'no_tracker';
+  await enqueue(c, {
+    orgId, connectionId: conn.id, operation: CREATE_ISSUE, dedupeKey: filingKey(draftId),
+    payload: {
+      teamId: conn.config.bugTeamId!, labelIds: conn.config.bugLabelIds ?? [],
+      title: d.title, description: d.markdown.replace(/^## .*\n\n/, ''),
+    } satisfies CreateIssuePayload,
+  });
+  return 'queued';
 }
 
 /** Edit a drafted bug's title before it is decided (ADR-0060 §8). False once it is decided. */

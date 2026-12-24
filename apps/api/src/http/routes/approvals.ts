@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { requireTenant } from '../server.ts';
 import { decideApproval, listApprovals, readApproval, type ApprovalState } from '../../ai/approvals.ts';
+import { fileApproved } from '../../ai/drafts.ts';
 
 /**
  * THE APPROVAL QUEUE (ADR-0060 §8–§9, migration 074, MFarm Arc P1-3).
@@ -72,10 +73,14 @@ export async function approvalRoutes(app: FastifyInstance): Promise<void> {
       if (asked.kind === 'bug' && req.body.decision === 'reject' && !req.body.reason?.trim()) {
         throw badRequest('Say why this is not a bug: the reasons are how the drafting is measured.');
       }
+      // An approved bug is filed in the same transaction (ADR-0059 §5), when a tracker takes bugs.
+      let filing: 'queued' | 'no_tracker' | null = null;
       const r = await decideApproval(orgId, req.params.id, { userId: p.userId }, {
         decision: req.body.decision, scope: req.body.scope, reason: req.body.reason ?? null,
+        inTx: asked.kind === 'bug' && req.body.decision === 'approve' && asked.bugDraftId
+          ? async (c) => { filing = await fileApproved(c, orgId, asked.bugDraftId!); } : undefined,
       });
-      if (r.ok) return { approval: r.approval };
+      if (r.ok) return filing ? { approval: r.approval, filing } : { approval: r.approval };
       if (r.error === 'not_found') throw notFound('Approval');
       if (r.error === 'expired') {
         throw conflict('approval_expired', asked.kind === 'bug'

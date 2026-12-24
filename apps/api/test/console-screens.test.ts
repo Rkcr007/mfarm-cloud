@@ -8865,7 +8865,7 @@ describe('the AI testing screen', () => {
       const yes = sent.filter((x) => x.method === 'POST').at(-1)!;
       assert.equal(yes.url, '/v1/approvals/ap-bug/decision');
       assert.deepEqual(yes.body, { decision: 'approve', scope: 'once' });
-      assert.match(textOf(toasts), /Nothing is filed yet: no tracker is connected/, 'approving must not read as filed');
+      assert.match(textOf(toasts), /Nothing is filed: no Linear connection here names a team for bugs/, 'approving must not read as filed');
 
       // "Not a bug": refused here with no reason, and sent with one.
       mod.state.ai.approvals = queue();
@@ -8915,6 +8915,25 @@ describe('the AI testing screen', () => {
         recent: [{ ...bug, state: 'rejected', decidedByEmail: 'qa@example.org', decidedAt: new Date().toISOString(), reason: 'a brand name' }] };
       tree = mod.SCREENS.ai();
       assert.match(textOf(tree), /rejected — bug: Login button left in English by qa@example\.org \(“a brand name”\)/);
+
+      // With a Linear connection that takes bugs, the farm says it is on its way, and no more than that.
+      stubFetch({ '/v1/approvals/ap-bug/decision': { approval: { ...bug, state: 'approved' }, filing: 'queued' }, '/v1/approvals': { approvals: [] } });
+      toasts.replaceChildren();
+      mod.state.ai.approvals = queue();
+      findByText(mod.SCREENS.ai(), 'Approve').click();
+      await settle();
+      assert.match(textOf(toasts), /It is being filed in Linear\. The link appears here once Linear answers\./);
+
+      // Approved and filed: the decided line links the Linear issue, once the draft's detail says so.
+      stubFetch({ '/v1/ai/bug-drafts/dr-1': { bugDraft: { id: 'dr-1', kept: null,
+        filed: { provider: 'linear', state: 'sent', url: 'https://linear.app/example/issue/BUG-7', error: null } } } });
+      mod.state.ai.approvals = { ...queue(), items: [], recent: [{ ...bug, state: 'approved', decidedByEmail: 'qa@example.org', decidedAt: new Date().toISOString() }] };
+      await mod.loadApprovals().catch(() => {});
+      mod.state.ai.approvals = { ...queue(), items: [], recent: [{ ...bug, state: 'approved', decidedByEmail: 'qa@example.org', decidedAt: new Date().toISOString() }] };
+      mod.SCREENS.ai();
+      await settle();
+      const filed = findByText(mod.SCREENS.ai(), 'Filed in Linear', 'a');
+      assert.equal(filed?.getAttribute('href'), 'https://linear.app/example/issue/BUG-7');
     });
 
     test('the loaders fill what the screens read: the queue from two reads, a mission by its id', async () => {

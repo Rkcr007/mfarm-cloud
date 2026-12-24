@@ -800,10 +800,24 @@ curl -s -X POST https://farm.mfarm.app/v1/approvals/$ID/decision -H "cookie: $SE
 - **Drafted bugs wait in the same queue** (kind `bug`, AI Explore E5.2, migration 087). An exploration's
   findings become one draft per problem as the run ends; a repeat only adds to its count. A person
   approves once (no "for this run"), edits the title first if needed, or rejects with a reason, which
-  is required. **Approving files nothing:** no tracker is connected; copy the draft as Markdown
-  (`GET /v1/ai/bug-drafts/:id` → `markdown`). Nobody deciding in `MFARM_BUG_APPROVAL_HOURS` (default
+  is required. **Approving files it in Linear** when a Linear connection names a team for bugs (below);
+  otherwise nothing is filed, and the draft can be copied as Markdown (`GET /v1/ai/bug-drafts/:id` →
+  `markdown`). Nobody deciding in `MFARM_BUG_APPROVAL_HOURS` (default
   336, two weeks) leaves it unfiled, and it is asked about again if it is found again. Expiry happens
   when the queue or the drafts are read; nothing waits on a bug.
+- **File approved bugs in Linear** (#304). An owner or admin, signed in, or a `full` key:
+  1. In Linear, make a key that can create issues in the team (a personal API key `lin_api_…`, or an
+     OAuth app token), and note the team's id and any label ids (Linear → Settings → API, or its
+     GraphQL `teams { nodes { id name } }`).
+  2. `POST /v1/integrations {"provider":"linear","label":"Bugs"}` → the connection's `id`.
+  3. `PUT /v1/integrations/<id>/credentials/token {"value":"<the key>"}`: sealed, never read back.
+  4. `PATCH /v1/integrations/<id> {"bugs":{"teamId":"<team id>","labelIds":["<label id>"]}}`;
+     `{"bugs":{"teamId":null}}` stops it.
+  From then on Approve writes an outbox row in the same transaction, and the sender makes one
+  `issueCreate` (title, the draft's Markdown, a hidden `<!-- mfarm:bug-draft:<id> -->` marker). A
+  retry after a lost answer searches for the marker first, so nothing files twice. The draft's
+  `filed` and the console's decided list show the issue's link, or why it was not filed (an `auth`
+  failure is dead at once: set the token again). Only `api.linear.app` is ever called.
 
 ## Ship a change
 
