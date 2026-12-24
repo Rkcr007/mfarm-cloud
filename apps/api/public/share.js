@@ -259,6 +259,9 @@ function aiStepText(s) {
     case 'launch_app': return `Opened ${i.app_id}`;
     case 'wait': return `Waited ${i.seconds}s`;
     case 'finish': return i.passed ? 'Concluded: passed' : 'Concluded: failed';
+    // What was done to the phone before the first step (E4.5).
+    case 'setup': return i.permissions ? `Set up: granted ${i.permissions.map((p) => String(p).replace('android.permission.', '')).join(', ')}`
+      : i.file ? `Set up: put ${i.file} in Download` : i.deepLink ? `Set up: opened ${i.deepLink}` : i.test ? 'Set up: signed in with a saved test, no AI' : 'Set up';
     // Why the saved route stopped (E4.4): the kind only — the API sends no app text for it.
     case 'replay_stopped': return `The saved route stopped${Number.isInteger(i.step) ? ` at step ${i.step}` : ' at the end'}: ${SHARE_REPLAY_STOP[i.kind] || 'see the screen'}`;
     default: return s.tool ? s.tool : 'Planned the checkpoints';

@@ -226,7 +226,9 @@ export type StopReason =
   | 'cancelled' | 'interrupted' | 'budget' | 'step_cap' | 'no_action'
   | 'model_refused' | 'model_error' | 'device_lost' | 'no_device'
   /** `LOOP_STOP` turns in a row showed nothing the run had not already seen (ADR-0064 §4). */
-  | 'looped';
+  | 'looped'
+  /** An exploration's setup could not be applied before its first step (E4.5, runner.ts). */
+  | 'setup_failed';
 
 export type AgentOutcome =
   /**

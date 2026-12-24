@@ -19,6 +19,7 @@ import type { QueueGate } from '../../ai/queue.ts';
 import { refuseUnknownSecrets } from '../../ai/secret-store.ts';
 import { diffRoutes, routeOf, type PlanStep, type RecordedStep } from '../../ai/plan.ts';
 import { checkFromFinding, isChecks, type CheckResult } from '../../ai/checks.ts';
+import { SETUP_SCHEMA, setupJson, setupOf, type RunSetup, type SetupBody } from '../../ai/setup.ts';
 import { latestPlan, writePlan } from '../../ai/plan-store.ts';
 import { BRIEFS, BRIEFS_WITH_FOCUS, defaultExplorePrompt, isBrief, type Brief } from '../../ai/explore.ts';
 import { BUILT_IN_PERSONAS, personaJson } from '../../ai/personas.ts';
@@ -53,6 +54,7 @@ function requireSpender(req: FastifyRequest): { orgId: string; userId: string | 
 
 interface RunRow {
   checks?: unknown;
+  setup?: unknown;
   id: string; prompt: string; profile: string; platform: string; region: string | null;
   app_ref: string | null; step_cap: number; status: string; stop_reason: string | null;
   summary: string | null; evidence: string | null; model: string | null; session_id: string | null;
@@ -67,7 +69,7 @@ interface RunRow {
 const RUN_COLUMNS = `r.id, r.prompt, r.profile, r.platform, r.region, r.app_ref, r.step_cap, r.status,
   r.stop_reason, r.summary, r.evidence, r.model, r.session_id, r.run_id, r.steps, r.cost_inr,
   r.created_at, r.started_at, r.ended_at, r.cancel_requested_at, u.email AS created_by_email,
-  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, r.stall_calls, r.checks,
+  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, r.stall_calls, r.checks, r.setup,
   CASE WHEN r.mode = 'crawl' THEN (SELECT count(*)::int FROM ai_steps st WHERE st.ai_run_id = r.id AND st.input_tokens > 0) END AS model_calls,
   (SELECT count(*)::int FROM ai_findings f WHERE f.ai_run_id = r.id) AS finding_count, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
   (SELECT p.version FROM ai_test_plans p WHERE p.id = r.plan_id) AS plan_version`;
@@ -119,6 +121,8 @@ function runJson(r: RunRow) {
      * run is `bug` while it still fails, `fixed` once it holds. The texts are the app's, for its owner.
      */
     checks: Array.isArray(r.checks) ? r.checks as CheckResult[] : null,
+    /** What was done to the phone before the persona's first step (E4.5); never a file's bytes. */
+    setup: setupJson(r.setup as RunSetup | null),
     brief: r.brief,
     /** Who explored, as they were when the run started; null for a task. */
     persona: r.persona ? { id: r.persona.id ?? null, name: r.persona.name ?? null, settingsText: r.persona.settingsText ?? null } : null,
@@ -202,7 +206,7 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
 
   app.post<{ Body: {
     prompt?: string; profile?: string; platform?: string; region?: string; appId?: string; stepCap?: number;
-    mode?: 'task' | 'explore' | 'crawl'; persona?: string; brief?: string; stallCalls?: number;
+    mode?: 'task' | 'explore' | 'crawl'; persona?: string; brief?: string; stallCalls?: number; setup?: SetupBody;
   } }>(
     '/ai/runs',
     {
@@ -221,6 +225,7 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
             region: { type: 'string', minLength: 1, maxLength: 64 },
             appId: { type: 'string', minLength: 1, maxLength: 300 },
             stepCap: { type: 'integer', minimum: 1, maximum: Math.max(200, CRAWL_MAX_STEPS) },
+            setup: SETUP_SCHEMA,
           },
         },
       },
@@ -238,6 +243,18 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
       if (!explore && (req.body.persona || req.body.brief)) {
         throw badRequest('persona and brief belong to an exploration: send mode "explore" with them.');
       }
+      // What is done to the phone before the persona's first step (E4.5).
+      if (!explore && req.body.setup) throw badRequest('setup belongs to an exploration: send mode "explore" with it.');
+      const setup = req.body.setup ? setupOf(req.body.setup) : null;
+      if (setup?.test) {
+        const t = await withTenant(orgId, async (c) => (await c.query<{ id: string; prompt: string; platform: 'android' | 'ios' }>(
+          'SELECT id, prompt, platform FROM ai_tests WHERE org_id = $1 AND id = $2 AND archived_at IS NULL', [orgId, uuidParam(setup.test!, 'AI test')],
+        )).rows[0]);
+        if (!t) throw badRequest('The setup names a saved test this organisation does not have.');
+        if (t.platform !== platform || !(await latestPlan(orgId, t.id, t.prompt, platform))) {
+          throw badRequest('The setup test has no saved route to replay. Run it once until it passes, so MFARM keeps its route — a setup never calls the AI.');
+        }
+      }
       const said = req.body.prompt?.trim() ?? '';
       if (!explore && !crawl && !said) throw badRequest('The prompt is empty.');
       const prompt = crawl ? CRAWL_PROMPT : said || defaultExplorePrompt(String(explore!.persona.name), explore!.brief);
@@ -246,7 +263,7 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
       const id = await queueAiRun(orgId, {
         prompt, profile: req.body.profile, platform,
         region: req.body.region ?? null, appRef: req.body.appId ?? null, stepCap: req.body.stepCap,
-        createdBy: userId, explore, crawl,
+        createdBy: userId, explore, crawl, setup,
       }, gateFor(opts, 'require'));
       const row = await readRun(orgId, id);
       return reply.code(201).send({ aiRun: runJson(row) });

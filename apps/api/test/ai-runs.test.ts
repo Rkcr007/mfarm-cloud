@@ -116,7 +116,7 @@ function startUpstream(): Promise<string> {
           if (noFocusedField) return json(404, { error: 'no such element', message: 'nothing has focus' });
           return json(200, { 'element-6066-11e4-a52e-4f735466cecf': 'el-1' });
         }
-        if (u.endsWith('/value') || u.endsWith('/execute/sync')) return json(200, null);
+        if (u.endsWith('/value') || u.endsWith('/execute/sync') || u.endsWith('/appium/device/push_file')) return json(200, null);
       }
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ value: { error: 'unknown command', message: u } }));
@@ -2147,6 +2147,84 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
       const back = await runIt();
       assert.equal(back.aiRun.status, 'failed');
       assert.match(back.aiRun.summary, /A check that held before does not: “Log in” is not on the screen/);
+    } finally {
+      source = SOURCE;
+    }
+  });
+
+  test('an exploration starts set up: permissions, a file, the sign-in replayed with no AI, a deep link — and a stuck sign-in stops it before the persona (E4.5)', async () => {
+    await resetFleet();
+    await seedDevice(); await seedDevice(); await seedDevice();
+    await canExplore();
+    const up = await upload('dev.mfarm.ai.setup');
+    const buildId = (up.json() as { app: { id: string } }).app.id;
+    // The sign-in: a saved test, run once with the model so its route is kept.
+    const signIn = (await app.inject({ method: 'POST', url: '/v1/ai/tests', headers: auth(keyA),
+      payload: { region: REGION, name: 'Setup sign-in', prompt: 'Sign in for the setup', appPackage: 'dev.mfarm.ai.setup' } })).json().aiTest as { id: string };
+    scripts.set('Sign in for the setup', [{ tools: [
+      { tool: 'tap_element', input: { index: 1, why: 'log in' } },
+      { tool: 'finish', input: { passed: true, summary: 'In', evidence: 'Log in', expect: 'Log in', why: 'done' } },
+    ] }]);
+    const first = await app.inject({ method: 'POST', url: `/v1/ai/tests/${signIn.id}/run`, headers: auth(keyA), payload: { appId: buildId } });
+    assert.equal((await settleDoingActions(first.json().aiRun.id)).aiRun.status, 'passed');
+
+    // A setup is an exploration's, and says what is wrong with it in words.
+    const refuse = async (body: Record<string, unknown>, words: RegExp) => {
+      const res = await startRun(body);
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.match(String((res.body as unknown as { error: { message: string } }).error.message), words);
+    };
+    await refuse({ prompt: 'Log in', setup: { deepLink: 'pantry://x' } }, /setup belongs to an exploration/);
+    await refuse({ mode: 'explore', persona: 'builtin:layla', appId: buildId, setup: { permissions: ['CAMERA'] } }, /not an Android permission/);
+    await refuse({ mode: 'explore', persona: 'builtin:layla', appId: buildId, setup: { deepLink: 'javascript://alert(1)' } }, /not a URL the app can open/);
+    await refuse({ mode: 'explore', persona: 'builtin:layla', appId: buildId, setup: { files: [{ name: '../etc', data: 'YQ==' }] } }, /not a plain file name/);
+    const routeless = (await app.inject({ method: 'POST', url: '/v1/ai/tests', headers: auth(keyA),
+      payload: { region: REGION, name: 'Never ran', prompt: 'A sign-in nobody ran' } })).json().aiTest as { id: string };
+    await refuse({ mode: 'explore', persona: 'builtin:layla', appId: buildId, setup: { test: routeless.id } }, /no saved route to replay/);
+
+    scripts.set('You are Layla, on brief “explore”', [{ tool: 'end_exploration', input: { summary: 'Fine.', score: 7, why: 'done' } }]);
+    recorded = [];
+    const before = calls.length;
+    const setup = { test: signIn.id, deepLink: 'pantry://item/4', permissions: ['android.permission.CAMERA'],
+      files: [{ name: 'list.csv', data: Buffer.from('milk,eggs').toString('base64') }] };
+    const r = await startRun({ mode: 'explore', persona: 'builtin:layla', appId: buildId, setup });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const done = await settleDoingActions(r.body.aiRun.id);
+    assert.equal(done.aiRun.status, 'explored', JSON.stringify(done.aiRun));
+    const steps = done.steps as Array<{ n: number; phase: string; action: { tool: string; input: Record<string, unknown> } | null; result: string }>;
+    // The setup first, each a step; the sign-in replayed (no AI); then Layla, numbered after it.
+    assert.deepEqual(steps.map((x) => [x.action?.tool, x.result]).slice(0, 7), [
+      ['setup', 'done'], ['setup', 'done'], ['tap_element', 'ok'], ['finish', 'passed'], ['setup', 'done'], ['setup', 'done'], ['end_exploration', 'explored'],
+    ]);
+    assert.deepEqual(steps.map((x) => x.n).slice(0, 7), [1, 2, 3, 4, 5, 6, 7]);
+    assert.equal(calls.length - before, 1, 'one model call: Layla\'s; the sign-in was replayed');
+    const told = JSON.stringify(calls.at(-1)!.messages);
+    assert.doesNotMatch(told, /Sign in for the setup/, 'a clean context: nothing of the setup is in hers');
+    // What the phone was asked, through the hub — no shell.
+    const sent = recorded.filter((x) => x.url.includes('/execute/sync') || x.url.includes('push_file')).map((x) => x.body as Record<string, unknown>);
+    assert.ok(sent.some((b) => b.script === 'mobile: changePermissions'
+      && JSON.stringify(b.args) === JSON.stringify([{ permissions: ['android.permission.CAMERA'], appPackage: 'dev.mfarm.ai.setup', action: 'grant' }])));
+    assert.ok(sent.some((b) => b.path === '/sdcard/Download/list.csv' && b.data === setup.files[0]!.data));
+    assert.ok(sent.some((b) => b.script === 'mobile: deepLink' && JSON.stringify(b.args) === JSON.stringify([{ url: 'pantry://item/4', package: 'dev.mfarm.ai.setup' }])));
+    // The file's bytes are not kept once they are on the phone: only its name and size.
+    assert.deepEqual(done.aiRun.setup.files, [{ name: 'list.csv', sizeBytes: 9 }]);
+    const stored = await withSystem(async (c) => (await c.query('SELECT setup FROM ai_runs WHERE id = $1', [r.body.aiRun.id])).rows[0].setup);
+    assert.equal(JSON.stringify(stored).includes(setup.files[0]!.data), false);
+
+    // The app changed under the sign-in: the setup stops the run on that screen, before Layla.
+    source = SOURCE.replace('text="Log in" resource-id="com.acme:id/login"', 'text="Continue" resource-id="com.acme:id/next"');
+    try {
+      await seedDevice();
+      await canExplore();
+      const mid = calls.length;
+      const stuck = await settleDoingActions((await startRun({ mode: 'explore', persona: 'builtin:layla', appId: buildId, setup: { test: signIn.id } })).body.aiRun.id);
+      assert.equal(stuck.aiRun.status, 'error');
+      assert.equal(stuck.aiRun.stopReason, 'setup_failed');
+      assert.match(stuck.aiRun.summary, /The sign-in setup “Setup sign-in” did not get through/);
+      assert.equal(calls.length, mid, 'Layla never started; the setup never called the AI');
+      const ss = stuck.steps as Array<{ action: { tool: string } | null; screenshotUrl: string | null }>;
+      assert.ok(ss.some((x) => x.action?.tool === 'replay_stopped' && x.screenshotUrl), 'the screen it stopped on');
+      assert.equal(ss.some((x) => x.action?.tool === 'end_exploration'), false);
     } finally {
       source = SOURCE;
     }

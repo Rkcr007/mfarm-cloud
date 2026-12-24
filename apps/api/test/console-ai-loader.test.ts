@@ -455,3 +455,34 @@ describe('a finding kept as a test (E4.1)', () => {
     assert.equal((globalThis as any).location.hash, '#/ai/tests');
   });
 });
+
+describe('an exploration that starts set up (E4.5)', () => {
+  test('the form sends a setup only when asked, permissions by their short names, and offers only tests with a route to sign in', async () => {
+    assert.equal(mod.aiSetupBody({}), null);
+    assert.deepEqual(mod.aiSetupBody({ setupTest: 't1', deepLink: ' pantry://item/4 ', permissions: 'camera, android.permission.READ_CONTACTS' }),
+      { test: 't1', deepLink: 'pantry://item/4', permissions: ['android.permission.CAMERA', 'android.permission.READ_CONTACTS'] });
+    (globalThis as unknown as { fetch: unknown }).fetch = (url: string) => {
+      const u = String(url);
+      const body = u.startsWith('/v1/ai/tests') ? { aiTests: [
+        { id: 't1', name: 'Sign in', prompt: 'Sign in', routeVersion: 2, replay: true, platform: 'android', recent: [] },
+        { id: 't2', name: 'Never passed', prompt: 'x', routeVersion: null, replay: true, platform: 'android', recent: [] },
+      ] } : u.startsWith('/v1/ai/screen-map?') ? { build: 'b2', appPackage: 'p', runs: 0, screens: [], moves: [], lanes: [], unreached: {}, merges: [] }
+        : u.startsWith('/v1/ai/findings') ? { findings: [], groups: [] } : u.startsWith('/v1/ai/runs') ? { aiRuns: [] } : { aiPersonas: [] };
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+    };
+    fresh({ name: 'ai' });
+    mod.state.apps = [{ id: 'b2', packageName: 'p', versionName: '1', platform: 'android' }];
+    mod.state.route = { name: 'ai', id: null, lens: 'explore', intent: { build: 'b2' } };
+    mod.state.ai.personas = { items: [], loaded: false, loading: false };
+    mod.state.ai.explore = { form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
+      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+      map: { build: null, data: null, loaded: false, loading: false, failed: false }, pick: [],
+      diff: { build: null, base: null, data: null, loading: false, failed: false } };
+    mod.SCREENS.ai();
+    await settle();
+    const page = textOf(mod.SCREENS.ai());
+    assert.match(page, /Start set up \(optional\)/);
+    assert.match(page, /Sign in/);
+    assert.doesNotMatch(page, /Never passed/, 'a test with no route cannot sign in: a setup never calls the AI');
+  });
+});
