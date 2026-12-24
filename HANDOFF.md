@@ -6537,3 +6537,24 @@ when the feature is broken. See issues 37 and 38.
       - So does offering a held account, now that the held account is the one used least recently.
     - The accounts themselves are the owner's (#286): until then pools are tested with made-up values.
 
+207. **EVERY MODEL CALL OF A RUN IS TRACED.** 2026-12-24. ADR-0067, Arc P0-6 (#295). Migration 092.
+    - 092 adds:
+      - `ai_steps.model_ms`: the call's own latency, from `call()` in `agent.ts`, on the step that
+        carries the cost only;
+      - `ai_runs.prompt_fingerprint`: `explorerFingerprint()`, now memoised, set in `driveRun` when a
+        model is asked.
+    - `GET /v1/ai/runs/:id/trace` lists calls, fallbacks (neither the run's model nor the strong model),
+      totals and `timedCalls`. Run detail steps carry `modelMs`, and the run carries `promptFingerprint`.
+    - Metrics: `mfarm_ai_model_calls_total{model,outcome}`, `mfarm_ai_model_call_seconds{model}` and
+      `mfarm_ai_model_tokens_total{model,kind}`, counted in the runner's `record` beside the ledger
+      row. A failure is counted when a run ends on `model_error`.
+    - Console: `aiModelCallsLine` on the run page.
+    - The test harness's scripted turn can say `servedAs`, which is how a fallback answering is played.
+    - Tests: one in `ai-runs.test.ts` (the trace, the bill equal to the trace, a fallback, the
+      series, 404s) and one console test. Dropping `model_ms` from the insert fails the run test.
+    - Still open on #295:
+      - Vertex AI (the owner's IAM grant);
+      - on-screen redaction of codes, cards and personal data (ADR-0061 §8, waits on the pilot app,
+        #281);
+      - an input hash per call (§9).
+

@@ -12,7 +12,7 @@ import { diagnoseSession, diagnosisJson, DIAGNOSIS_SELECT } from '../../ai/diagn
 import { exportScript, type ScriptLang, type ExportStep } from '../../ai/export.ts';
 import { toEcrTrace, toMaestroFlow } from '../../ai/ecr.ts';
 import type { Model } from '../../ai/agent.ts';
-import { configuredSlots } from '../../ai/provider.ts';
+import { aiStrongModelId, configuredSlots } from '../../ai/provider.ts';
 import { aiReadiness } from '../../ai/readiness.ts';
 import { MASK, redact, redactDeep, secretsIn, stripToolMarkup } from '../../ai/secrets.ts';
 import type { QueueGate } from '../../ai/queue.ts';
@@ -70,12 +70,13 @@ interface RunRow {
   mode: string; brief: string | null; persona: { id?: string; name?: string; settingsText?: string } | null;
   score: number | null; finding_count: number; stall_calls: number | null; model_calls: number | null;
   reproduced: string | null; reproduced_step: number | null;
+  prompt_fingerprint?: string | null;
 }
 
 const RUN_COLUMNS = `r.id, r.prompt, r.profile, r.platform, r.region, r.app_ref, r.step_cap, r.status,
   r.stop_reason, r.summary, r.evidence, r.model, r.session_id, r.run_id, r.steps, r.cost_inr,
   r.created_at, r.started_at, r.ended_at, r.cancel_requested_at, u.email AS created_by_email,
-  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, r.stall_calls, r.checks, r.setup, r.reproduced, r.reproduced_step,
+  r.ai_test_id, r.trigger, r.mission_id, r.mode, r.brief, r.persona, r.score, r.stall_calls, r.checks, r.setup, r.reproduced, r.reproduced_step, r.prompt_fingerprint,
   CASE WHEN r.mode = 'crawl' THEN (SELECT count(*)::int FROM ai_steps st WHERE st.ai_run_id = r.id AND st.input_tokens > 0) END AS model_calls,
   (SELECT count(*)::int FROM ai_findings f WHERE f.ai_run_id = r.id) AS finding_count, (SELECT t.name FROM ai_tests t WHERE t.id = r.ai_test_id) AS test_name,
   (SELECT p.version FROM ai_test_plans p WHERE p.id = r.plan_id) AS plan_version`;
@@ -103,6 +104,8 @@ function runJson(r: RunRow) {
     summary: redact(r.summary, secrets),
     evidence: redact(r.evidence, secrets),
     model: r.model,
+    /** Which prompt the model was given (P0-6): the benchmark's fingerprint (E5.3). Null when no model was asked. */
+    promptFingerprint: r.prompt_fingerprint ?? null,
     sessionId: r.session_id,
     runId: r.run_id,
     steps: r.steps,
@@ -400,6 +403,51 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
     };
   });
 
+  /**
+   * EVERY MODEL CALL OF A RUN, TRACED (Arc P0-6, #295; ADR-0067): which model answered, with which
+   * prompt, what it read and wrote, what it cost and how long it was waited on. A call answered by
+   * neither the run's model nor the farm's strong model is a FALLBACK (ADR-0044), and says so.
+   * Rule and replay steps called no model and are not here. Numbers only: nothing the model said.
+   */
+  app.get<{ Params: { id: string } }>('/ai/runs/:id/trace', async (req) => {
+    const { orgId } = requireTenant(req);
+    const id = uuidParam(req.params.id);
+    const { run, calls } = await withTenant(orgId, async (c) => {
+      const run = (await c.query<{ id: string; model: string | null; prompt_fingerprint: string | null; status: string }>(
+        'SELECT id, model, prompt_fingerprint, status FROM ai_runs WHERE org_id = $1 AND id = $2', [orgId, id])).rows[0];
+      if (!run) return { run: null, calls: [] };
+      const calls = (await c.query<{
+        n: number; phase: string; model: string; input_tokens: number; output_tokens: number; cache_read_tokens: number;
+        cache_write_tokens: number; price_inr: string; model_ms: number | null; started_at: Date;
+      }>(
+        `SELECT n, phase, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, price_inr, model_ms, started_at
+           FROM ai_steps WHERE org_id = $1 AND ai_run_id = $2
+            AND (input_tokens > 0 OR output_tokens > 0 OR model_ms IS NOT NULL) ORDER BY n`, [orgId, id])).rows;
+      return { run, calls };
+    });
+    if (!run) throw notFound('AI run');
+    const strong = aiStrongModelId();
+    const expected = new Set([run.model, strong].filter((m): m is string => Boolean(m)));
+    const list = calls.map((s) => ({
+      step: s.n, phase: s.phase, model: s.model, fallback: !expected.has(s.model),
+      inputTokens: s.input_tokens, outputTokens: s.output_tokens, cacheReadTokens: s.cache_read_tokens, cacheWriteTokens: s.cache_write_tokens,
+      priceInr: Number(s.price_inr), modelMs: s.model_ms, startedAt: s.started_at.toISOString(),
+    }));
+    const sum = (k: 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'priceInr') => list.reduce((t, x) => t + x[k], 0);
+    const timed = list.filter((x) => typeof x.modelMs === 'number');
+    return {
+      aiRunId: run.id, status: run.status, model: run.model, strongModel: strong, promptFingerprint: run.prompt_fingerprint,
+      calls: list,
+      totals: {
+        calls: list.length, fallbacks: list.filter((x) => x.fallback).length,
+        inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'), cacheReadTokens: sum('cacheReadTokens'), cacheWriteTokens: sum('cacheWriteTokens'),
+        priceInr: Math.round(sum('priceInr') * 100) / 100,
+        // Over the calls that were timed: steps recorded before migration 092 have no latency.
+        modelMs: timed.reduce((t, x) => t + (x.modelMs ?? 0), 0), timedCalls: timed.length,
+      },
+    };
+  });
+
   app.get<{ Querystring: { limit?: number } }>(
     '/ai/runs',
     { schema: { querystring: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 200 } } } } },
@@ -427,10 +475,10 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
         n: number; phase: string; thought: string | null; action: unknown; result: string | null;
         screenshot_sha256: string | null; element_count: number | null; price_inr: string;
         input_tokens: number; output_tokens: number; started_at: Date; duration_ms: number; model: string;
-        signals: unknown;
+        signals: unknown; model_ms: number | null;
       }>(
         `SELECT n, phase, thought, action, result, screenshot_sha256, element_count, price_inr,
-                input_tokens, output_tokens, started_at, duration_ms, model, signals
+                input_tokens, output_tokens, started_at, duration_ms, model, signals, model_ms
            FROM ai_steps WHERE org_id = $1 AND ai_run_id = $2 ORDER BY n`, [orgId, id],
       )).rows;
       // What the agent said and typed, masked with the task's own secrets: a model repeats what it
@@ -480,6 +528,8 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
           by: s.model,
           startedAt: s.started_at.toISOString(),
           durationMs: s.duration_ms,
+          /** The model call's own latency, on the step that carried it (P0-6); null otherwise. */
+          modelMs: s.model_ms,
           // What the screen showed without a model (ADR-0064 §4): signature, novelty, a11y, crash. Null
           // on steps recorded before migration 076. Element names in it are the app's, masked the same way.
           signals: redactDeep(s.signals ?? null, secrets),

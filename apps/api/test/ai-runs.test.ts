@@ -131,11 +131,13 @@ function startUpstream(): Promise<string> {
 
 // ---------------------------------------------------------------- the model
 
-type Turn =
+type Turn = (
   | { tool: string; input: Record<string, unknown> }
   | { tools: Array<{ tool: string; input: Record<string, unknown> }> }
   | { text: string }
-  | { fail: Error };
+  | { fail: Error }
+  // The model the answer says it came from: another one is how a fallback provider shows (ADR-0044).
+) & { servedAs?: string };
 
 /** Each run's conversation, keyed by the task text so concurrent runs cannot share a script. */
 const scripts = new Map<string, Turn[]>();
@@ -172,7 +174,7 @@ const scriptedModel: Model = async (params) => {
       ...uses.map((u) => ({ type: 'tool_use', id: `tu_${randomUUID()}`, name: u.tool, input: u.input }))]
     : [{ type: 'text', text: (t as { text: string }).text }];
   return {
-    id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model: params.model,
+    id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', model: t.servedAs ?? params.model,
     content, stop_reason: uses.length ? 'tool_use' : 'end_turn', stop_sequence: null,
     usage: { input_tokens: 1200, output_tokens: 80, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 },
   } as unknown as Anthropic.Beta.BetaMessage;
@@ -1900,6 +1902,51 @@ describe('test accounts, leased to one run at a time (ADR-0066)', () => {
       if (poll === undefined) delete process.env.MFARM_ACCOUNT_POLL_MS; else process.env.MFARM_ACCOUNT_POLL_MS = poll;
       scripts.delete(TASK);
     }
+  });
+});
+
+describe('every model call of a run, traced (Arc P0-6, ADR-0067)', () => {
+  test('model, prompt version, tokens, cost and latency per call; a fallback says so; another org sees nothing', async () => {
+    await resetFleet();
+    const TASK = 'Trace this task end to end';
+    const { registry } = await import('../src/metrics.ts');
+    const series = (re: RegExp) => Number(registry.render().split('\n').find((l) => re.test(l))?.split(' ').pop() ?? 0);
+    const okBefore = series(/^mfarm_ai_model_calls_total\{model="fallback-model-x",outcome="ok"\}/);
+    scripts.set(TASK, [
+      { tools: [
+        { tool: 'tap_element', input: { index: 0, why: 'the field' } },
+        { tool: 'type_text', input: { text: 'hello', submit: false, why: 'type' } },
+      ] },
+      // The second answer came from another provider's model: a fallback (made-up id).
+      { tool: 'finish', input: { passed: true, summary: 'Done', evidence: 'The screen', why: 'done' }, servedAs: 'fallback-model-x' },
+    ]);
+    const { body } = await startRun({ prompt: TASK, region: REGION });
+    const done = await settle(body.aiRun.id) as unknown as { aiRun: { status: string; costInr: number; promptFingerprint: string | null } };
+    assert.equal(done.aiRun.status, 'passed', JSON.stringify(done.aiRun));
+    assert.equal(done.aiRun.promptFingerprint, explorerFingerprint(), 'the run says which prompt it was given');
+
+    const res = await app.inject({ method: 'GET', url: `/v1/ai/runs/${body.aiRun.id}/trace`, headers: auth(keyA) });
+    assert.equal(res.statusCode, 200, res.body);
+    const t = res.json() as {
+      model: string; promptFingerprint: string;
+      calls: { step: number; model: string; fallback: boolean; inputTokens: number; priceInr: number; modelMs: number | null }[];
+      totals: { calls: number; fallbacks: number; inputTokens: number; priceInr: number; modelMs: number; timedCalls: number };
+    };
+    assert.equal(t.promptFingerprint, explorerFingerprint());
+    // Two answers, three steps: the parallel turn's second step carried no call of its own.
+    assert.deepEqual(t.calls.map((x) => [x.step, x.model, x.fallback]), [[1, 'claude-opus-5', false], [3, 'fallback-model-x', true]]);
+    assert.ok(t.calls.every((x) => typeof x.modelMs === 'number' && x.modelMs >= 0 && x.inputTokens === 1200), JSON.stringify(t.calls));
+    assert.deepEqual([t.totals.calls, t.totals.fallbacks, t.totals.timedCalls, t.totals.inputTokens], [2, 1, 2, 2400]);
+    assert.equal(t.totals.priceInr, done.aiRun.costInr, 'the trace and the bill are one ledger');
+    const second = await withSystem((c) => c.query('SELECT n, model_ms FROM ai_steps WHERE ai_run_id = $1 ORDER BY n', [body.aiRun.id]));
+    assert.equal(second.rows.find((r: { n: number }) => r.n === 2).model_ms, null, 'not timed twice');
+    assert.equal((await app.inject({ method: 'GET', url: `/v1/ai/runs/${body.aiRun.id}/trace`, headers: auth(keyB) })).statusCode, 404);
+    // The same calls in Prometheus (ADR-0061 §4): the fallback's model is a series of its own.
+    assert.equal(series(/^mfarm_ai_model_calls_total\{model="fallback-model-x",outcome="ok"\}/) - okBefore, 1);
+    assert.ok(series(/^mfarm_ai_model_tokens_total\{model="fallback-model-x",kind="input"\}/) >= 1200);
+    assert.ok(series(/^mfarm_ai_model_call_seconds_count\{model="fallback-model-x"\}/) >= 1);
+    assert.equal((await app.inject({ method: 'GET', url: '/v1/ai/runs/not-a-run/trace', headers: auth(keyA) })).statusCode, 404);
+    scripts.delete(TASK);
   });
 });
 

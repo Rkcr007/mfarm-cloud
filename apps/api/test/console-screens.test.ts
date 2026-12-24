@@ -8767,6 +8767,15 @@ describe('the AI testing screen', () => {
       assert.equal(mod.state.ai.accountForm, null, 'gone from the console once the farm has it');
     });
 
+    test('a run says what its model calls were: count, tokens, cost, wait, models and prompt (P0-6)', () => {
+      const step = (n: number, by: string, input: number, priceInr: number, modelMs: number | null) =>
+        ({ n, by, tokens: { input, output: input ? 80 : 0 }, priceInr, modelMs });
+      const det = { steps: [step(1, 'claude-opus-5', 1200, 2.16, 1500), step(2, 'claude-opus-5', 0, 0, null), step(3, 'fallback-model-x', 1200, 2.16, 2600), step(4, 'replay', 0, 0, null)] };
+      const line = textOf(mod.aiModelCallsLine({ model: 'claude-opus-5', promptFingerprint: 'f561f5defba4f7f6' }, det)).trim();
+      assert.equal(line, '2 model calls · 2,400 tokens in, 160 out · ₹4.32 · 4.1 s waiting on the model · answered by claude-opus-5, fallback-model-x · prompt f561f5de');
+      assert.equal(mod.aiModelCallsLine({ model: 'replay' }, { steps: [step(1, 'replay', 0, 0, null)] }), null, 'a replay called no model');
+    });
+
     test('a run says which account it signed in as, and why it stopped when none was free', () => {
       assert.equal(mod.aiTestAccountsLine({ testAccounts: [] }), null);
       assert.equal(textOf(mod.aiTestAccountsLine({ testAccounts: [{ pool: 'BUYER', label: 'Buyer 2' }] })).trim(), 'Signed in as Buyer 2 (pool BUYER).');

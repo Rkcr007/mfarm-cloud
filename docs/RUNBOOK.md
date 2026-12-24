@@ -795,6 +795,31 @@ curl -s "$FARM/v1/ai/account-pools" -H "authorization: Bearer $KEY" | jq '.accou
   (`MFARM_ACCOUNT_LEASE_MAX_MS`).
 - A WebDriver script does not lease: it types its own values from its runner's secrets.
 
+## Trace a run's model calls (ADR-0067)
+
+```bash
+curl -s -H "authorization: Bearer $MFARM_KEY" "$FARM/v1/ai/runs/$RUN/trace" | jq '{model, promptFingerprint, totals, calls: [.calls[] | {step, model, fallback, modelMs, priceInr}]}'
+```
+
+- **What each call shows.** The model that answered, its tokens and price, and `modelMs`: the wait on
+  the provider alone, not the action after it.
+- **Fallbacks.** `fallback: true` is a call answered by neither the run's model nor the strong model
+  (ADR-0044).
+- **The prompt.** `promptFingerprint` is the prompt the model was given, the same hash
+  `bench/baseline.json` records beside the benchmark score.
+- **Older steps.** Steps recorded before migration 092 have no latency; `totals.timedCalls` says how
+  many calls were timed.
+- **On the run page.** One line under the verdict gives the number of model calls, tokens, cost, the
+  wait, the models and the prompt.
+- **Across the farm (Prometheus).**
+  - `mfarm_ai_model_calls_total{model, outcome}`, where `failed` means the run stopped on
+    `model_error`;
+  - `mfarm_ai_model_call_seconds{model}`;
+  - `mfarm_ai_model_tokens_total{model, kind}`.
+
+  A fallback's model is a series of its own, so `sum by (model) (rate(mfarm_ai_model_calls_total[1h]))`
+  shows how much the fallback carried.
+
 ## The benchmark gate (AI Explore E5.3)
 
 A change to the explorer's prompt or model may not find fewer of the benchmark's planted bugs

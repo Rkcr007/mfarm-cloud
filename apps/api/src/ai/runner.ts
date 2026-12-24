@@ -18,6 +18,8 @@ import { COLOUR_FILTERS, type ColourFilter } from './personas.ts';
 import { approvalTiming } from './approvals.ts';
 import { loadRunSecrets } from './secret-store.ts';
 import { leaseRunAccounts, releaseRunAccounts, sweepAccountLeases } from './accounts.ts';
+import { modelCallDuration, modelCalls, modelLabel, modelTokens } from '../metrics.ts';
+import { explorerFingerprint } from './prompt-fingerprint.ts';
 import { secretNamesIn } from './vault.ts';
 import { hasRouteSql, keepRoute, latestPlan } from './plan-store.ts';
 import { ROBOT, STALL_STEPS, STALL_TASK, crawl, type StallHelp } from './crawl.ts';
@@ -636,8 +638,11 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
   await withSystem((c) => c.query('UPDATE api_keys SET ai_run_id = $1 WHERE prefix = $2', [run.id, key.prefix]));
   // A crawl with no model to hand a form to is the robot's alone (E3.3).
   const stallModel = isCrawl && ctx.model && (run.stall_calls ?? 0) > 0 ? ctx.model : null;
+  // Which model, and which prompt it is given (P0-6): the prompt's hash is the benchmark's (E5.3).
+  const asksModel = !(isCrawl && !stallModel) && !routedOnly;
   await withTenant(orgId, (c) => c.query(
-    'UPDATE ai_runs SET model = $3 WHERE org_id = $1 AND id = $2', [orgId, run.id, isCrawl && !stallModel ? ROBOT : routedOnly ? 'replay' : ctx.modelId],
+    'UPDATE ai_runs SET model = $3, prompt_fingerprint = $4 WHERE org_id = $1 AND id = $2',
+    [orgId, run.id, isCrawl && !stallModel ? ROBOT : routedOnly ? 'replay' : ctx.modelId, asksModel ? explorerFingerprint() : null],
   ));
 
   const call = hubCaller(app, key.plaintext);
@@ -720,6 +725,7 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
         // One model call is one charge, however many actions it named, at what it used on the model that
         // answered; a step taken by rule is free.
         const charged = step.billed ? callPriceInr(step.model, step.usage) : 0;
+        if (step.billed) countModelCall(step);
         let sha: string | null = null;
         if (step.screenshotB64) {
           const blob = await ctx.store.put(Readable.from([Buffer.from(step.screenshotB64, 'base64')]), 20 * 1024 * 1024);
@@ -729,13 +735,14 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
           await c.query(
             `INSERT INTO ai_steps (org_id, ai_run_id, n, phase, thought, action, result, screenshot_sha256,
                                    element_count, model, input_tokens, output_tokens, cache_read_tokens,
-                                   cache_write_tokens, price_inr, started_at, duration_ms, signals)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+                                   cache_write_tokens, price_inr, started_at, duration_ms, signals, model_ms)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
             [orgId, run.id, step.n, step.phase, step.thought?.slice(0, 4000) ?? null,
              step.action ? JSON.stringify(step.action) : null, step.result?.slice(0, 1000) ?? null, sha,
              step.elementCount, step.model, step.usage.input, step.usage.output, step.usage.cacheRead,
              step.usage.cacheWrite, charged, step.startedAt, step.durationMs,
-             step.signals ? JSON.stringify(step.signals) : null],
+             step.signals ? JSON.stringify(step.signals) : null,
+             step.billed && typeof step.modelMs === 'number' ? Math.max(0, Math.round(step.modelMs)) : null],
           );
           await c.query(
             'UPDATE ai_runs SET steps = $3, cost_inr = cost_inr + $4 WHERE org_id = $1 AND id = $2',
@@ -870,6 +877,10 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
   }
   if (sessionId) await call('DELETE', `/session/${encodeURIComponent(sessionId)}`).catch(() => {});
   await revokeRunKeys(orgId, run.id);
+  // A call that never answered stopped the run; it is counted against the model it was asked of (P0-6).
+  if (outcome.status === 'error' && 'reason' in outcome && outcome.reason === 'model_error' && ctx.modelId) {
+    modelCalls.inc({ model: modelLabel(ctx.modelId), outcome: 'failed' });
+  }
   // Its test accounts go back with its keys, on every way a run ends; the sweeps catch the rest.
   await releaseRunAccounts(orgId, run.id).catch((err) => app.log.warn({ err, aiRun: run.id }, 'ai: test accounts not released; the sweep will'));
 
@@ -901,6 +912,16 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
       checks: outcome.checks ?? null });
   } else {
     await finishRun(orgId, run.id, { status: outcome.status, stop_reason: outcome.reason, summary: outcome.message });
+  }
+}
+
+/** One answered model call, in the series beside the ledger (ADR-0061 §4). */
+function countModelCall(step: { model: string; modelMs?: number | null; usage: { input: number; output: number; cacheRead: number; cacheWrite: number } }): void {
+  const model = modelLabel(step.model);
+  modelCalls.inc({ model, outcome: 'ok' });
+  if (typeof step.modelMs === 'number') modelCallDuration.observe({ model }, step.modelMs / 1000);
+  for (const [kind, n] of [['input', step.usage.input], ['output', step.usage.output], ['cache_read', step.usage.cacheRead], ['cache_write', step.usage.cacheWrite]] as const) {
+    if (n > 0) modelTokens.inc({ model, kind }, n);
   }
 }
 

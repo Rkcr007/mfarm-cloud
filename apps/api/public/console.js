@@ -14973,7 +14973,7 @@ function screenAiRun() {
             + 'links (••••). The agent still uses them, and Run again copies them back.' })
         : null),
     h('div', { class: 'split' },
-      h('div', { class: 'content' }, aiVerdictCard(r, active, concluded), aiChecksCard(r), aiRouteChangeCard(r, det), aiTestAccountsLine(det),
+      h('div', { class: 'content' }, aiVerdictCard(r, active, concluded), aiChecksCard(r), aiRouteChangeCard(r, det), aiTestAccountsLine(det), aiModelCallsLine(r, det),
         aiTimeline(steps, chosen, active), aiDetailsCard(r, build, det)),
       // Sticky: the steps are a long list and the screen is what choosing one is FOR. It used to
       // scroll away, so picking step 3 at the bottom changed a picture nobody could see.
@@ -15153,6 +15153,29 @@ export function aiTestAccountsLine(det) {
   if (!held?.length) return null;
   return h('p', { class: 'caption ai-test-accounts' },
     `Signed in as ${held.map((a) => `${a.label ?? 'a removed account'} (pool ${a.pool})`).join(', ')}.`);
+}
+
+/**
+ * THE RUN'S MODEL CALLS, IN ONE LINE (P0-6, ADR-0067): how many, what they read and wrote, what they
+ * cost, how long the run waited on them, which models answered and which prompt they were given.
+ * From the steps the farm recorded; the full trace is `GET /v1/ai/runs/:id/trace`.
+ */
+export function aiModelCallsLine(r, det) {
+  const calls = (det?.steps || []).filter((s) => (s.tokens?.input || 0) > 0 || (s.tokens?.output || 0) > 0 || typeof s.modelMs === 'number');
+  if (!calls.length) return null;
+  const sum = (f) => calls.reduce((t, s) => t + (f(s) || 0), 0);
+  const timed = calls.filter((s) => typeof s.modelMs === 'number');
+  const models = [...new Set(calls.map((s) => s.by))];
+  const n = (x) => Number(x).toLocaleString('en-IN');
+  const parts = [
+    `${calls.length} model call${calls.length === 1 ? '' : 's'}`,
+    `${n(sum((s) => s.tokens?.input))} tokens in, ${n(sum((s) => s.tokens?.output))} out`,
+    `₹${(Math.round(sum((s) => s.priceInr) * 100) / 100).toFixed(2)}`,
+    timed.length ? `${(sum((s) => s.modelMs) / 1000).toFixed(1)} s waiting on ${timed.length === calls.length ? 'the model' : `${timed.length} timed calls`}` : null,
+    models.length > 1 || (r.model && models[0] !== r.model) ? `answered by ${models.join(', ')}` : null,
+    r.promptFingerprint ? `prompt ${r.promptFingerprint.slice(0, 8)}` : null,
+  ].filter(Boolean);
+  return h('p', { class: 'caption ai-model-calls', title: r.promptFingerprint ? `Prompt fingerprint ${r.promptFingerprint}` : undefined }, parts.join(' · '));
 }
 
 function aiRouteChangeCard(r, det) {
