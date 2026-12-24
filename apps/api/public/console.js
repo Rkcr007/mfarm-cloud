@@ -13289,9 +13289,9 @@ export async function startMissionFromConsole() {
   render();
   try {
     const out = await api('/v1/missions', {
-      method: 'POST', body: { kind: 'build_smoke', build: f.build, ...(f.staging ? { environment: 'staging' } : {}) },
+      method: 'POST', body: { kind: f.kind || 'build_smoke', build: f.build, ...(f.staging ? { environment: 'staging' } : {}) },
     });
-    state.ai.missionForm = { build: '', staging: false, busy: false };
+    state.ai.missionForm = { build: '', staging: false, busy: false, kind: f.kind || 'build_smoke' };
     await loadMissions();
     go(`#/ai/missions?m=${out.mission.id}`);
   } catch (e) {
@@ -13316,17 +13316,28 @@ function cancelMissionFromConsole(m) {
 /** One build, as the picker names it. Android only: Arc tests Android (ADR-0055). */
 const missionBuilds = () => state.apps.filter((a) => (a.platform || 'android') === 'android');
 
+/** What each kind a person can start runs (P1-2, P1-8), said once. */
+export const MISSION_KIND_WORDS = {
+  build_smoke: ['Smoke test', 'Runs every saved test set to "run on every new build" of the app, against the build you pick.'],
+  regression: ['Regression', 'Runs every saved test of the app, against the build you pick.'],
+};
+
 function missionStartCard() {
   const f = state.ai.missionForm;
+  const kind = f.kind || 'build_smoke';
   const builds = missionBuilds();
   if (!builds.length) {
-    return card('Smoke-test a build', {},
-      h('p', { class: 'caption', text: 'Upload a build to the app library first. A mission runs the saved tests set to run on every new build of it.' }));
+    return card('Test a build', {},
+      h('p', { class: 'caption', text: 'Upload a build to the app library first. A mission runs the saved tests of its app against it.' }));
   }
-  return card('Smoke-test a build', {},
-    h('p', { class: 'caption', text: 'Runs every saved test set to "run on every new build" of the app, against the build you pick. '
+  return card('Test a build', {},
+    h('p', { class: 'caption', text: `${MISSION_KIND_WORDS[kind][1]} `
       + 'No model decides anything outside those runs, and their actions go through the action policy.' }),
     h('div', { class: 'row wrap mt-sm' },
+      h('select', {
+        class: 'field', id: 'mission-kind', 'aria-label': 'What to run',
+        onchange: (e) => { state.ai.missionForm = { ...state.ai.missionForm, kind: e.target.value }; render(); },
+      }, Object.entries(MISSION_KIND_WORDS).map(([k, [words]]) => h('option', { value: k, text: words, selected: k === kind }))),
       h('select', {
         class: 'field', id: 'mission-build', 'aria-label': 'Build',
         onchange: (e) => { state.ai.missionForm = { ...state.ai.missionForm, build: e.target.value }; render(); },
@@ -13341,7 +13352,65 @@ function missionStartCard() {
         'This is a staging build'),
       btn(f.busy ? 'Starting…' : 'Start', 'primary', () => void startMissionFromConsole(), { disabled: !f.build || f.busy })),
     f.staging ? h('p', { class: 'caption mt-xs', text: 'On a staging build a destructive or financial action waits for a person in Approvals. '
-      + 'Anywhere else it is refused.' }) : null);
+      + 'Anywhere else it is refused.' }) : null,
+    kind === 'regression' ? regressionNightly(builds.find((b) => b.id === f.build)) : null);
+}
+
+/**
+ * EVERY NIGHT, A REGRESSION (P1-8, migration 089): an app's schedule runs every saved test of it on its
+ * newest build once a day at an hour (UTC), and its summary goes to the org's Slack reports channel.
+ */
+export async function loadRegressionSchedules() {
+  try {
+    const out = await api('/v1/ai/regression-schedules');
+    state.ai.regressionSchedules = { items: Array.isArray(out.schedules) ? out.schedules : [], loaded: true };
+  } catch {
+    state.ai.regressionSchedules = { items: [], loaded: true, failed: true };
+  }
+  scheduleRender();
+}
+
+export async function saveRegressionSchedule(appPackage, body) {
+  try {
+    await api('/v1/ai/regression-schedules', { method: 'PUT', body: { appPackage, ...body } });
+    toast('Saved', body.enabled === false ? 'The nightly regression is paused.' : `Every saved test of ${appPackage} runs on its newest build every night.`, 'ok');
+  } catch (e) {
+    toast('Could not save the nightly regression', e.message, 'bad');
+  }
+  await loadRegressionSchedules();
+}
+
+export async function deleteRegressionSchedule(id) {
+  try {
+    await api(`/v1/ai/regression-schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch (e) {
+    toast('Could not stop it', e.message, 'bad');
+  }
+  await loadRegressionSchedules();
+}
+
+function regressionNightly(app) {
+  if (!app) return h('p', { class: 'caption mt-sm', text: 'Choose a build to run its app\'s regression every night.' });
+  const sc = state.ai.regressionSchedules;
+  if (!sc) { void loadRegressionSchedules(); return h('p', { class: 'caption mt-sm', text: 'Loading…' }); }
+  const mine = (sc.items || []).find((x) => x.appPackage === app.packageName) || null;
+  const hour = state.ai.regressionHour ?? mine?.hourUtc ?? 1;
+  return h('div', { class: 'stack tight mt-sm' },
+    h('strong', { text: 'Every night' }),
+    h('p', { class: 'caption', text: `Run every saved test of ${app.packageName} on its newest build once a night, with nobody pressing Start. `
+      + 'The summary goes to the Slack channel set for reports, if one is.' }),
+    mine ? h('div', { class: 'row tight' }, pill(mine.enabled ? 'on' : 'paused', mine.enabled ? 'ok' : 'warn'),
+      h('span', { text: hourWords(mine.hourUtc) }),
+      mine.lastMissionId ? h('a', { href: `#/ai/missions?m=${mine.lastMissionId}`, text: `last: ${mine.lastStartedOn || 'open it'}` }) : null,
+      btn(mine.enabled ? 'Pause' : 'Resume', 'ghost tiny', () => void saveRegressionSchedule(app.packageName, {
+        hourUtc: mine.hourUtc, enabled: !mine.enabled, onlyNewBuilds: mine.onlyNewBuilds })),
+      btn('Stop', 'ghost tiny', () => void deleteRegressionSchedule(mine.id))) : null,
+    mine?.lastNote ? h('p', { class: 'caption', text: `Last night: ${mine.lastNote}` }) : null,
+    h('div', { class: 'row tight' },
+      h('select', { class: 'field', 'aria-label': 'Hour (UTC)', onchange: (e) => { state.ai.regressionHour = Number(e.target.value); render(); } },
+        Array.from({ length: 24 }, (_, i) => h('option', { value: String(i), selected: i === hour, text: hourWords(i) }))),
+      btn(mine ? 'Save the hour' : 'Run every night', mine ? 'ghost' : 'primary',
+        () => void saveRegressionSchedule(app.packageName, { hourUtc: hour, enabled: true }))));
 }
 
 function missionRow(m) {
@@ -13349,6 +13418,7 @@ function missionRow(m) {
     pill(missionWords(m), missionTone(m)),
     h('span', { class: 'mono', text: m.appPackage }),
     m.kind === 'explore' ? pill(m.trigger === 'schedule' ? 'nightly exploration' : 'exploration', '', { dot: false }) : null,
+    m.kind === 'regression' ? pill(m.trigger === 'schedule' ? 'nightly regression' : 'regression', '', { dot: false }) : null,
     h('span', { class: 'caption', text: m.summary?.headline || (m.state === 'running' ? 'in progress' : '') }),
     h('span', { class: 'caption', text: ago(m.createdAt) }));
 }
@@ -13448,7 +13518,7 @@ function aiMissionDetail(id) {
     h('div', { class: 'row tight' },
       btn('← All missions', 'ghost tiny', () => go('#/ai/missions')),
       m.state === 'running' ? btn('Cancel mission', 'ghost tiny', () => cancelMissionFromConsole(m)) : null),
-    card(m.kind === 'explore' ? `Exploration of ${m.appPackage}` : `Smoke test of ${m.appPackage}`, {},
+    card(m.kind === 'explore' ? `Exploration of ${m.appPackage}` : m.kind === 'regression' ? `Regression of ${m.appPackage}` : `Smoke test of ${m.appPackage}`, {},
       h('div', { class: 'row tight' }, pill(missionWords(m), missionTone(m), { live: m.state === 'running' }),
         m.environment === 'staging' ? pill('staging build', '') : null),
       m.summary?.headline ? h('p', { class: 'mt-xs', text: m.summary.headline }) : null,

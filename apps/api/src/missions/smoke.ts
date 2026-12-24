@@ -14,6 +14,10 @@
  *   report      the summary, from the structured results only
  *
  * A ticket mission refuses at `understand` until P0-7, so a row that says `ticket` cannot run half-built.
+ *
+ * A REGRESSION (P1-8 #306, migration 089) is the same eight stages with a wider plan: every live saved
+ * test of the app, not only the smoke floor. When it ends, its summary is posted in the org's Slack
+ * reports channel (`announce`), once per mission.
  */
 import { withSystem, withTenant } from '../db.ts';
 import { ApiError } from '../http/errors.ts';
@@ -21,12 +25,19 @@ import { aiReadiness } from '../ai/readiness.ts';
 import { latestPlan } from '../ai/plan-store.ts';
 import { queueAiRun } from '../ai/queue.ts';
 import type { FailureCategory, StageContext, StageHandler, StageName, StageResult } from './engine.ts';
+import { announceMission } from './announce.ts';
 
-interface Pick { testId: string; name: string; prompt: string; profile: string; source: 'smoke_floor'; reason: string }
+interface Pick { testId: string; name: string; prompt: string; profile: string; source: 'smoke_floor' | 'regression'; reason: string }
 interface RunRef { testId: string; name: string; aiRunId: string }
 interface RunResult extends RunRef { status: string; summary: string | null }
 
-const NOTHING = 'nothing to run: no saved test listens for every new build of this app';
+const SMOKE_NOTHING = 'nothing to run: no saved test listens for every new build of this app';
+const REGRESSION_NOTHING = 'nothing to run: this app has no saved tests';
+const isRegression = (m: { kind: string }) => m.kind === 'regression';
+const nothingOf = (m: { kind: string }) => (isRegression(m) ? REGRESSION_NOTHING : SMOKE_NOTHING);
+/** What this mission's tests are called, in its words. */
+export const testsWord = (m: { kind: string }, n: number) =>
+  `${isRegression(m) ? 'regression' : 'smoke'} test${n === 1 ? '' : 's'}`;
 const picksOf = (ctx: StageContext): Pick[] => (ctx.outputs.plan?.picks as Pick[] | undefined) ?? [];
 
 /** What a door's refusal (queue.ts, readiness.ts) means for a stage, as one category. */
@@ -41,33 +52,37 @@ function categoryOf(blocking: string | null | undefined): FailureCategory {
 
 const intake: StageHandler = async ({ mission }) => ({
   state: 'done', decidedBy: 'rule',
-  reason: `a ${mission.trigger === 'person' ? 'person' : mission.trigger} asked for a smoke test of ${mission.app_package}`,
+  reason: `a ${mission.trigger === 'person' ? 'person' : mission.trigger} asked for a ${isRegression(mission) ? 'regression' : 'smoke test'} of ${mission.app_package}`,
   output: { trigger: mission.trigger, appPackage: mission.app_package, buildId: mission.build_id, environment: mission.environment },
 });
 
-const understand: StageHandler = async ({ mission }) => (mission.kind === 'build_smoke'
-  ? { state: 'skipped', reason: 'a build smoke test has no ticket to understand' }
+const understand: StageHandler = async ({ mission }) => (mission.kind === 'build_smoke' || isRegression(mission)
+  ? { state: 'skipped', reason: `a ${isRegression(mission) ? 'regression' : 'build smoke test'} has no ticket to understand` }
   : { state: 'failed', category: 'script', reason: 'ticket missions wait for P0-7 (#296) to prove this stage on real tickets' });
 
 const plan: StageHandler = async ({ mission }) => {
   const tests = await withTenant(mission.org_id, async (c) => (await c.query<{ id: string; name: string; prompt: string; profile: string }>(
     `SELECT id, name, prompt, profile FROM ai_tests
-      WHERE org_id = $1 AND app_package = $2 AND platform = $3 AND run_on_upload AND archived_at IS NULL
-      ORDER BY created_at`, [mission.org_id, mission.app_package, mission.platform])).rows);
+      WHERE org_id = $1 AND app_package = $2 AND platform = $3 AND (run_on_upload OR $4) AND archived_at IS NULL
+      ORDER BY created_at`, [mission.org_id, mission.app_package, mission.platform, isRegression(mission)])).rows);
+  const wide = isRegression(mission);
   const picks: Pick[] = tests.map((t) => ({
-    testId: t.id, name: t.name, prompt: t.prompt, profile: t.profile, source: 'smoke_floor',
-    reason: 'it is set to run on every new build of this app',
+    testId: t.id, name: t.name, prompt: t.prompt, profile: t.profile, source: wide ? 'regression' : 'smoke_floor',
+    reason: wide ? 'a regression runs every saved test of this app' : 'it is set to run on every new build of this app',
   }));
+  const n = picks.length;
   return {
     state: 'done', decidedBy: 'rule',
-    reason: picks.length ? `${picks.length} saved test${picks.length === 1 ? '' : 's'} run on every new build of ${mission.app_package}` : NOTHING,
+    reason: !n ? nothingOf(mission)
+      : wide ? `all ${n} saved test${n === 1 ? '' : 's'} of ${mission.app_package}`
+        : `${n} saved test${n === 1 ? '' : 's'} run on every new build of ${mission.app_package}`,
     output: { picks },
   };
 };
 
 const prepare: StageHandler = async (ctx) => {
   const picks = picksOf(ctx);
-  if (!picks.length) return { state: 'skipped', reason: NOTHING };
+  if (!picks.length) return { state: 'skipped', reason: nothingOf(ctx.mission) };
   const { mission, deps } = ctx;
   const gate = deps.gate();
   const r = await aiReadiness(mission.org_id, { platform: mission.platform, region: mission.region, slots: gate.slots, injected: gate.injected });
@@ -88,7 +103,7 @@ const prepare: StageHandler = async (ctx) => {
 
 const author: StageHandler = async (ctx) => ({
   state: 'skipped',
-  reason: picksOf(ctx).length ? 'every pick is a saved test, so there is nothing to write' : NOTHING,
+  reason: picksOf(ctx).length ? 'every pick is a saved test, so there is nothing to write' : nothingOf(ctx.mission),
 });
 
 const execute: StageHandler = async (ctx) => {
@@ -98,7 +113,7 @@ const execute: StageHandler = async (ctx) => {
 
   if (!queued) {
     const picks = picksOf(ctx);
-    if (!picks.length) return { state: 'skipped', reason: NOTHING };
+    if (!picks.length) return { state: 'skipped', reason: nothingOf(mission) };
     if (!mission.build_id) return { state: 'failed', category: 'environment', reason: 'the build was deleted before the mission ran it' };
     const runs: RunRef[] = [];
     try {
@@ -111,7 +126,7 @@ const execute: StageHandler = async (ctx) => {
         runs.push({ testId: p.testId, name: p.name, aiRunId });
       }
     } catch (err) {
-      // All or nothing: a half-queued smoke test would report on half the app.
+      // All or nothing: a half-queued smoke test (or regression) would report on half the app.
       await withTenant(mission.org_id, (c) => c.query(
         `UPDATE ai_runs SET status = 'cancelled', ended_at = now(), stop_reason = 'cancelled'
           WHERE org_id = $1 AND id = ANY($2::uuid[]) AND status = 'queued'`, [mission.org_id, runs.map((r) => r.aiRunId)]));
@@ -153,19 +168,23 @@ const verify: StageHandler = async (ctx) => {
 const report: StageHandler = async (ctx) => {
   const runs = (ctx.outputs.execute?.runs as RunResult[] | undefined) ?? [];
   const v = ctx.outputs.verify as { passed: number; failed: number; noVerdict: number } | null | undefined;
+  const m = ctx.mission;
   const verdict = !runs.length ? 'error' : v && v.failed > 0 ? 'failed' : v && v.noVerdict > 0 ? 'error' : 'passed';
-  const headline = !runs.length ? `Nothing was tested: ${NOTHING}.`
-    : verdict === 'passed' ? `All ${runs.length} smoke test${runs.length === 1 ? '' : 's'} passed on this build.`
-      : verdict === 'failed' ? `${v!.failed} of ${runs.length} smoke tests failed on this build.`
-        : `${v!.noVerdict} of ${runs.length} smoke tests reached no verdict.`;
-  return {
-    state: 'done', decidedBy: 'rule', reason: headline,
-    output: {
-      verdict, headline, passed: v?.passed ?? 0, failed: v?.failed ?? 0, noVerdict: v?.noVerdict ?? 0,
-      // Each claim cites its run (ADR-0056 §5): the id is the evidence.
-      runs: runs.map((r) => ({ test: r.name, testId: r.testId, aiRunId: r.aiRunId, status: r.status })),
-    },
+  const headline = !runs.length ? `Nothing was tested: ${nothingOf(m)}.`
+    : verdict === 'passed' ? `All ${runs.length} ${testsWord(m, runs.length)} passed on this build.`
+      : verdict === 'failed' ? `${v!.failed} of ${runs.length} ${testsWord(m, runs.length)} failed on this build.`
+        : `${v!.noVerdict} of ${runs.length} ${testsWord(m, runs.length)} reached no verdict.`;
+  const output = {
+    verdict, headline, passed: v?.passed ?? 0, failed: v?.failed ?? 0, noVerdict: v?.noVerdict ?? 0,
+    // Each claim cites its run (ADR-0056 §5): the id is the evidence.
+    runs: runs.map((r) => ({ test: r.name, testId: r.testId, aiRunId: r.aiRunId, status: r.status })),
   };
+  // A regression says what it found where the team reads (P1-8): queued once, whatever retries this stage.
+  if (isRegression(m)) {
+    const posted = await announceMission(m, { headline, verdict, runs: output.runs });
+    return { state: 'done', decidedBy: 'rule', reason: headline, output: { ...output, announced: posted } };
+  }
+  return { state: 'done', decidedBy: 'rule', reason: headline, output };
 };
 
 export const SMOKE_STAGES: Record<StageName, StageHandler> = {

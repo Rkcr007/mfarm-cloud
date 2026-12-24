@@ -841,6 +841,17 @@ curl -s -X POST https://farm.mfarm.app/v1/approvals/$ID/decision -H "cookie: $SE
   The message carries Slack's message metadata with that key. A retry after a lost answer reads the
   channel's recent history for the key first, so nothing posts twice. An `invalid_auth` is dead at
   once: set the token again. Only `slack.com` is ever called. These are not the Slack buttons (P1-4).
+- **A regression every night** (MFarm Arc P1-8, #306, migration 089). A regression mission runs
+  **every** live saved test of an app, not only the smoke floor, against one build. Start one from
+  Missions → Test a build → Regression, or with `POST /v1/missions {"kind":"regression","build"}`.
+  To run it every night, choose a build, press Every night → Run every night, or send
+  `PUT /v1/ai/regression-schedules {"appPackage","hourUtc","enabled"?,"onlyNewBuilds"?}` (a person or a
+  `full` key). It starts on the app's newest build at that hour (UTC), once a night however many
+  processes tick. `onlyNewBuilds` is off by default, since the same build again is how a flaky test
+  shows itself. When it ends, its summary (the headline and what failed) is queued once for the
+  Slack reports channel above. Set `MFARM_CONSOLE_URL` on the API to make that message link the
+  mission. Not in it yet: hub suites from CI (P1-1, #299), and starting a stopped device host for the
+  night. ADR-0054 stops an idle one; starting one is a cost decision.
 
 ## Ship a change
 

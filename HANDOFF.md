@@ -6450,3 +6450,20 @@ when the feature is broken. See issues 37 and 38.
     - Owed: the owner's Slack app, token and channel (RUNBOOK "Post the weekly report in Slack"). This
       is not D119 (Alertmanager's webhook) and not the Slack buttons (P1-4, #302).
 
+202. **A REGRESSION EVERY NIGHT.** 2026-12-24. MFarm Arc P1-8 (#306). Migration 089.
+    - A new mission kind, `regression`. `missions_kind_check` is rewritten from the live constraint. It
+      runs the smoke mission's eight stages with a wider plan: every live saved test of the app (`plan`
+      `source: "regression"`). The words say regression. When the report stage ends, `announceMission`
+      (`missions/announce.ts`) queues `missionText` for the org's Slack reports channel, keyed
+      `mission:<id>`, so a report run twice posts once. A smoke test is not announced.
+    - `regression_schedules` (one per app; RLS) and `startDueRegressions` on the schedule loop's
+      tick, claimed in one UPDATE as 086's are. `only_new_builds` defaults to off. Routes are
+      `/v1/ai/regression-schedules` (GET, PUT, DELETE; starting is a person or a `full` key), and
+      `POST /v1/missions` takes `kind: "regression"`.
+    - Console: Missions → "Test a build" picks Smoke test or Regression. A regression shows "Every
+      night" (hour, Run every night, Pause, Stop, the last night's mission). The list and detail say
+      regression.
+    - Tests: `missions-regression.test.ts` (8) and a console test. Narrowing the plan back to the smoke
+      floor fails it.
+    - Not built: hub suites (P1-1, #299), and waking a stopped host for the night.
+

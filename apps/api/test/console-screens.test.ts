@@ -8958,6 +8958,43 @@ describe('the AI testing screen', () => {
       assert.equal(mod.state.ai.mission.missing, true);
     });
 
+    test('a regression (P1-8): every saved test, by hand or every night', async () => {
+      seed({ name: 'ai', lens: 'missions' });
+      mod.state.ai.missionForm = { build: 'app-1', staging: false, busy: false, kind: 'regression' };
+      mod.state.ai.regressionSchedules = { items: [], loaded: true };
+      let tree = mod.SCREENS.ai();
+      let text = textOf(tree);
+      assert.match(text, /Runs every saved test of the app, against the build you pick\./);
+      assert.match(text, /Run every saved test of com\.acme\.app on its newest build once a night/);
+      const sched = { id: 'rs-1', appPackage: 'com.acme.app', hourUtc: 1, enabled: true, onlyNewBuilds: false, lastMissionId: MID, lastStartedOn: '2026-12-24', lastNote: null };
+      const sent = stubFetch({ '/v1/ai/regression-schedules': { schedule: sched, schedules: [sched] }, '/v1/missions': { mission: { id: MID }, missions: [] } });
+      findByText(tree, 'Run every night').click();
+      await settle();
+      const put = sent.find((x) => x.method === 'PUT')!;
+      assert.equal(put.url, '/v1/ai/regression-schedules');
+      assert.deepEqual(put.body, { appPackage: 'com.acme.app', hourUtc: 1, enabled: true });
+      tree = mod.SCREENS.ai();
+      text = textOf(tree);
+      assert.match(text, /01:00 UTC/);
+      assert.ok(findByText(tree, 'last: 2026-12-24', 'a'), 'the last night\'s mission is linked');
+      findByText(tree, 'Pause').click();
+      await settle();
+      assert.deepEqual(sent.filter((x) => x.method === 'PUT').at(-1)!.body, { appPackage: 'com.acme.app', hourUtc: 1, enabled: false, onlyNewBuilds: false });
+
+      findByText(mod.SCREENS.ai(), 'Start').click();
+      await settle();
+      assert.deepEqual(sent.find((x) => x.method === 'POST')!.body, { kind: 'regression', build: 'app-1' });
+      assert.equal(mod.state.ai.missionForm.kind, 'regression', 'the choice stays for the next one');
+
+      // In the list and in its detail it reads as one.
+      mod.state.ai.missions = { items: [mission({ kind: 'regression', trigger: 'schedule', state: 'passed' })], loaded: true, loading: false };
+      mod.state.route = { ...mod.state.route, intent: {} };
+      assert.match(textOf(mod.SCREENS.ai()), /nightly regression/);
+      mod.state.route = { ...mod.state.route, intent: { m: MID } };
+      mod.state.ai.mission = { id: MID, mission: mission({ kind: 'regression', trigger: 'schedule' }), loaded: true, missing: false };
+      assert.match(textOf(mod.SCREENS.ai()), /Regression of /);
+    });
+
     test('shadow mode targets (Arc P2-1): the server\'s report in words, and a person says a bug was known', async () => {
       const week = (over: Record<string, unknown>) => ({
         week: '2026-12-14', partial: false,
