@@ -6607,3 +6607,21 @@ when the feature is broken. See issues 37 and 38.
       window). Starting the lab needs a signed-in operator (the API key cannot), so it waits for the
       owner.
 
+211. **A VIBIUM CLIENT CAN DRIVE A FARM DEVICE — PROPOSED.** 2026-12-25. ADR-0069 (Proposed, not built).
+    - R&D on VibiumDev's vibium / roadie / station. Vibium is BiDi browser automation with a CLI, an
+      MCP server and clients. Roadie is a phone rig serving a small device dialect. Station is their
+      hub, and its design mirrors ours.
+    - Spike `spikes/vibium-bidi/bridge.ts` (local, not deployed) serves that dialect plus Vibium's
+      proposed `roadie:tree.get` by calling `/wd/hub`. The real `vibium` 26.11.16 drove a lab
+      Cuttlefish through it:
+      - find by description, from our tree;
+      - click on a ref;
+      - type and Enter, as W3C key actions under UiAutomator2;
+      - swipe, screenshot and record.
+    - Found by the spike, and written into the ADR:
+      - Vibium hangs up `session.new` at 60 s. A 77 s reset left a device held until the 10-minute
+        reaper. Fixed in the spike: release on late arrival, queue 50 s. Verified on the farm.
+      - Vibium echoes the connect key inside a command, so no parameter may be logged.
+      - The two lab devices are different sizes (720×1348 and 1080×2340). Each is self-consistent.
+    - Next: the owner accepts or changes ADR-0069, then build it on the API's upgrade chain. Agree
+      `roadie:tree.get` with VibiumDev before calling it stable.

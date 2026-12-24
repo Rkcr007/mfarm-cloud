@@ -13,6 +13,7 @@ Neither can be run on a macOS laptop — see "Where these must run" below.
 | 2a — Android density | ≥ 12 instances on a 128 GB box | **BLOCKED** — needs Linux + KVM host |
 | 2b — iOS density | ≥ 6 simulators on a 24 GB Mac | **BLOCKED** — needs full Xcode |
 | 3 — scrcpy → RTP in Node | p99 packetize < 2 ms at 1080p60 | **PASS** (2026-08-25, M1 laptop) |
+| 4 — Vibium drives a farm device over BiDi | the real `vibium` CLI finds, taps, types and records on Cuttlefish | **PASS** (2026-12-25, lab) → ADR-0069 |
 
 ### Spike 3 — can Node be the live view for a physical device?
 
@@ -115,6 +116,50 @@ the answer: the automated tier is not available on that image).
 
 > Note: the laptop was under memory pressure (8 GB, 34% free) throughout, so absolute latencies are
 > pessimistic. The *ratios* — 12.3× boot, 3.1× input — are the durable findings.
+
+---
+
+## Spike 4 — can a Vibium client drive a farm device?
+
+`node spikes/vibium-bidi/bridge.ts` (Node 23+, which runs TypeScript as is)
+
+[Vibium](https://github.com/VibiumDev/vibium) drives a phone through a small WebDriver BiDi
+dialect, Roadie's, plus a proposed `roadie:tree.get`. The bridge serves that dialect on
+`ws://127.0.0.1:9515/session` and turns each command into a call to the farm's `/wd/hub`.
+Vibium's `VIBIUM_CONNECT_API_KEY` is the MFARM key, so the bridge holds no secret.
+`spikes/vibium-bidi/fake-hub.ts` is a hub on 127.0.0.1:4799 for trying it with no farm
+(`MFARM_API_URL=http://127.0.0.1:4799`).
+
+```
+MFARM_API_URL=https://farm.mfarm.app BIDI_CAPS='{"mfarm:region":"lab"}' node spikes/vibium-bidi/bridge.ts
+VIBIUM_CONNECT_URL=ws://127.0.0.1:9515/session VIBIUM_CONNECT_API_KEY="$(cat <key file>)" vibium start
+vibium find "the To field"
+vibium click @e4
+vibium type 5550100
+vibium keys Enter
+vibium stop
+```
+
+`BIDI_LOG=<file>` writes one JSON line per command, with the key cut out. `BIDI_LOG_TREE=1` prints
+each new tree.
+
+**Result, 2026-12-25, `vibium` 26.11.16 on lab Cuttlefish (UiAutomator2): PASS.**
+- `find` by description was answered from our tree with no model call.
+- `click @ref` worked, and Vibium refused a ref after the screen changed.
+- Typing digits, mixed case and spaces, and pressing Enter, worked as W3C key actions.
+- Swipe and screenshots worked. A recording kept 55 steps (screenshots only, as Vibium does
+  remotely).
+- Times: a session took 7.5 to 9.7 s with a device free, a screenshot 0.4 to 0.9 s, a tree about
+  0.1 s.
+
+**What it found:**
+- Vibium waits 60 s for `session.new`. A 77 s device reset left a device held until the hub's
+  idle reaper. Now a late session is released and the queue waits 50 s; verified on the farm.
+- Vibium sends the connect key back inside a `script.callFunction` argument.
+- The two lab devices are different sizes (720×1348 and 1080×2340).
+
+`vibium map`, `a11y-tree` and `click "<text>"` need page scripts, and fail on any phone, Roadie
+included. The hosted version this argues for is ADR-0069.
 
 ---
 
