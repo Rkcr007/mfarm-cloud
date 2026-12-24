@@ -310,6 +310,11 @@ export const state = {
      */
     secrets: { items: [], loaded: false, loading: false },
     personas: { items: [], loaded: false, loading: false },
+    /** AI Explore (E2.5): the start form, and the findings of the build being looked at. */
+    explore: {
+      form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
+      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+    },
     secretForm: { name: '', value: '', busy: false },
     /** MFarm Arc (P1-2, P1-3): missions, the open one, the start form, and the approval queue. */
     missions: { items: [], loaded: false, loading: false },
@@ -2173,7 +2178,7 @@ export function parseHash(hash = location.hash) {
    * `#/ai?status=failed&q=login` — see `aiListFilter`. None of these can be a run: a run's id is a uuid.
    */
   if (name === 'ai') {
-    if (id === 'new' || id === 'tests' || id === 'secrets' || id === 'personas' || id === 'missions' || id === 'approvals') return { name: 'ai', id: null, lens: id, intent };
+    if (id === 'new' || id === 'explore' || id === 'tests' || id === 'secrets' || id === 'personas' || id === 'missions' || id === 'approvals') return { name: 'ai', id: null, lens: id, intent };
     if (id) return { name: 'airun', id, intent };
     return { name: 'ai', id: null, lens: 'runs', intent };
   }
@@ -2266,7 +2271,9 @@ export function loadForRoute() {
   // AI testing, on arrival for the tunnels reason above. The app list feeds the build picker.
   if (name === 'ai') return Promise.all([loadAiRuns(), loadAiPricing(), loadAiTests(), loadAiReadiness(), refreshApps().catch(() => {})]);
   if (name === 'airun') {
-    state.ai.stepN = null;
+    // `#/ai/<run>?step=7` opens on that step: a finding links to the step that saw it (E2.5).
+    const step = Number(state.route.intent?.step);
+    state.ai.stepN = Number.isInteger(step) && step > 0 ? step : null;
     return Promise.all([loadAiRun(id), state.ai.loaded ? null : loadAiRuns()]);
   }
   /**
@@ -12909,7 +12916,7 @@ function aiMoney(n) {
  * IN THE URL, like Infrastructure's sections — `#/ai`, `#/ai/new`, `#/ai/tests` — so each one can be
  * linked, bookmarked, and reached with the browser's own Back.
  */
-const AI_SECTIONS = [['runs', 'Runs'], ['new', 'New run'], ['tests', 'Saved tests'], ['secrets', 'Secrets'], ['personas', 'Personas'], ['missions', 'Missions'], ['approvals', 'Approvals']];
+const AI_SECTIONS = [['runs', 'Runs'], ['new', 'New run'], ['explore', 'Explore'], ['tests', 'Saved tests'], ['secrets', 'Secrets'], ['personas', 'Personas'], ['missions', 'Missions'], ['approvals', 'Approvals']];
 
 /** How many runs the list asks for. The search reads these, so the page says when it is only these. */
 const AI_LIST_LIMIT = 100;
@@ -13007,7 +13014,12 @@ function screenAi() {
   // The form lists them too, so a person can write `{{PIN}}` without leaving it.
   if ((section === 'secrets' || section === 'new') && !ai.secrets.loaded && !ai.secrets.loading) void loadAiSecrets();
   if (section === 'missions' && !ai.missions.loaded && !ai.missions.loading) void loadMissions();
-  if (section === 'personas' && !ai.personas.loaded && !ai.personas.loading) void loadAiPersonas();
+  if ((section === 'personas' || section === 'explore') && !ai.personas.loaded && !ai.personas.loading) void loadAiPersonas();
+  if (section === 'explore') {
+    const build = aiExploreBuild();
+    const f = ai.explore.findings;
+    if (build && (f.build !== build || (!f.loaded && !f.loading))) void loadAiFindings(build);
+  }
   // Every AI lens reads the queue: the Approvals tab counts what waits, and the mission page shows
   // what waits on its own runs. A count read once and never again would show an expired approval.
   if (!ai.approvals.loaded && !ai.approvals.loading) void loadApprovals();
@@ -13034,7 +13046,7 @@ function screenAi() {
       ))),
     h('div', { class: 'split' },
       h('div', { class: 'content' },
-        section === 'new' ? aiNewRun(off) : section === 'tests' ? aiTestsSection(off)
+        section === 'new' ? aiNewRun(off) : section === 'explore' ? aiExploreSection(off) : section === 'tests' ? aiTestsSection(off)
           : section === 'secrets' ? aiSecretsSection() : section === 'personas' ? aiPersonasSection() : section === 'missions' ? aiMissionsSection()
             : section === 'approvals' ? aiApprovalsSection() : aiRunsSection()),
       // The budget is the one side card that changes what somebody does next (proposal 19). "What
@@ -13441,6 +13453,189 @@ function aiPersonasSection() {
     p.loaded && !p.failed ? card('Your own', {},
       own.length ? h('ul', { class: 'stack' }, own.map(row))
         : h('p', { class: 'caption', text: 'None yet. Make one with POST /v1/ai/personas: { name, about, goal, settings }.' })) : null);
+}
+
+/**
+ * AI EXPLORE (ADR-0064, E2.5): the surface a QA lead uses. Pick a build, the personas and a brief;
+ * one exploration run starts per persona. Then, live: each persona's progress, report and score, and
+ * every finding on the build grouped across personas, its evidence graded by code, each opening the
+ * step that saw it. The build being looked at rides in the address (`#/ai/explore?build=<id>`).
+ */
+const AI_BRIEFS = [
+  ['explore', 'Explore', 'Use the app as this person would, and report every problem met.'],
+  ['feature', 'One feature', 'Try one feature closely, then the ways it might break. Say which below.'],
+  ['reproduce', 'Reproduce a report', 'Follow a reported problem and say exactly what happens. Paste the report below.'],
+  ['improve', 'Improve', 'Use the main purpose and report what got in the way. Suggestions count.'],
+  ['map', 'Map', 'Visit every screen once, reporting problems on the way. Twice the turns.'],
+];
+const AI_BRIEF_NEEDS_WORDS = new Set(['feature', 'reproduce']);
+
+/** What code found backing a finding (E2.4), in words, strongest first. */
+const AI_EVIDENCE = {
+  crash: ['crash in the log', 'bad'],
+  stuck: ['stuck', 'warn'],
+  measured: ['measured', 'ok'],
+  text_found: ['text on screen', 'ok'],
+  screenshot: ['screenshot only', ''],
+  none: ['no evidence', ''],
+};
+
+function aiExploreBuild() {
+  const b = state.route.name === 'ai' && state.route.lens === 'explore' ? state.route.intent?.build : null;
+  return b ? String(b) : (state.ai.explore.form.build || null);
+}
+
+async function loadAiFindings(build) {
+  const f = state.ai.explore.findings;
+  if (f.loading && f.build === build) return;
+  state.ai.explore.findings = { ...f, build, loading: true, ...(f.build === build ? {} : { items: [], groups: [], loaded: false }) };
+  try {
+    const out = await api(`/v1/ai/findings?build=${encodeURIComponent(build)}`);
+    if (state.ai.explore.findings.build !== build) return; // another build was chosen meanwhile
+    state.ai.explore.findings = { build, items: out.findings || [], groups: out.groups || [], loaded: true, loading: false, failed: false };
+  } catch {
+    state.ai.explore.findings = { build, items: [], groups: [], loaded: true, loading: false, failed: true };
+  }
+  scheduleRender();
+}
+
+export async function startExploration() {
+  const f = state.ai.explore.form;
+  if (!f.build || !f.personas.length || f.busy) return;
+  if (AI_BRIEF_NEEDS_WORDS.has(f.brief) && !f.focus.trim()) return;
+  state.ai.explore.form = { ...f, busy: true };
+  render();
+  const started = [];
+  const refused = [];
+  // One by one, not all at once: a refusal (the budget, no device) is the same for the rest, and
+  // stops them, rather than queueing half an exploration.
+  for (const persona of f.personas) {
+    try {
+      const out = await api('/v1/ai/runs', {
+        method: 'POST',
+        body: { mode: 'explore', persona, brief: f.brief, appId: f.build, platform: 'android', ...(f.focus.trim() ? { prompt: f.focus.trim() } : {}) },
+      });
+      started.push(out.aiRun.id);
+    } catch (e) {
+      refused.push(e.message);
+      break;
+    }
+  }
+  state.ai.explore.form = { ...state.ai.explore.form, busy: false };
+  if (started.length) {
+    toast(`Exploring with ${started.length} persona${started.length === 1 ? '' : 's'}`,
+      refused.length ? `The rest were not started: ${refused[0]}` : 'Each starts as soon as a device is free. Findings appear as they are found.',
+      refused.length ? 'warn' : 'ok');
+  } else {
+    toast('Could not start the exploration', refused[0] || 'Nothing was started.', 'bad');
+  }
+  state.ai.loaded = false;
+  void loadAiRuns();
+  go(`#/ai/explore?build=${encodeURIComponent(f.build)}`);
+}
+
+function aiExploreStart(off) {
+  const f = state.ai.explore.form;
+  const set = (patch) => { state.ai.explore.form = { ...state.ai.explore.form, ...patch }; render(); };
+  const personas = state.ai.personas;
+  const android = state.apps.filter((a) => (a.platform || 'android') === 'android');
+  const needsWords = AI_BRIEF_NEEDS_WORDS.has(f.brief);
+  const turns = f.brief === 'map' ? 60 : 30;
+  const why = off ? 'AI is not switched on for this farm.' : !f.build ? 'Choose a build.'
+    : !f.personas.length ? 'Choose at least one persona.' : needsWords && !f.focus.trim() ? 'Say what to look at.' : null;
+  return card('Start an exploration', {},
+    h('p', { class: 'caption', text: 'Each persona explores the build on its own phone, set up the way they use it, and reports what '
+      + 'it finds as it finds it. Nothing passes or fails: you get findings, each person’s report and a score.' }),
+    h('div', { class: 'stack tight mt-sm' },
+      h('span', { class: 'micro', text: 'Build' }),
+      h('select', { class: 'field', 'aria-label': 'Build to explore', disabled: off, onchange: (e) => set({ build: e.target.value }) },
+        h('option', { value: '', selected: !f.build, text: android.length ? 'Choose an Android build' : 'Upload an Android build first' }),
+        android.map((a) => h('option', { value: a.id, selected: f.build === a.id, text: `${a.label || a.packageName} ${a.versionName || ''}`.trim() })))),
+    h('div', { class: 'stack tight mt-sm' },
+      h('span', { class: 'micro', text: 'Personas' }),
+      !personas.loaded ? h('p', { class: 'caption', text: 'Loading…' })
+        : h('div', { class: 'row tight', role: 'group', 'aria-label': 'Personas' }, personas.items.map((p) => {
+          const on = f.personas.includes(p.id);
+          return h('button', {
+            type: 'button', class: `lens${on ? ' on' : ''}`, 'aria-pressed': String(on), disabled: off,
+            title: `${p.about} Phone: ${p.settingsText}`,
+            onclick: () => set({ personas: on ? f.personas.filter((x) => x !== p.id) : [...f.personas, p.id] }),
+          }, p.name);
+        }))),
+    h('div', { class: 'stack tight mt-sm' },
+      h('span', { class: 'micro', text: 'Brief' }),
+      h('select', { class: 'field', 'aria-label': 'Brief', disabled: off, onchange: (e) => set({ brief: e.target.value }) },
+        AI_BRIEFS.map(([k, label]) => h('option', { value: k, selected: f.brief === k, text: label }))),
+      h('p', { class: 'caption', text: AI_BRIEFS.find(([k]) => k === f.brief)?.[2] || '' })),
+    h('div', { class: 'stack tight mt-sm' },
+      h('span', { class: 'micro', text: needsWords ? 'What to look at (needed)' : 'Anything to focus on (optional)' }),
+      h('textarea', {
+        class: 'field ai-explore-focus', rows: 3, maxlength: 4000, disabled: off, value: f.focus,
+        placeholder: f.brief === 'reproduce' ? 'Paste the report: what someone did, and what went wrong.' : f.brief === 'feature' ? 'Which feature, in a few words.' : '',
+        oninput: (e) => { state.ai.explore.form = { ...state.ai.explore.form, focus: e.target.value }; },
+      })),
+    h('div', { class: 'row between mt-md' },
+      h('p', { class: 'caption', text: why || `${f.personas.length} run${f.personas.length === 1 ? '' : 's'}, up to ${turns} AI turns each, billed at what each turn uses.` }),
+      h('button', { type: 'button', class: 'btn primary', disabled: Boolean(why) || f.busy, onclick: () => void startExploration() },
+        f.busy ? 'Starting…' : 'Start exploring')));
+}
+
+/** Each persona on the build: how far it got, what it found, what it thought. */
+function aiExploreMatrix(build) {
+  const runs = state.ai.runs.filter((r) => r.mode === 'explore' && r.appRef === build);
+  if (!runs.length) return card('Personas', {}, h('p', { class: 'caption', text: 'No exploration of this build yet.' }));
+  return card('Personas', {},
+    h('table', { class: 'table' },
+      h('thead', {}, h('tr', {}, ['Persona', 'Brief', 'Status', 'Progress', 'Findings', 'Report'].map((t) => h('th', { text: t })))),
+      h('tbody', {}, runs.map((r) => h('tr', {},
+        h('td', {}, h('a', { href: `#/ai/${r.id}` }, h('strong', { text: r.persona?.name || 'Persona' })), r.persona?.settingsText ? h('div', { class: 'caption mono', text: r.persona.settingsText }) : null),
+        h('td', { text: AI_BRIEFS.find(([k]) => k === r.brief)?.[1] || r.brief || '' }),
+        h('td', {}, aiStatusPill(r)),
+        h('td', { text: aiProgress(r) }),
+        h('td', { text: String(r.findings ?? 0) }),
+        h('td', { class: 'caption', text: r.status === 'explored' ? (r.summary || '') : r.status === 'error' || r.status === 'cancelled' ? aiStopText(r) : '' }))))));
+}
+
+function aiEvidenceChip(f) {
+  const [words, tone] = AI_EVIDENCE[f.evidence] || [f.evidence, ''];
+  return pill(words, tone, { dot: f.evidence !== 'none' && f.evidence !== 'screenshot', title: f.evidenceDetail || null });
+}
+
+/** Every finding on the build, one group per problem, the best-evidenced first. */
+function aiExploreFindings(build) {
+  const f = state.ai.explore.findings;
+  if (f.build !== build || !f.loaded) return card('Findings', {}, h('p', { class: 'caption', text: 'Loading…' }));
+  if (f.failed) return card('Findings', {}, h('p', { class: 'caption', text: 'The findings could not be loaded.' }));
+  if (!f.groups.length) return card('Findings', {}, h('p', { class: 'caption', text: 'Nothing found yet.' }));
+  const byId = new Map(f.items.map((x) => [x.id, x]));
+  const groupOf = new Map(f.groups.flatMap((g) => g.members.map((m) => [m, g])));
+  return card(`Findings · ${f.groups.length} problem${f.groups.length === 1 ? '' : 's'}`, {},
+    h('p', { class: 'caption', text: 'Grouped across personas: the same screen and a rare word in common. Evidence is what MFARM '
+      + 'found backing it without the AI; the severity is the AI’s own.' }),
+    h('ul', { class: 'stack mt-sm' }, f.groups.map((g) => {
+      const lead = byId.get(g.lead);
+      if (!lead) return null;
+      const maybe = (g.maybe || []).map((id) => byId.get(id)).filter(Boolean);
+      return h('li', { class: 'stack tight ai-finding' },
+        h('div', { class: 'row tight' },
+          aiEvidenceChip(lead),
+          h('span', { class: 'chip', text: lead.severity }),
+          h('strong', { text: lead.title }),
+          g.members.length > 1 ? h('span', { class: 'caption', text: `found by ${(g.personas || []).join(', ')}` }) : null),
+        h('p', { class: 'caption', text: `Expected: ${lead.expected}. Saw: ${lead.actual}` }),
+        lead.evidenceDetail ? h('p', { class: 'caption', text: lead.evidenceDetail }) : null,
+        h('ul', { class: 'row tight' }, g.members.map((id) => byId.get(id)).filter(Boolean).map((m) =>
+          h('li', {}, h('a', { href: `#/ai/${m.aiRunId}?step=${m.stepN}`, text: `${m.persona || 'Persona'}, step ${m.stepN}` })))),
+        maybe.length ? h('p', { class: 'caption', text: `Maybe the same as: ${maybe.map((x) => `“${x.title}”`).join(', ')}` }) : null);
+    })));
+}
+
+function aiExploreSection(off) {
+  const build = aiExploreBuild();
+  return h('div', { class: 'stack' },
+    aiExploreStart(off),
+    build ? aiExploreMatrix(build) : null,
+    build ? aiExploreFindings(build) : null);
 }
 
 async function loadAiSecrets() {
@@ -13858,6 +14053,7 @@ function aiMoreMenu(r) {
 }
 
 function aiVerdictCard(r, active, concluded) {
+  if (r.mode === 'explore' && !active) return aiReportCard(r);
   const detail = !active && !concluded ? aiStopDetail(r) : null;
   return card('Verdict', { aside: aiStatusPill(r) },
     concluded
@@ -13880,6 +14076,29 @@ function aiVerdictCard(r, active, concluded) {
     // C8 where the failure is being read.
     r.status === 'failed' || (r.status === 'error' && r.steps > 0) ? aiExplainBlock(r.sessionId) : null,
   );
+}
+
+/**
+ * AN EXPLORATION ENDS IN A REPORT, NOT A VERDICT (E2.5): the persona's own words and score, then what
+ * it found on this run, evidence first, each opening the step that saw it.
+ */
+function aiReportCard(r) {
+  const det = state.ai.detail?.aiRun?.id === r.id ? state.ai.detail : null;
+  const found = det?.findings || [];
+  return card(r.persona?.name ? `${r.persona.name}’s report` : 'Report', { aside: aiStatusPill(r) },
+    r.status === 'explored'
+      ? [h('p', { text: r.summary || '' }),
+         r.score ? h('p', { class: 'caption mt-sm', text: `Score: ${r.score}/10` }) : null,
+         r.stopReason ? h('p', { class: 'caption', text: aiStopText(r) }) : null]
+      : h('p', { class: 'ai-stop', text: aiStopText(r) }),
+    r.persona?.settingsText ? h('p', { class: 'caption mono mt-sm', text: `Phone: ${r.persona.settingsText}` }) : null,
+    found.length
+      ? h('ul', { class: 'stack mt-md' }, found.map((f) => h('li', { class: 'stack tight ai-finding' },
+          h('div', { class: 'row tight' }, aiEvidenceChip(f), h('span', { class: 'chip', text: f.severity }),
+            h('button', { type: 'button', class: 'link', onclick: () => { state.ai.stepN = f.stepN; render(); } }, f.title)),
+          h('p', { class: 'caption', text: `Expected: ${f.expected}. Saw: ${f.actual}` }))))
+      : r.status === 'explored' ? h('p', { class: 'caption mt-md', text: 'No problems reported.' }) : null,
+    r.appRef ? h('p', { class: 'caption mt-sm' }, h('a', { href: `#/ai/explore?build=${encodeURIComponent(r.appRef)}`, text: 'Every persona on this build' })) : null);
 }
 
 /**
@@ -14278,6 +14497,15 @@ export async function checkWatchedRuns() {
  */
 async function aiRunAgain(r) {
   const build = aiBuildOf(r.appRef);
+  // An exploration again is the same persona on the same brief: its form, not a task's.
+  if (r.mode === 'explore') {
+    const said = r.prompt && !/^Explore the app as /.test(r.prompt) ? r.prompt : '';
+    state.ai.explore.form = { ...state.ai.explore.form, build: build ? build.id : (r.appRef || ''),
+      personas: r.persona?.id ? [r.persona.id] : [], brief: r.brief || 'explore', focus: said, busy: false };
+    toast('Copied into a new exploration', 'Check the personas, then press Start exploring.', '');
+    go('#/ai/explore');
+    return;
+  }
   // The page shows the task MASKED; the edit box needs it whole, or the new run would type "••••".
   let prompt = r.prompt;
   if (r.secretsHidden) {
@@ -15684,7 +15912,7 @@ export function documentTitle() {
     // Masked by the API before it ever gets here, so a PIN in a task never reaches a tab or history.
     title = run?.prompt ? `AI run · ${aiClip(run.prompt, 60)}` : 'AI run';
   } else if (r.name === 'ai') {
-    title = r.lens === 'new' ? 'New AI run' : r.lens === 'tests' ? 'Saved AI tests' : r.lens === 'secrets' ? 'AI secrets' : r.lens === 'personas' ? 'AI personas'
+    title = r.lens === 'new' ? 'New AI run' : r.lens === 'explore' ? 'AI Explore' : r.lens === 'tests' ? 'Saved AI tests' : r.lens === 'secrets' ? 'AI secrets' : r.lens === 'personas' ? 'AI personas'
       : r.lens === 'missions' ? 'Missions' : r.lens === 'approvals' ? 'Approvals' : 'AI testing';
   } else if (r.name === 'run') {
     title = `Run ${state.runDetail?.run?.runId || String(r.id || '').slice(0, 8)}`;
@@ -15934,7 +16162,12 @@ export async function pollOnce() {
      * changes again, so a parked tab costs nothing; a running one gets a new step every few
      * seconds, which is the thing a person opened the page to watch.
      */
-    if (state.route.name === 'ai' && state.ai.runs.some((r) => AI_ACTIVE.has(r.status))) await loadAiRuns();
+    if (state.route.name === 'ai' && state.ai.runs.some((r) => AI_ACTIVE.has(r.status))) {
+      await loadAiRuns();
+      // An exploration being watched: its findings arrive as its personas find them.
+      const build = state.route.lens === 'explore' ? aiExploreBuild() : null;
+      if (build && state.ai.runs.some((r) => r.mode === 'explore' && r.appRef === build && AI_ACTIVE.has(r.status))) await loadAiFindings(build);
+    }
     // Every tick while an AI screen is open: a provider limited until 19:23 re-enables Start at
     // 19:23 without anybody reloading, and a host that just stopped disables it within seconds.
     if (state.route.name === 'ai' || state.route.name === 'airun') await loadAiReadiness();

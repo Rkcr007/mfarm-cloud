@@ -6191,3 +6191,21 @@ when the feature is broken. See issues 37 and 38.
     - Tests: `ai-findings.test.ts` (8), five planted bugs in `ai-explore.test.ts` (a logged NPE, three
       fruitless turns, an unlabelled icon, an untranslated button, no screenshot), and an API test with
       Layla and Ravi on one build (one group, both personas, evidence, RLS, the 400s).
+180. **E2.5: THE EXPLORE TAB.** 2026-12-24. #408.
+    - Console AI → Explore (`#/ai/explore`). Start with an Android build, any number of personas and
+      a brief. One `POST /v1/ai/runs` per persona, one after another, so a refusal (budget, no
+      device) stops the rest instead of queueing half an exploration. Then `?build=<id>`:
+      - a matrix of every exploration of that build: persona and phone, brief, status, turns,
+        findings and report;
+      - the build's findings as groups across personas, with an evidence chip (crash in the log,
+        stuck, measured, text on screen, screenshot only, no evidence), the AI's severity, who found
+        it, and a link per member to `#/ai/<run>?step=<n>`, which opens the run on that step.
+      Both refresh on the poll while a persona is moving.
+    - An exploration's run page shows its persona's report instead of a verdict: the summary, the
+      score, the phone, and its findings evidence first, each button choosing its step. Run again
+      copies the exploration into the Explore form, never into a task.
+    - Trap: `console-screens.test.ts`'s `aiState()` builds `state.ai` from scratch. A field the
+      console adds to `state.ai` must be added there too, or a handler that touches it throws inside
+      an unawaited promise and the test sees only that nothing happened.
+    - Not watched: the Phase 2 farm check (four personas on the benchmark, recall, false findings,
+      cost and minutes per persona, no leaked profile) needs a model (#397).

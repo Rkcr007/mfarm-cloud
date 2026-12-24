@@ -229,6 +229,12 @@ function aiState(over: Record<string, unknown> = {}) {
     mission: null,
     missionForm: { build: '', staging: false, busy: false },
     approvals: { items: [], recent: [], loaded: true, loading: false, busy: null },
+    // AI Explore (E2.5), as the console's own state has it.
+    explore: {
+      form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
+      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false },
+    },
+    personas: { items: [], loaded: true, loading: false },
     pricing: {
       configured: true, currency: '₹', diagnoseEstimateInr: 12,
       profiles: { flash: { estimateInr: 4, stepCap: 40 }, pro: { estimateInr: 9, stepCap: 80 } },
@@ -7799,6 +7805,40 @@ describe('the AI testing screen', () => {
     const page = textOf(mod.SCREENS.airun());
     assert.match(page, /Reported \(major\): “Title is in English”/);
     assert.match(page, /Ended the exploration — 4\/10/);
+  });
+
+  test('an exploration’s page is its persona’s report: words, score, its findings evidence first, each opening its step; Run again explores again (E2.5)', () => {
+    seed({ name: 'airun', id: 'x' });
+    const explored = aiRun({ id: 'x', status: 'explored', score: 4, mode: 'explore', brief: 'reproduce', appRef: 'app-1',
+      prompt: 'The list empties after rotating.', persona: { id: 'builtin:layla', name: 'Layla', settingsText: 'app language ar-EG' },
+      stopReason: null, summary: 'Most of it was in English.' });
+    mod.state.ai = aiState({ detail: { aiRun: explored, fetchedAt: Date.now(), steps: [
+      { n: 3, phase: 'act', thought: 'seen', action: { tool: 'report_issue', input: { title: 'Title is in English' } }, result: 'reported',
+        screenshotUrl: '/v1/ai/runs/x/steps/3/screenshot', elementCount: 3, priceInr: 0.2, by: 'model', signals: null },
+      { n: 5, phase: 'act', thought: 'seen', action: { tool: 'report_issue', input: { title: 'Saving crashes' } }, result: 'reported',
+        screenshotUrl: '/v1/ai/runs/x/steps/5/screenshot', elementCount: 3, priceInr: 0.2, by: 'model', signals: null },
+    ], findings: [
+      { id: 'f5', aiRunId: 'x', stepN: 5, title: 'Saving crashes', severity: 'minor', expected: 'saved', actual: 'it closed', evidence: 'crash', evidenceDetail: 'The system log shows java.lang.NullPointerException.' },
+      { id: 'f3', aiRunId: 'x', stepN: 3, title: 'Title is in English', severity: 'major', expected: 'Arabic', actual: '“Pantry”', evidence: 'text_found', evidenceDetail: '“Pantry” is on this screen.' },
+    ] } });
+    let tree = mod.SCREENS.airun();
+    const text = textOf(tree);
+    assert.match(text, /Layla’s report/);
+    assert.match(text, /Most of it was in English\./);
+    assert.match(text, /Score: 4\/10/);
+    assert.doesNotMatch(text, /Verdict/);
+    assert.ok(text.indexOf('Saving crashes') < text.indexOf('Title is in English'), 'evidence first');
+    assert.match(text, /crash in the log/);
+    findByText(tree, 'Title is in English').click();
+    assert.equal(mod.state.ai.stepN, 3, 'a finding opens the step that saw it');
+    assert.equal(findByClass(mod.SCREENS.airun(), 'ai-shot').getAttribute('src'), '/v1/ai/runs/x/steps/3/screenshot');
+
+    tree = mod.SCREENS.airun();
+    findByText(tree, 'Run again').click();
+    assert.equal((globalThis as any).location.hash, '#/ai/explore');
+    assert.deepEqual(
+      (({ build, personas, brief, focus }) => ({ build, personas, brief, focus }))(mod.state.ai.explore.form),
+      { build: 'app-1', personas: ['builtin:layla'], brief: 'reproduce', focus: 'The list empties after rotating.' });
   });
 
   test('a running run offers Stop, and Stop reaches the API', async () => {

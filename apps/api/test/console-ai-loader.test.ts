@@ -19,7 +19,7 @@ import { readFile, readdir, writeFile, rm, mkdtemp } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { installDom, textOf } from './dom-shim.ts';
+import { installDom, textOf, findByText, findByClass } from './dom-shim.ts';
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -156,5 +156,119 @@ describe('the AI testing loaders', () => {
     assert.equal(mod.state.ai.detail?.aiRun?.id, 'air-5', 'the run is still the one on screen');
     assert.equal(mod.state.ai.detailLoading, false);
     assert.match(textOf(mod.SCREENS.airun()), /Open Settings and check Display/);
+  });
+});
+
+describe('AI Explore (E2.5): the lens LOADS what it shows', () => {
+  const EXPLORED = {
+    ...RUN, id: 'air-l', mode: 'explore', brief: 'explore', appRef: 'b1', status: 'explored', score: 5, findings: 2,
+    summary: 'Most screens were in English.', persona: { id: 'builtin:layla', name: 'Layla', settingsText: 'app language ar-EG' },
+  };
+  const RUNNING = {
+    ...RUN, id: 'air-r', mode: 'explore', brief: 'explore', appRef: 'b1', status: 'running', score: null, findings: 1, steps: 4, stepCap: 30,
+    summary: null, persona: { id: 'builtin:ravi', name: 'Ravi', settingsText: 'font 115%, app language hi-IN' },
+  };
+  const OTHER = { ...RUN, id: 'air-x', mode: 'explore', appRef: 'b2', status: 'explored', persona: { name: 'Olga' } };
+  const finding = (over: Record<string, unknown>) => ({
+    id: 'f', aiRunId: 'air-l', stepN: 3, title: 'T', severity: 'minor', expected: 'e', actual: 'a', evidence: 'screenshot',
+    evidenceDetail: 'A screenshot of this screen, and nothing more.', screen: 'aaaaaaaaaaaa', buildId: 'b1', persona: 'Layla',
+    screenshotUrl: null, createdAt: new Date().toISOString(), ...over,
+  });
+  const FINDINGS = {
+    findings: [
+      finding({ id: 'f1', title: 'Saving crashes the app', severity: 'minor', evidence: 'crash', evidenceDetail: 'The system log shows java.lang.NullPointerException at AddActivity.java:42.', stepN: 7 }),
+      finding({ id: 'f2', aiRunId: 'air-r', persona: 'Ravi', title: 'Saving crashes on Hindi names', evidence: 'crash', stepN: 4 }),
+      finding({ id: 'f3', title: 'Feels unfriendly', severity: 'critical', evidence: 'none', evidenceDetail: 'Nothing on this step backs it.' }),
+    ],
+    groups: [
+      { id: 'f1', lead: 'f1', members: ['f1', 'f2'], personas: ['Layla', 'Ravi'], maybe: [], evidence: 'crash', severity: 'minor' },
+      { id: 'f3', lead: 'f3', members: ['f3'], personas: ['Layla'], maybe: [], evidence: 'none', severity: 'critical' },
+    ],
+  };
+
+  function arrive(build: string | null) {
+    stubFetch();
+    fresh({ name: 'ai' });
+    mod.state.route = { name: 'ai', id: null, lens: 'explore', intent: build ? { build } : {} };
+    mod.state.ai.personas = { items: [], loaded: false, loading: false };
+    mod.state.ai.explore = { form: { build: '', personas: [], brief: 'explore', focus: '', busy: false },
+      findings: { build: null, items: [], groups: [], loaded: false, loading: false, failed: false } };
+  }
+
+  test('arriving at a build asks for its findings, the runs and the personas, and shows each persona and each problem once', async () => {
+    arrive('b1');
+    assert.match(textOf(mod.SCREENS.ai()), /Loading…/);
+    take('/v1/ai/findings?build=b1').answer(FINDINGS);
+    take('/v1/ai/runs?limit=100').answer({ aiRuns: [EXPLORED, RUNNING, OTHER] });
+    take('/v1/ai/personas').answer({ aiPersonas: [] });
+    await settle();
+    const text = textOf(mod.SCREENS.ai());
+    // The matrix: this build's personas only, with their progress, report and score.
+    assert.match(text, /Layla/);
+    assert.match(text, /explored · 5\/10/);
+    assert.match(text, /Most screens were in English\./);
+    assert.match(text, /Ravi/);
+    assert.match(text, /step 4 of up to 30/);
+    assert.doesNotMatch(text, /Olga/, 'another build’s exploration is not this one’s');
+    // The findings: two problems, the crash first, found by both, each opening its step.
+    assert.match(text, /Findings · 2 problems/);
+    assert.ok(text.indexOf('Saving crashes the app') < text.indexOf('Feels unfriendly'), 'a "minor" crash leads a "critical" with no evidence');
+    assert.match(text, /crash in the log/);
+    assert.match(text, /found by Layla, Ravi/);
+    assert.match(text, /no evidence/);
+    assert.doesNotMatch(text, /Saving crashes on Hindi names/, 'the duplicate is in its group, not listed again');
+    const now = mod.SCREENS.ai();
+    assert.equal(findByText(now, 'Layla, step 7', 'a').getAttribute('href'), '#/ai/air-l?step=7');
+    assert.equal(findByText(now, 'Ravi, step 4', 'a').getAttribute('href'), '#/ai/air-r?step=4');
+  });
+
+  test('Start explores with each persona chosen: one run each, as an exploration, then the build’s page', async () => {
+    arrive(null);
+    mod.state.apps = [{ id: 'b1', packageName: 'dev.mfarm.bench', versionName: '1.0', platform: 'android' }];
+    const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
+    (globalThis as unknown as { fetch: unknown }).fetch = (url: string, init: { method?: string; body?: string } = {}) => {
+      if (init.method === 'POST') posts.push({ url: String(url), body: JSON.parse(init.body!) });
+      const body = String(url).startsWith('/v1/ai/personas')
+        ? { aiPersonas: [{ id: 'builtin:layla', name: 'Layla', about: 'a', goal: 'g', settingsText: 's', builtIn: true },
+          { id: 'builtin:ravi', name: 'Ravi', about: 'a', goal: 'g', settingsText: 's', builtIn: true }] }
+        : init.method === 'POST' ? { aiRun: { ...RUNNING, id: `air-${posts.length}` } } : {};
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+    };
+    mod.SCREENS.ai();
+    await settle();
+    let tree = mod.SCREENS.ai();
+    assert.equal(findByText(tree, 'Start exploring').disabled, true, 'nothing chosen');
+    const pick = findByText(tree, 'dev.mfarm.bench', 'select');
+    pick.value = 'b1';
+    pick.dispatch('change');
+    findByText(mod.SCREENS.ai(), 'Layla').click();
+    findByText(mod.SCREENS.ai(), 'Ravi').click();
+    tree = mod.SCREENS.ai();
+    assert.match(textOf(tree), /2 runs, up to 30 AI turns each/);
+    const brief = findByText(tree, 'Explore', 'select');
+    brief.value = 'reproduce';
+    brief.dispatch('change');
+    assert.equal(findByText(mod.SCREENS.ai(), 'Start exploring').disabled, true, 'a reproduce brief needs the report');
+    const box = findByClass(mod.SCREENS.ai(), 'ai-explore-focus');
+    box.value = 'The list empties after rotating.';
+    box.dispatch('input');
+    findByText(mod.SCREENS.ai(), 'Start exploring').click();
+    await settle();
+    assert.deepEqual(posts.map((p) => [p.url, p.body.mode, p.body.persona, p.body.brief, p.body.appId, p.body.prompt]), [
+      ['/v1/ai/runs', 'explore', 'builtin:layla', 'reproduce', 'b1', 'The list empties after rotating.'],
+      ['/v1/ai/runs', 'explore', 'builtin:ravi', 'reproduce', 'b1', 'The list empties after rotating.'],
+    ]);
+    assert.equal((globalThis as any).location.hash, '#/ai/explore?build=b1');
+  });
+
+  test('a finding’s link opens its run ON its step', async () => {
+    stubFetch();
+    mod.state.route = { name: 'airun', id: 'air-l', intent: { step: '7' } };
+    void mod.loadForRoute();
+    assert.equal(mod.state.ai.stepN, 7);
+    mod.state.route = { name: 'airun', id: 'air-l', intent: {} };
+    void mod.loadForRoute();
+    assert.equal(mod.state.ai.stepN, null);
+    pending = [];
   });
 });
