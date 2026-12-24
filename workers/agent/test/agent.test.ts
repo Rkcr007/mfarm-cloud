@@ -1552,6 +1552,52 @@ describe('data plane — viewer', () => {
     ws.close();
   });
 
+  /** #336: a capture someone took on purpose is kept with the session's evidence; the M4 frame never is. */
+  test('a screenshot marked keep is stored and the viewer told; one not marked is never stored', async () => {
+    const kept: Array<{ sid: string; did: string; png: string; name: string }> = [];
+    let fail = false;
+    const real = (agent as unknown as { keepCapture: unknown }).keepCapture;
+    (agent as unknown as { keepCapture: (s: string, d: string, b: Buffer, n: string) => Promise<string | null> }).keepCapture =
+      async (sid, did, bytes, name) => {
+        if (fail) throw new Error('409 not_your_session');
+        kept.push({ sid, did, png: bytes.subarray(0, 4).toString('hex'), name });
+        return 'art-1';
+      };
+    try {
+      const ws = await authed();
+      // Both listened for BEFORE asking: the two frames can arrive in one tick.
+      let pic = until(ws, 'screenshot');
+      let kept1 = until(ws, 'screenshot-kept');
+      ws.send(JSON.stringify({ t: 'screenshot', id: 'k-1', keep: true }));
+      assert.equal((await pic).id, 'k-1', 'the picture first');
+      const ok = await kept1;
+      assert.deepEqual([ok.id, ok.artifactId], ['k-1', 'art-1']);
+      assert.equal(kept.length, 1);
+      assert.equal(kept[0]!.png, '89504e47', 'the same PNG the viewer got');
+      assert.match(kept[0]!.name, /^console-.*\.png$/);
+      assert.ok(kept[0]!.sid && kept[0]!.did, 'the session and device from the grant, never from the client');
+
+      // The frame a device without video shows AS its screen (M4) asks no keep, and nothing is stored.
+      pic = until(ws, 'screenshot');
+      ws.send(JSON.stringify({ t: 'screenshot', id: 'k-2' }));
+      await pic;
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(kept.length, 1, 'not kept');
+
+      fail = true;
+      pic = until(ws, 'screenshot');
+      kept1 = until(ws, 'screenshot-kept');
+      ws.send(JSON.stringify({ t: 'screenshot', id: 'k-3', keep: true }));
+      await pic;
+      const no = await kept1;
+      assert.deepEqual([no.id, no.artifactId], ['k-3', null]);
+      assert.match(String(no.message), /not_your_session/);
+      ws.close();
+    } finally {
+      (agent as unknown as { keepCapture: unknown }).keepCapture = real;
+    }
+  });
+
   test('a failed screenshot reports the device’s own words', async () => {
     const ws = await authed();
     backend.control.screenshotFails = true;

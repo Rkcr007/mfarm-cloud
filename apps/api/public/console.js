@@ -4883,10 +4883,16 @@ export function ensureLive(sess) {
       paintLog();
     },
     onScreenshot: (shot) => {
-      state.shots.unshift({ ...shot, url: `data:${shot.contentType};base64,${shot.data}` });
+      state.shots.unshift({ ...shot, url: `data:${shot.contentType};base64,${shot.data}`, kept: 'pending' });
       if (state.shots.length > 12) state.shots.pop();
+      // A worker older than #336 keeps nothing and never says so: no answer is "not kept", in words.
+      setTimeout(() => onScreenshotKept(sess.id, { id: shot.id, artifactId: null, message: 'this device’s worker does not keep captures yet', late: true }),
+        SHOT_KEEP_WAIT_MS);
       scheduleRender();
     },
+    // The worker stored it with the session's evidence, or could not (#336). Stored: it is in the
+    // evidence above from now on, and leaves this tab's list so it is not shown, or counted, twice.
+    onScreenshotKept: (k) => onScreenshotKept(sess.id, k),
     // One device notice at a time, keyed so it can be taken down when the connection recovers.
     onNotice: (message) => toast('Device', message, 'warn', { key: DEVICE_NOTICE }),
     onInspectPick: (x, y) => inspectPick(x, y),
@@ -6443,7 +6449,7 @@ async function takeScreenshot() {
   if (!state.live) { toast('Not connected', 'Open the live view first.', 'warn'); return; }
   try {
     await state.live.screenshot();
-    toast('Screenshot taken', 'It is in “Captured this session”, in the panel on the right.', 'ok');
+    toast('Screenshot taken', 'It is kept with this session’s evidence, in the panel on the right.', 'ok');
   } catch (err) {
     toast('Screenshot failed', err.message, 'bad');
   }
@@ -6796,8 +6802,28 @@ function shotPreview(s) {
   d.querySelector('.btn.primary')?.focus();
 }
 
+/** How long a capture waits to hear it was kept before it says it was not. Settable for a test. */
+let SHOT_KEEP_WAIT_MS = 20_000;
+export function setShotKeepWait(ms) { SHOT_KEEP_WAIT_MS = ms; }
+
+export function onScreenshotKept(sessionId, k) {
+  const shot = state.shots.find((s) => s.id === k.id);
+  // The late "not kept" never overrides an answer that came: only a capture still waiting takes it.
+  if (k.late && shot?.kept !== 'pending') return;
+  if (!k.artifactId) {
+    if (shot) { shot.kept = 'failed'; shot.keepError = k.message || null; }
+    scheduleRender();
+    return;
+  }
+  state.shots = state.shots.filter((s) => s.id !== k.id);
+  void loadArtifacts(sessionId, { again: true });
+  scheduleRender();
+}
+
 function capturesCard() {
   if (!state.shots.length) return null;
+  const failed = state.shots.filter((s) => s.kept === 'failed');
+  const waiting = state.shots.some((s) => s.kept === 'pending');
   return card('Captured this session', { aside: h('span', { class: 'caption', text: `${state.shots.length}` }) },
     // A click ENLARGES (#345). It used to download at once, so the only way to read a 56px
     // thumbnail was to save a file first. Download is one press away, in the preview.
@@ -6813,7 +6839,11 @@ function capturesCard() {
      * connection (a reload, or leaving this session) clears it. Keeping them with the session's
      * evidence is a feature, and waits for its turn.
      */
-    h('p', { class: 'caption mt-sm', text: 'Kept in this tab only: a reload, or leaving this session, loses them. Download anything worth keeping. The evidence above is stored on the farm.' }),
+    // Since #336 a capture is stored with the evidence above; one listed here is on its way, or was
+    // not kept (an older worker, or the store refused it) and says so.
+    h('p', { class: 'caption mt-sm', text: failed.length
+      ? `Not kept on the farm${failed[0].keepError ? ` (${failed[0].keepError})` : ''}: a reload loses ${failed.length === 1 ? 'it' : 'them'}. Download anything worth keeping.`
+      : waiting ? 'Keeping it with this session’s evidence…' : 'Kept in this tab only: a reload loses them. Download anything worth keeping.' }),
   );
 }
 
@@ -8110,7 +8140,9 @@ function evidenceCard(sess, live) {
             h('div', { class: 'stack tight' },
               h('span', { class: 'row tight' },
                 pill(a.kind, a.kind === 'screenshot' || a.kind === 'video' ? 'accent' : 'warn plain', { dot: false }),
-                h('span', { class: 'caption', text: bytes(a.sizeBytes) })),
+                h('span', { class: 'caption', text: bytes(a.sizeBytes) }),
+                // Taken on purpose in the cockpit, and kept (#336).
+                a.context?.source === 'console' ? h('span', { class: 'caption', text: 'taken in the console' }) : null),
               h('p', { class: 'caption', text: `kept until ${when(a.expiresAt)}` }),
             ),
             h('span', { class: 'row tight' },

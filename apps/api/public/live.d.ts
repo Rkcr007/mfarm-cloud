@@ -95,6 +95,8 @@ export interface LiveSessionOptions {
   onStream?: (stream: MediaStream, label: string) => void;
   onLog?: (lines: string[]) => void;
   onScreenshot?: (shot: LiveScreenshot) => void;
+  /** #336: the worker stored a capture with the session's evidence (its artifact id), or could not (null, and why). */
+  onScreenshotKept?: (kept: { t: 'screenshot-kept'; id: string; artifactId: string | null; message?: string }) => void;
   /** Non-fatal: a dropped log batch, a refused verb. NOT a reason to tear the view down. */
   onNotice?: (message: string) => void;
   onInspectPick?: (x: number, y: number) => void;

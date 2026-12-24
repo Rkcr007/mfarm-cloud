@@ -6350,4 +6350,14 @@ when the feature is broken. See issues 37 and 38.
     - My RUNBOOK line had said `model_error`, without running it. Corrected.
     - A schedule saved after its hour read back with `lastStartedOn` = today (first night tomorrow),
       then deleted (204).
+193. **#336: A COCKPIT SCREENSHOT IS KEPT WITH THE SESSION'S EVIDENCE.** 2026-12-24.
+    - The console asks the worker to keep a capture someone took (`keep: true`). The M4 frame (a device
+      without video shows a silent screenshot AS its screen) never asks, so it is never stored.
+    - The worker sends the picture first, then uploads it as a `screenshot` artifact with
+      `context.source = console` (`Agent.keepCapture`), and says `screenshot-kept` with the artifact id.
+    - A kept capture leaves the tab list (no double count) and appears under Evidence, "taken in the
+      console". One not kept says why. A worker older than this never answers; after 20 s the card
+      says "this device's worker does not keep captures yet".
+    - Needs a WORKER deploy (mfarm-lab, `deploy/worker-deploy.sh`) to work on the farm. Until then the
+      console shows the 20 s "not kept" line, never a false "kept".
 

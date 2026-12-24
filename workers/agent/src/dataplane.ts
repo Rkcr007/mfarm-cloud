@@ -51,7 +51,7 @@ type ClientMessage =
   | { t: 'signal-open' }
   | { t: 'signal'; payload: unknown }
   | { t: 'logcat'; action: 'start' | 'stop' }
-  | { t: 'screenshot'; id?: string }
+  | { t: 'screenshot'; id?: string; keep?: boolean }
   | { t: 'ui-dump'; id?: string };
 
 /** Input verbs, and the only messages the coalesce/queue machinery below applies to. */
@@ -255,7 +255,7 @@ export class DataPlane {
       case 'signal-open': return this.onSignalOpen(ws, conn);
       case 'signal':      return this.onSignal(ws, conn, msg.payload);
       case 'logcat':      return this.onLogcat(ws, conn, msg.action);
-      case 'screenshot':  return this.onScreenshot(ws, conn, msg.id);
+      case 'screenshot':  return this.onScreenshot(ws, conn, msg.id, msg.keep === true);
       case 'ui-dump':     return this.onUiDump(ws, conn, msg.id);
       default: break;
     }
@@ -440,20 +440,29 @@ export class DataPlane {
    * to find out which request an anonymous blob answered. The cost is 33% on an image that is
    * already only sent when a person asks for one.
    */
-  private async onScreenshot(ws: DataPlaneSocket, conn: Conn, id?: string): Promise<void> {
+  private async onScreenshot(ws: DataPlaneSocket, conn: Conn, id?: string, keep = false): Promise<void> {
     const control = conn.backend!.control;
     if (!control.screenshot) {
       return this.send(ws, { t: 'screenshot-error', id, message: 'This device does not declare the screenshot capability.' });
     }
     try {
       const shot = await control.screenshot();
+      const takenAt = new Date().toISOString();
       this.send(ws, {
         t: 'screenshot',
         id,
         contentType: shot.contentType,
         data: shot.bytes.toString('base64'),
-        takenAt: new Date().toISOString(),
+        takenAt,
       });
+      // A capture someone took on purpose is kept with the session's evidence (#336), AFTER the
+      // picture is on its way: the person sees it at once, and is told when it is stored, or not.
+      const keeper = this.opts.agent.keepCapture?.bind(this.opts.agent);
+      if (keep && keeper && conn.claims) {
+        void keeper(conn.claims.sid, conn.claims.did, shot.bytes, `console-${takenAt.replace(/[:.]/g, '-')}.png`)
+          .then((artifactId) => this.send(ws, { t: 'screenshot-kept', id, artifactId }))
+          .catch((e: Error) => this.send(ws, { t: 'screenshot-kept', id, artifactId: null, message: e.message.slice(0, 300) }));
+      }
     } catch (e) {
       // `refused`: the screen forbids capture (FLAG_SECURE). Told apart from a failure because the
       // console then shows the screen's elements in place of a picture rather than an error (M4).

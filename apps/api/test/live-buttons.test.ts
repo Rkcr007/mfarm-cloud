@@ -151,6 +151,37 @@ describe('an error frame is information; the close is the verdict', () => {
     return { live, states, notices, deliver, hangUp: () => socket.onclose?.(), restore };
   }
 
+  test('a capture someone asked for asks the worker to keep it; the M4 frame never does; the answer is passed on (#336)', () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const kept: unknown[] = [];
+    const previous = (globalThis as Record<string, unknown>).WebSocket;
+    let socket: any;
+    (globalThis as Record<string, unknown>).WebSocket = class {
+      static OPEN = 1;
+      onopen: (() => void) | null = null; onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null; onclose: (() => void) | null = null;
+      readyState = 1;
+      constructor() { socket = this; }
+      send(d: string) { sent.push(JSON.parse(d)); }
+      close() {}
+    };
+    try {
+      const live: any = new LiveSession({ url: 'ws://unused', token: 't', onState: () => {}, onStream: () => {},
+        onScreenshotKept: (k: unknown) => kept.push(k) });
+      live.connect();
+      live.screenshot().catch(() => {});
+      live.screenshot({ silent: true }).catch(() => {});
+      const shots = sent.filter((m) => m.t === 'screenshot');
+      assert.equal(shots.length, 2);
+      assert.equal(shots[0]!.keep, true, 'asked for: kept');
+      assert.equal(shots[1]!.keep, undefined, 'the frame that is the screen: never kept');
+      socket.onmessage?.({ data: JSON.stringify({ t: 'screenshot-kept', id: shots[0]!.id, artifactId: 'art-1' }) });
+      assert.deepEqual(kept, [{ t: 'screenshot-kept', id: shots[0]!.id, artifactId: 'art-1' }]);
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocket = previous;
+    }
+  });
+
   test('a device_error is a toast, and the stream keeps streaming', () => {
     const h = harness();
     try {

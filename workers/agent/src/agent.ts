@@ -1380,10 +1380,21 @@ export class Agent {
    * POST one artifact. Worker-authenticated; the owning org is derived from the session by the
    * control plane, so nothing here names an org and nothing here could if it wanted to.
    */
+  /**
+   * A SCREENSHOT SOMEONE TOOK ON PURPOSE, KEPT WITH THE SESSION'S EVIDENCE (#336). The console's
+   * capture used to live only in the tab that asked for it, so a reload lost it. Uploaded as any
+   * other artifact — worker to control plane, the org derived from the session — and labelled
+   * `source: console`. Returns the artifact's id. A frame the console shows AS the screen (a device
+   * without video, M4) is never kept: the data plane keeps only what the console marks `keep`.
+   */
+  keepCapture(sessionId: string, deviceId: string, bytes: Buffer, filename: string): Promise<string | null> {
+    return this.uploadArtifact(sessionId, deviceId, 'screenshot', bytes, filename, { source: 'console' });
+  }
+
   private async uploadArtifact(
     sessionId: string, deviceId: string, kind: 'logcat' | 'screenshot' | 'video',
     bytes: Buffer, filename: string, context?: Record<string, unknown>,
-  ): Promise<void> {
+  ): Promise<string | null> {
     // An unregistered agent has no token to present. Refusing here keeps the failure inside
     // `captureArtifacts`'s swallow, rather than sending `Bearer undefined` and getting a 401 that
     // reads like a credential problem.
@@ -1418,6 +1429,8 @@ export class Agent {
       throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
     }
     console.log(`[agent] uploaded ${kind} for session ${sessionId} (${bytes.length} bytes)`);
+    const out = await res.json().catch(() => null) as { artifact?: { id?: string } } | null;
+    return out?.artifact?.id ?? null;
   }
 
   private async runRequestedResets(
