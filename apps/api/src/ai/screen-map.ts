@@ -188,3 +188,40 @@ export function aimWords(diff: MapDiff): string | null {
   return `Spend your turns on what this build changed, and report what is wrong there: ${shown.join('; ')}`
     + `${items.length > shown.length ? `; and ${items.length - shown.length} more` : ''}.`;
 }
+
+/** Screens a persona is steered to at most, and taps on the way to one (E3.4). */
+export const STEER_MAX = 6;
+export const STEER_DEPTH = 5;
+
+/**
+ * COVERAGE STEERING (ADR-0064 §5.4, E3.4): the screens of a map that no PERSONA has reached — the
+ * crawler's, a task's — each with the shortest way there in the controls' own words, from where the
+ * runs start. A screen with no named way in is left out: there is nothing to tell a persona.
+ */
+export function unreachedPaths(map: ScreenMap, isPersona: (who: string) => boolean, max = STEER_MAX): string[] {
+  const byPersona = new Set<string>();
+  for (const l of map.lanes) if (isPersona(l.who)) for (const s of l.path) byPersona.add(s);
+  const starts = [...new Set(map.lanes.map((l) => l.path[0]).filter((s): s is string => Boolean(s)))];
+  const out = new Map<string, string[]>();
+  for (const s of starts) out.set(s, []);
+  // Breadth first over the named moves: the first way found to a screen is a shortest one.
+  let frontier = starts;
+  for (let depth = 0; depth < STEER_DEPTH && frontier.length; depth++) {
+    const next: string[] = [];
+    for (const from of frontier) {
+      for (const m of map.moves) {
+        if (m.from !== from || !m.label || out.has(m.to)) continue;
+        out.set(m.to, [...out.get(from)!, m.label]);
+        next.push(m.to);
+      }
+    }
+    frontier = next;
+  }
+  // Nearest first: a screen one tap away is the cheapest to send a persona to.
+  return map.screens
+    .map((sc) => out.get(sc.screen))
+    .filter((path, i): path is string[] => Boolean(path?.length) && !byPersona.has(map.screens[i]!.screen))
+    .sort((x, y) => x.length - y.length)
+    .slice(0, max)
+    .map((path) => `tap ${path.map((l) => `“${l.slice(0, 40)}”`).join(', then ')}`);
+}

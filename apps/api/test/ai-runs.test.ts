@@ -1967,9 +1967,11 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.equal(done.aiRun.stopReason, null);
     assert.equal(done.aiRun.summary, 'Most of it was in English.');
     const steps = done.steps as Array<{ action: { tool: string; policy?: { class: string } } | null; result: string }>;
+    // The last step is code's, after she ended (E3.4): her phone reads Arabic, and "Log in" is Latin.
     assert.deepEqual(steps.map((s) => [s.action?.tool, s.result]), [
-      ['tap_element', 'ok'], ['report_issue', 'reported'], ['end_exploration', 'explored'],
+      ['tap_element', 'ok'], ['report_issue', 'reported'], ['end_exploration', 'explored'], ['report_issue', 'reported'],
     ]);
+    assert.equal((steps[3] as unknown as { action: { evidence: { evidence: string } } }).action.evidence.evidence, 'measured');
     // UNDER THE ACTION POLICY: the tap was classified; the report touched nothing and was not.
     assert.equal(steps[0]!.action!.policy?.class, 'navigate');
     assert.equal(steps[1]!.action!.policy, undefined);
@@ -2011,10 +2013,16 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     ];
     for (const r of runs) assert.equal(r.status, 201, JSON.stringify(r.body));
     const done = [await settleDoingActions(runs[0]!.body.aiRun.id), await settleDoingActions(runs[1]!.body.aiRun.id)];
-    assert.deepEqual(done.map((d) => [d.aiRun.status, d.aiRun.findings]), [['explored', 2], ['explored', 1]]);
+    // Each run also has one finding of code's own (E3.4): both phones read a non-Latin script, and
+    // "Log in" is in Latin letters. It is checked below; the rest of this test is about the model's.
+    assert.deepEqual(done.map((d) => [d.aiRun.status, d.aiRun.findings]), [['explored', 3], ['explored', 2]]);
 
     // On the run: evidence first. The quoted "Log in" is on the screen; "cold colours" is only a picture.
-    const layla = done[0]!.findings as Array<{ title: string; evidence: string; severity: string; persona: string; screenshotUrl: string | null; stepN: number }>;
+    type F = { title: string; evidence: string; severity: string; persona: string; screenshotUrl: string | null; stepN: number; check: string | null };
+    const all = done[0]!.findings as F[];
+    assert.deepEqual(all.filter((f) => f.check).map((f) => [f.check, f.evidence, f.title]),
+      [['untranslated', 'measured', 'Text left in English under ar-EG']], 'code saw it too');
+    const layla = all.filter((f) => !f.check);
     assert.deepEqual(layla.map((f) => [f.title, f.evidence, f.severity]), [
       ['Login button untranslated', 'text_found', 'major'], ['Feels unfriendly', 'screenshot', 'suggestion'],
     ]);
@@ -2025,12 +2033,14 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     const res = await app.inject({ method: 'GET', url: `/v1/ai/findings?build=${buildId}`, headers: auth(keyA) });
     assert.equal(res.statusCode, 200, res.body);
     const { findings, groups } = res.json() as { findings: Array<{ id: string; title: string }>; groups: Array<{ members: string[]; personas: string[]; lead: string; evidence: string }> };
-    assert.equal(findings.length, 3);
+    assert.equal(findings.length, 5);
     const title = (id: string) => findings.find((f) => f.id === id)!.title;
-    assert.equal(groups.length, 2);
-    assert.deepEqual(groups[0]!.personas.sort(), ['Layla', 'Ravi']);
-    assert.equal(groups[0]!.evidence, 'text_found');
-    assert.deepEqual(groups[0]!.members.map(title).sort(), ['Login button untranslated', 'Untranslated login label for Hindi readers']);
+    // The models' pair, code's pair (ar-EG and hi-IN), and the one alone.
+    assert.equal(groups.length, 3);
+    const models = groups.find((g) => g.members.map(title).includes('Login button untranslated'))!;
+    assert.deepEqual(models.personas.sort(), ['Layla', 'Ravi']);
+    assert.equal(models.evidence, 'text_found');
+    assert.deepEqual(models.members.map(title).sort(), ['Login button untranslated', 'Untranslated login label for Hindi readers']);
 
     // Another org sees none of it, and the question must name one build or one run.
     const other = (await app.inject({ method: 'GET', url: `/v1/ai/findings?build=${buildId}`, headers: auth(keyB) })).json();
@@ -2038,7 +2048,7 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.equal((await app.inject({ method: 'GET', url: '/v1/ai/findings', headers: auth(keyA) })).statusCode, 400);
     assert.equal((await app.inject({ method: 'GET', url: `/v1/ai/findings?build=${buildId}&run=${buildId}`, headers: auth(keyA) })).statusCode, 400);
     const byRun = (await app.inject({ method: 'GET', url: `/v1/ai/findings?run=${runs[1]!.body.aiRun.id}`, headers: auth(keyA) })).json();
-    assert.equal(byRun.findings.length, 1);
+    assert.equal(byRun.findings.length, 2);
   });
 
   test('the screen map of a build is drawn from its runs’ steps, a person can merge two cards and split them (E3.1), and two builds of one app are diffed (E3.2)', async () => {
@@ -2187,6 +2197,57 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
       names.forEach((k, i) => { if (saved[i] !== undefined) process.env[k] = saved[i]; });
     }
     assert.equal((await settleDoingActions(queued)).aiRun.status, 'explored');
+  });
+
+  test('E3.4: a persona is steered to where only the crawler has been, and the same screen under her phone is checked against the crawler’s with no model', async () => {
+    await resetFleet();
+    await seedDevice(); // two runs, and no worker here to bring a released device back
+    await canExplore();
+    const up = await upload('dev.mfarm.ai.cross');
+    const buildId = (up.json() as { app: { id: string } }).app.id;
+    const crawlRun = await startRun({ mode: 'crawl', appId: buildId, stallCalls: 0 });
+    assert.equal(crawlRun.status, 201, JSON.stringify(crawlRun.body));
+    const crawled = await settleDoingActions(crawlRun.body.aiRun.id);
+    assert.equal(crawled.aiRun.status, 'explored');
+    const first = (crawled.steps as Array<{ signals: { screen: string; layout?: { texts: Array<{ text: string }> } } | null }>)[0]!.signals!;
+    assert.deepEqual(first.layout!.texts.map((t) => t.text), ['Log in'], 'a crawl keeps the layout of each new screen');
+    // A second screen only the crawler reached, through a control with a name.
+    await withSystem((c) => c.query(
+      `INSERT INTO ai_steps (org_id, ai_run_id, n, phase, action, model, price_inr, started_at, duration_ms, signals)
+       VALUES ($1, $2, 20, 'act', $3, 'robot', 0, now(), 0, $4), ($1, $2, 21, 'verify', NULL, 'robot', 0, now(), 0, $5)`,
+      [orgA, crawlRun.body.aiRun.id,
+       JSON.stringify({ tool: 'tap_element', input: { index: 1 }, target: { kind: 'Button', text: 'Settings', label: null, id: null, x: 0, y: 0, width: 10, height: 10 } }),
+       JSON.stringify({ screen: first.screen, fresh: false }), JSON.stringify({ screen: 'eeeeeeeeeeee', fresh: true })]));
+
+    scripts.set('You are Layla, on brief “explore”', [{ tool: 'end_exploration', input: { summary: 'Seen.', score: 6, why: 'done' } }]);
+    const asked = calls.length;
+    const layla = await startRun({ mode: 'explore', persona: 'builtin:layla', appId: buildId });
+    assert.equal(layla.status, 201, JSON.stringify(layla.body));
+    const done = await settleDoingActions(layla.body.aiRun.id);
+    assert.equal(done.aiRun.status, 'explored', done.aiRun.summary);
+    const system = calls.slice(asked).map((p) => JSON.stringify(p.system)).join('\n');
+    assert.match(system, /NOBODY HAS BEEN HERE YET/, 'the runner steers her');
+    assert.match(system, /tap “Settings”/);
+
+    // Her phone is in Arabic; “Log in” is the same words by the same element as on the crawler's.
+    const found = (await app.inject({ method: 'GET', url: `/v1/ai/findings?run=${layla.body.aiRun.id}`, headers: auth(keyA) })).json();
+    const measured = (found.findings as Array<{ title: string; evidence: string; evidenceDetail: string; persona: string; stepN: number; screen: string }>)
+      .filter((f) => f.evidence === 'measured');
+    assert.equal(measured.length, 1, JSON.stringify(found.findings));
+    assert.match(measured[0]!.title, /Text left in English under ar-EG/);
+    assert.match(measured[0]!.evidenceDetail, /^The same words by the same element as on the phone left as it came \(the crawler\)\./);
+    assert.equal((measured[0] as unknown as { check: string }).check, 'untranslated');
+    assert.equal(measured[0]!.persona, 'Layla');
+    assert.equal(measured[0]!.screen, first.screen);
+    const detail = (await app.inject({ method: 'GET', url: `/v1/ai/runs/${layla.body.aiRun.id}`, headers: auth(keyA) })).json();
+    const step = (detail.steps as Array<{ n: number; action: { tool: string } | null; model?: string }>).find((x) => x.n === measured[0]!.stepN)!;
+    assert.equal(step.action!.tool, 'report_issue', 'kept as a step of her run, as her own findings are');
+    // Checked again (another run ending on the build), nothing is added twice.
+    const { crossCheckBuild } = await import('../src/ai/cross-store.ts');
+    assert.equal(await crossCheckBuild(orgA, buildId), 0);
+    // The crawler's own run is the baseline: nothing on it.
+    const crawlFound = (await app.inject({ method: 'GET', url: `/v1/ai/findings?run=${crawlRun.body.aiRun.id}`, headers: auth(keyA) })).json();
+    assert.deepEqual(crawlFound.findings, []);
   });
 
   test('a map brief gets twice the budget, a caller’s cap never more than a map’s, and the person’s words are kept', async () => {

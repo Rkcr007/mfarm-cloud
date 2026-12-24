@@ -17,6 +17,9 @@ import { approvalTiming } from './approvals.ts';
 import { loadRunSecrets } from './secret-store.ts';
 import { hasRouteSql, keepRoute, latestPlan } from './plan-store.ts';
 import { ROBOT, STALL_STEPS, STALL_TASK, crawl, type StallHelp } from './crawl.ts';
+import { crossCheckBuild } from './cross-store.ts';
+import { mapOfBuild } from './screen-map-store.ts';
+import { unreachedPaths } from './screen-map.ts';
 
 /**
  * THE AI RUN RUNNER — takes queued AI runs and drives each to a verdict (ADR-0043).
@@ -494,6 +497,8 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     ? explore.persona.settings : null;
   let sessionId: string | null = null;
   let outcome: AgentOutcome | null = null;
+  /** The build the session ran, once it is known: the cross-persona checks run over it at the end (E3.4). */
+  let buildId: string | null = null;
   try {
     const created = await call('POST', '/session', {
       capabilities: {
@@ -536,6 +541,7 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
         WHERE s.org_id = $1 AND s.id = $2`, [orgId, sessionId],
     )).rows[0] ?? null);
     const appId = build?.package_name ?? null;
+    buildId = build?.id ?? null;
 
     // A call is priced from what it used, once it has answered (ADR-0046 §6); before it, the budget is
     // asked whether a TYPICAL call would fit.
@@ -637,34 +643,43 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
       outcome = await crawl({
         device, sink, appId, stepCap: run.step_cap, timing: agentTiming(), density, help, stallCalls: run.stall_calls ?? 0,
       });
-    } else outcome = await runAgent({
-      plan,
-      // An exploration decides its own actions on an app nobody scripted, so it acts under the policy
-      // as a mission does: nothing is taken to be staging, and leaving the app is leaving its package.
-      guard: run.mission_id ? await missionGuard(orgId, run.id, run.mission_id)
-        : explore ? runGuard(orgId, run.id, 'unknown', appId) : undefined,
-      ...(explore ? {
-        explore: {
-          persona: { name: String(explore.persona.name ?? 'A user'), about: String(explore.persona.about ?? ''), goal: String(explore.persona.goal ?? '') },
-          brief: explore.brief,
-          colourFilter: isColourFilter(explore.persona.colourFilter) ? explore.persona.colourFilter : null,
-          focus: run.prompt === defaultExplorePrompt(String(explore.persona.name ?? ''), explore.brief) ? null : run.prompt,
-        },
-      } : {}),
-      task: run.prompt,
-      secrets,
-      profile,
-      device,
-      sink,
-      model: ctx.model!,
-      modelId: ctx.modelId,
-      stepCap: run.step_cap,
-      timing: agentTiming(),
-      strongModelId: aiStrongModelId() ?? undefined,
-      parallelTools: aiParallelTools(),
-      appId,
-      density,
-    });
+    } else {
+      // Coverage steering (E3.4): where the build's other runs have been and no persona has. Best effort.
+      const unreached = explore && build
+        ? await mapOfBuild(orgId, build.id)
+          .then((m) => (m ? unreachedPaths(m.map, (who) => who !== 'Crawler' && !who.startsWith('Task: ')) : []))
+          .catch(() => [])
+        : [];
+      outcome = await runAgent({
+        plan,
+        // An exploration decides its own actions on an app nobody scripted, so it acts under the policy
+        // as a mission does: nothing is taken to be staging, and leaving the app is leaving its package.
+        guard: run.mission_id ? await missionGuard(orgId, run.id, run.mission_id)
+          : explore ? runGuard(orgId, run.id, 'unknown', appId) : undefined,
+        ...(explore ? {
+          explore: {
+            persona: { name: String(explore.persona.name ?? 'A user'), about: String(explore.persona.about ?? ''), goal: String(explore.persona.goal ?? '') },
+            brief: explore.brief,
+            colourFilter: isColourFilter(explore.persona.colourFilter) ? explore.persona.colourFilter : null,
+            focus: run.prompt === defaultExplorePrompt(String(explore.persona.name ?? ''), explore.brief) ? null : run.prompt,
+            unreached,
+          },
+        } : {}),
+        task: run.prompt,
+        secrets,
+        profile,
+        device,
+        sink,
+        model: ctx.model!,
+        modelId: ctx.modelId,
+        stepCap: run.step_cap,
+        timing: agentTiming(),
+        strongModelId: aiStrongModelId() ?? undefined,
+        parallelTools: aiParallelTools(),
+        appId,
+        density,
+      });
+    }
   } catch (err) {
     const e = err as Error;
     // Before a session exists this is allocation — no capacity, an unknown build, a region with no
@@ -697,6 +712,12 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
   }
 
   if (outcome.status === 'explored') {
+    // The same screens under other phones, compared with no model (E3.4) — BEFORE the run reads as
+    // ended, so nobody sees it explored without the findings code adds to it. Best effort.
+    if (buildId) {
+      await crossCheckBuild(orgId, buildId, run.id)
+        .catch((err) => app.log.warn({ err, aiRun: run.id }, 'ai: the cross-persona checks failed'));
+    }
     await finishRun(orgId, run.id, { status: 'explored', stop_reason: outcome.reason, summary: outcome.summary, score: outcome.score });
   } else if ('summary' in outcome) {
     await finishRun(orgId, run.id, { status: outcome.status, summary: outcome.summary, evidence: outcome.evidence });

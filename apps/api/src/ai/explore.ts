@@ -38,6 +38,11 @@ export interface ExploreSpec {
   focus: string | null;
   /** The persona's colour vision: the image the model is sent is shown through it (`filterColours`). */
   colourFilter?: 'protanopia' | 'deuteranopia' | 'tritanopia' | null;
+  /**
+   * COVERAGE STEERING (E3.4): how to reach the screens of this build's map that no persona has been
+   * to yet, as taps in the controls' words (`unreachedPaths`). Empty or absent: nothing to steer to.
+   */
+  unreached?: string[];
 }
 
 /** The brief as an instruction to the persona. */
@@ -119,6 +124,11 @@ export function exploreSystemPrompt(
       : []),
     '',
     `YOUR BRIEF: ${briefWords(spec.brief, spec.focus)}`,
+    ...(spec.unreached?.length
+      ? ['', 'NOBODY HAS BEEN HERE YET: other runs on this build found these screens and no persona has been to them. '
+          + 'Go there too when your goal allows, as you would; they are where the problems nobody has reported are.',
+         ...spec.unreached.map((p) => `- ${p}`)]
+      : []),
     '',
     'Each turn you receive what you have done so far, the problems you have reported, the list of on-screen '
       + 'elements (numbered, with centre coordinates), and a screenshot of every screen you have not seen before.',

@@ -56,6 +56,27 @@ export interface StepSignals {
    * before its next touch), so the wait itself is the measurement (E0.3: 8087 ms against ~400).
    */
   frozen?: number;
+  /**
+   * The texts of a screen the run had not seen before, with their boxes (E3.4), for the cross-persona
+   * checks that need no model (`cross-checks.ts`): the same screen under a locale, a font size or a
+   * direction, compared with how it looks on a phone left as it came. Explorations and crawls only.
+   */
+  layout?: ScreenLayout;
+}
+
+export interface LayoutText { id: string | null; text: string; x: number; y: number; w: number; h: number }
+export interface ScreenLayout { size: { width: number; height: number }; texts: LayoutText[] }
+
+/** Texts kept in one screen's layout, and characters of each. */
+export const LAYOUT_MAX_TEXTS = 40;
+export const LAYOUT_MAX_CHARS = 120;
+
+/** The app's texts on a screen, top to bottom, with their boxes. */
+export function layoutOf(elements: UiElement[], size: { width: number; height: number }): ScreenLayout {
+  const texts = elements.filter((e) => !isSystem(e) && e.text && e.text.trim())
+    .slice(0, LAYOUT_MAX_TEXTS)
+    .map((e) => ({ id: e.id, text: e.text!.slice(0, LAYOUT_MAX_CHARS), x: e.x, y: e.y, w: e.width, h: e.height }));
+  return { size, texts };
 }
 
 export interface Fault {
@@ -215,11 +236,14 @@ export class SignalTracker {
   private readonly platform: 'android' | 'ios';
   private readonly screen: { width: number; height: number };
   private readonly density: number | null;
+  private readonly layout: boolean;
 
-  constructor(platform: 'android' | 'ios', screen: { width: number; height: number }, density: number | null) {
+  /** `layout`: keep each new screen's texts and boxes (`StepSignals.layout`, E3.4). */
+  constructor(platform: 'android' | 'ios', screen: { width: number; height: number }, density: number | null, opts: { layout?: boolean } = {}) {
     this.platform = platform;
     this.screen = screen;
     this.density = density;
+    this.layout = opts.layout ?? false;
   }
 
   /**
@@ -244,6 +268,7 @@ export class SignalTracker {
     else if (app !== null && app <= 1 && !explained) s.crash = 'gone';
     if (more.readMs !== undefined && more.readMs >= FROZEN_MS) s.frozen = Math.round(more.readMs);
     if (app !== null && (app === 2 || app === 3) && !explained) s.app = 'background';
+    if (fresh && this.layout) s.layout = layoutOf(elements, this.screen);
     return s;
   }
 }
