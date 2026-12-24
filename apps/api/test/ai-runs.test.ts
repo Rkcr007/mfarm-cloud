@@ -2041,7 +2041,7 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.equal(byRun.findings.length, 1);
   });
 
-  test('the screen map of a build is drawn from its runs’ steps, and a person can merge two cards and split them (E3.1)', async () => {
+  test('the screen map of a build is drawn from its runs’ steps, a person can merge two cards and split them (E3.1), and two builds of one app are diffed (E3.2)', async () => {
     await resetFleet();
     await canExplore();
     const up = await upload('dev.mfarm.ai.explore.screenmap');
@@ -2083,6 +2083,26 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     assert.deepEqual((await get()).json().merges, []);
     assert.equal((await app.inject({ method: 'DELETE', url: `/v1/ai/screen-map/merges/${made.json().merge.id}`, headers: auth(keyA) })).statusCode, 404);
     await withSystem((c) => c.query('DELETE FROM ai_screen_merges WHERE org_id = ANY($1)', [[orgA, orgB]]));
+
+    // E3.2: a second build of the same app, diffed against the first. The fake phone shows the same
+    // screen on both, so nothing changed, and there is nothing to aim at.
+    const up2 = await app.inject({
+      method: 'POST', url: '/v1/apps?filename=app.apk',
+      headers: { ...auth(keyA), 'content-type': 'application/vnd.android.package-archive' },
+      payload: buildApk({ packageName: 'dev.mfarm.ai.explore.screenmap', versionName: `6.${Date.now()}` }),
+    });
+    const build2 = (up2.json() as { app: { id: string } }).app.id;
+    const diff = (q: string) => app.inject({ method: 'GET', url: `/v1/ai/screen-map/diff?${q}`, headers: auth(keyA) });
+    const d = await diff(`build=${build2}&base=${buildId}`);
+    assert.equal(d.statusCode, 200, d.body);
+    assert.deepEqual(d.json().changed, []);
+    assert.deepEqual(d.json().added, []);
+    assert.deepEqual(d.json().notReached, [screen], 'no run on the new build yet');
+    assert.equal(d.json().aim, null);
+    assert.match(String(d.json().note), /fewer runs/);
+    assert.equal((await diff(`build=${buildId}&base=${buildId}`)).statusCode, 400);
+    const other = await upload('dev.mfarm.ai.explore.someotherapp');
+    assert.match((await diff(`build=${buildId}&base=${(other.json() as { app: { id: string } }).app.id}`)).json().error.message, /two apps/);
   });
 
   test('a map brief gets twice the budget, a caller’s cap never more than a map’s, and the person’s words are kept', async () => {

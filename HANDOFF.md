@@ -6230,3 +6230,16 @@ when the feature is broken. See issues 37 and 38.
     - Process note: a background suite command chained `tsc && …; npm test`, so a failing typecheck
       still ran the suite, and its output went unread; #431 went to CI with two TS2304s. The
       typecheck now runs in the foreground before any suite.
+182. **E3.2: WHAT A BUILD CHANGED, WITH NO MODEL.** 2026-12-24. #410.
+    - `diffMaps(base, head)` compares two builds' maps. A screen's signature changes with its layout,
+      so "changed" is defined by the way in: the same control on the same screen now leads to a
+      screen the old build never showed. Any other screen only the new build reached is new. A screen
+      only the old build reached is "not reached", which may mean gone or only not visited yet. The
+      API says so when the new build has had fewer runs. A replaced screen counts as changed, not
+      lost.
+    - `aimWords(diff)` gives the words that aim an exploration: how to reach each changed or new
+      screen, in the controls' own words, at most 8. It is null when nothing changed.
+    - `GET /v1/ai/screen-map/diff?build=&base=` compares two builds of one app only; anything else
+      is a 400. Console: the Screen map card gets a Compare with picker (this app's builds only),
+      counts and lists, changed/new marks on the cards, and Explore what changed, which fills the
+      Explore form's focus with `aim`.

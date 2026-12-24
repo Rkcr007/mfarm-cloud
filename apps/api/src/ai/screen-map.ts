@@ -127,3 +127,64 @@ export function buildScreenMap(runs: MapRun[], merges: ReadonlyMap<string, strin
     unreached,
   };
 }
+
+// ---------------------------------------------------------------- between two builds (E3.2)
+
+/**
+ * WHAT A NEW BUILD ADDED OR CHANGED, WITH NO MODEL (E3.2). A screen's signature changes with its
+ * layout, so "changed" cannot mean "the same signature": it means the same move, from the same
+ * screen by the same control, now leads somewhere the old build never showed. Every other screen the
+ * new build reached and the old one did not is new; one the old build's runs reached and the new
+ * build's did not is not reached (gone, or only not visited: the diff cannot tell, and says so).
+ */
+export interface MapDiff {
+  same: string[];
+  changed: Array<{ screen: string; was: string; via: { from: string; label: string | null } }>;
+  added: Array<{ screen: string; via: { from: string; label: string | null } | null }>;
+  notReached: string[];
+}
+
+export function diffMaps(base: ScreenMap, head: ScreenMap): MapDiff {
+  const inBase = new Set(base.screens.map((s) => s.screen));
+  const inHead = new Set(head.screens.map((s) => s.screen));
+  const baseMove = new Map(base.moves.map((m) => [`${m.from}|${m.label}`, m.to]));
+  const changed: MapDiff['changed'] = [];
+  const replaced = new Set<string>();
+  for (const m of head.moves) {
+    const was = baseMove.get(`${m.from}|${m.label}`);
+    if (was && was !== m.to && !inBase.has(m.to) && !changed.some((c) => c.screen === m.to)) {
+      changed.push({ screen: m.to, was, via: { from: m.from, label: m.label } });
+      replaced.add(was);
+    }
+  }
+  const firstWay = (sig: string) => {
+    const m = head.moves.find((x) => x.to === sig);
+    return m ? { from: m.from, label: m.label } : null;
+  };
+  return {
+    same: [...inHead].filter((s) => inBase.has(s)),
+    changed,
+    added: [...inHead].filter((s) => !inBase.has(s) && !changed.some((c) => c.screen === s)).map((s) => ({ screen: s, via: firstWay(s) })),
+    notReached: [...inBase].filter((s) => !inHead.has(s) && !replaced.has(s)),
+  };
+}
+
+/** Screens an aimed exploration is told about, at most: more is a tour, not an aim. */
+export const AIM_MAX = 8;
+
+/**
+ * The diff as an exploration's focus: how to reach each changed or new screen, in the controls' own
+ * words, so a persona spends its turns there. Null when nothing changed.
+ */
+export function aimWords(diff: MapDiff): string | null {
+  const way = (v: { from: string; label: string | null } | null) =>
+    v?.label ? `the screen you reach by tapping “${v.label}”` : 'a screen this build added';
+  const items = [
+    ...diff.changed.map((c) => `${way(c.via)} (changed in this build)`),
+    ...diff.added.map((a) => `${way(a.via)} (new in this build)`),
+  ];
+  if (!items.length) return null;
+  const shown = items.slice(0, AIM_MAX);
+  return `Spend your turns on what this build changed, and report what is wrong there: ${shown.join('; ')}`
+    + `${items.length > shown.length ? `; and ${items.length - shown.length} more` : ''}.`;
+}
