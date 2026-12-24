@@ -400,7 +400,8 @@ jobs:
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           "$BT/aapt2" dump badging "$OUT/pantry.apk" | tee "$OUT/badging.txt" | head -3
           grep -q "package: name='dev.mfarm.bench'" "$OUT/badging.txt"
-          grep -q "sdkVersion:'29'" "$OUT/badging.txt"
+          # build-tools 34 prints sdkVersion:'29', 37 prints minSdkVersion:'29'.
+          grep -Eq "^(min)?[sS]dkVersion:'29'" "$OUT/badging.txt"
           sha256sum "$OUT/pantry.apk"
 
   yaml-lint:
