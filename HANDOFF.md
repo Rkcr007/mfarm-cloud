@@ -6382,3 +6382,11 @@ when the feature is broken. See issues 37 and 38.
     - Owed: a farm check with real explorations (needs a model, #397); filing, Slack's buttons, video and
       the accessibility tree on a draft stay with #304.
 
+196. **A PHONE CAN SIGN OUT AGAIN (D125).** 2026-12-24. #364's phone-width line. No migration.
+    - Below 760 px the palette's button was hidden "because ⌘K opens it"; below 980 px the palette is the only
+      Sign out. Now the button is a magnifier there. Test: `ui.test` D125.
+    - How the pass was run, since Chrome's window stops near 600 px: the API on 127.0.0.1:3999 against the
+      local database, a throwaway org and user (`src/bin/create-user.ts`), and a proxy on :4000 that relaxes
+      `frame-ancestors` and serves a 390 × 844 frame. Local only; the farm's headers are unchanged.
+    - Found nothing else: no route overflows sideways at 390, dialogs fit, Launch scrolls 8 px in its column.
+

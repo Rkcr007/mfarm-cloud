@@ -953,6 +953,16 @@ E5.2's test signs in a person, has them decide a drafted bug, and its file then 
 |---|---|---|
 | D124 | **A person who had decided an approval could never be deleted.** `approvals.decided_by` is `ON DELETE SET NULL`, and migration 074's comment promises that for "a person since removed" the row keeps `decided_by_email`, so the record still says who. Setting it to NULL is an UPDATE of a decided row, which 074's trigger refuses, so the whole `DELETE FROM users` failed with "a decided approval does not change". The console removes a member, not their user row, so nothing on the farm hit it, and no test had deleted a person who had decided. Found when E5.2's test was the first to do both. | Fixed 2026-12-24 (migration 087): the trigger lets a decided row take that one change, clearing `decided_by` with every other column equal. Clearing it while changing anything else is still refused. One test (`ai-approvals`, D124); putting 074's trigger back fails it. |
 
+## Found in the console's phone-width pass, 2026-12-24
+
+#364's one unexercised line. Chrome's window will not go below about 600 px, so the console ran locally behind a test-only
+proxy that allowed framing, in a 390 × 844 frame. Every route was measured for sideways overflow (none), and a dialog
+and the densest forms were looked at.
+
+| ID | Defect | Status |
+|---|---|---|
+| D125 | **On a phone there was no way to sign out, or to search.** Below 980 px the console stops drawing the who block, and the Sign out beside it, and the palette carries Sign out instead (`paletteItems`: "This is how you still leave"). Below 760 px the palette's button was `display: none` as well, and the CSS said why: "NOTHING HERE HIDES A CAPABILITY … ⌘K still opens the palette". A phone has no ⌘K. At 390 px nothing on any page signed out or opened the palette, and Settings has no Sign out. | Fixed 2026-12-24: below 760 px the button is its magnifier alone, named "Search or run a command". **Watched** at 390 px on a local console: the magnifier opened the palette, "sign out" found Sign out, and Enter signed out. A `ui.test` fails if any breakpoint hides the button again; putting the old rule back fails it. |
+
 ## Suite health
 
 **2026-10-09, a test that could not hold still made `main` red.** `infra-enrolled-hosts.test.ts`

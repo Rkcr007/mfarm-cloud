@@ -240,3 +240,20 @@ describe('the console can load every module it imports', () => {
     assert.equal(served.includes('/profiles.js'), false, 'the shape of the bug that shipped');
   });
 });
+
+describe('a phone can still reach the palette (D125)', () => {
+  // Below 980px the who block, and Sign out with it, is not drawn: the palette carries Sign out.
+  // Below 760px the palette's button used to go too, on the premise that ⌘K opens it. A phone has
+  // no ⌘K, so at 390px there was no search and no way to sign out. Found by the phone-width pass (#364).
+  test('no breakpoint hides the palette button; below 760px it is its magnifier, with a name', async () => {
+    const css = (await get('/console.css')).body;
+    const html = (await get('/')).body;
+    const hidden = [...css.matchAll(/@media[^{]*\{([^{}]*\{[^}]*\}[^{}]*)*\}/g)]
+      .filter((m) => /\.palette-btn\s*\{[^}]*display:\s*none/.test(m[0]));
+    assert.deepEqual(hidden.map((m) => m[0].slice(0, 80)), [], 'a media query hides the only way to the palette');
+    assert.match(css, /@media \(max-width: 759\.98px\)\s*\{[^@]*\.palette-btn \.pal-icon \{ display: block; \}/);
+    const button = /<button class="palette-btn"[^>]*>[\s\S]*?<\/button>/.exec(html)?.[0] ?? '';
+    assert.match(button, /aria-label="Search or run a command"/, 'an icon-only button needs a name');
+    assert.match(button, /<svg class="pal-icon"/);
+  });
+});

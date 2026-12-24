@@ -901,7 +901,7 @@ kbd {
   font-size: 12.5px;
   white-space: nowrap;
 }
-.palette-btn > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.palette-btn > span:first-of-type { overflow: hidden; text-overflow: ellipsis; }
 .palette-btn:hover { border-color: var(--b-hover, #3A3A3D); }
 .palette-btn kbd {
   padding: 0 5px;
@@ -945,13 +945,20 @@ kbd {
  * not, and is a container query on the workspace instead — the sidebar's width changes the space it
  * has, and a window query cannot see that.
  *
- * NOTHING HERE HIDES A CAPABILITY. The search trigger goes below 760px and ⌘K still opens the
- * palette; the who block goes below 980px and the palette carries Sign out.
+ * NOTHING HERE HIDES A CAPABILITY. The who block goes below 980px and the palette carries Sign out.
+ * Below 760px the search trigger is its magnifier alone. It used to go entirely, on the premise
+ * that ⌘K still opens the palette: a phone has no ⌘K, so a phone could neither search nor sign
+ * out (D125).
  */
 @media (max-width: 1239.98px) { .who .stack, #build { display: none; } }
 @media (max-width: 1179.98px) { .farmstat .seg-extra { display: none; } }
 @media (max-width: 979.98px)  { .who { display: none; } }
-@media (max-width: 759.98px)  { .palette-btn { display: none; } }
+.palette-btn .pal-icon { display: none; flex: 0 0 auto; }
+@media (max-width: 759.98px)  {
+  .palette-btn { flex: 0 0 auto; min-width: 0; padding: 6px; }
+  .palette-btn > span, .palette-btn kbd { display: none; }
+  .palette-btn .pal-icon { display: block; }
+}
 
 /* -------------------------------------------------------------------- sidebar */
 
