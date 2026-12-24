@@ -6322,4 +6322,11 @@ when the feature is broken. See issues 37 and 38.
       error, so a setup stops on it); E4.4's `is_keyboard_shown` answers `false`. `changePermissions`
       answers success EVEN for a permission the app never declared — Appium's silence proves nothing.
     - Farm check owed: the benchmark explored from behind its sign-in (needs a model for the persona, #397).
+189. **E4.3: TWO BUILDS, THE SAME PERSONAS, ONE TABLE.** 2026-12-24. #415. No migration.
+    - `GET /v1/ai/compare?build=&base=` (`ai/compare.ts`): each persona's newest exploration per
+      build — score and its move, findings, screens — and each problem new / gone / on both.
+    - Grouping across builds adds one rule to `groupFindings`: code's own check, by the same persona,
+      is one problem on both builds (the change may have renamed the screen).
+    - Console: the screen map's "compare with" now also shows a Compared-with card.
+    - Farm check owed: the benchmark with and without its fixes, explored by personas (needs a model, #397).
 

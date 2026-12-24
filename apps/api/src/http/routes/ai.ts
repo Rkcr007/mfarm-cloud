@@ -19,6 +19,8 @@ import type { QueueGate } from '../../ai/queue.ts';
 import { refuseUnknownSecrets } from '../../ai/secret-store.ts';
 import { diffRoutes, routeOf, type PlanStep, type RecordedStep } from '../../ai/plan.ts';
 import { checkFromFinding, isChecks, type CheckResult } from '../../ai/checks.ts';
+import { compareBuilds } from '../../ai/compare.ts';
+import { mapOfBuild } from '../../ai/screen-map-store.ts';
 import { SETUP_SCHEMA, setupJson, setupOf, type RunSetup, type SetupBody } from '../../ai/setup.ts';
 import { latestPlan, writePlan } from '../../ai/plan-store.ts';
 import { BRIEFS, BRIEFS_WITH_FOCUS, defaultExplorePrompt, isBrief, type Brief } from '../../ai/explore.ts';
@@ -305,6 +307,51 @@ export async function aiRoutes(app: FastifyInstance, opts: AiRouteOptions): Prom
       };
     },
   );
+
+  /**
+   * TWO BUILDS, THE SAME PERSONAS (E4.3): each persona's newest exploration of each build — status,
+   * score, findings, screens reached — and every problem marked new, gone or on both (`compare.ts`).
+   * No model: the explorations already ran.
+   */
+  app.get<{ Querystring: { build?: string; base?: string } }>('/ai/compare', {
+    schema: { querystring: { type: 'object', additionalProperties: false, properties: {
+      build: { type: 'string', minLength: 1, maxLength: 64 }, base: { type: 'string', minLength: 1, maxLength: 64 },
+    } } },
+  }, async (req) => {
+    const { orgId } = requireTenant(req);
+    const build = uuidParam(req.query.build ?? '', 'build');
+    const base = uuidParam(req.query.base ?? '', 'base');
+    if (build === base) throw badRequest('Compare a build with another one.');
+    const [head, before] = [await mapOfBuild(orgId, build), await mapOfBuild(orgId, base)];
+    if (!head || !before) throw notFound('App build');
+    if (head.pkg !== before.pkg) throw badRequest(`Those are two apps (${before.pkg}, ${head.pkg}): compare two builds of one.`);
+    const { runs, rows } = await withTenant(orgId, async (c) => {
+      const runs = (await c.query<{ id: string; build: string; persona: { name?: string } | null; status: string; score: number | null;
+        created_at: Date; findings: number }>(
+        `SELECT r.id, s.app_build_id AS build, r.persona, r.status, r.score, r.created_at,
+                (SELECT count(*)::int FROM ai_findings f WHERE f.ai_run_id = r.id) AS findings
+           FROM ai_runs r JOIN sessions s ON s.id = r.session_id
+          WHERE r.org_id = $1 AND r.mode = 'explore' AND s.app_build_id = ANY($2::uuid[])
+          ORDER BY r.created_at LIMIT 500`, [orgId, [base, build]],
+      )).rows;
+      const rows = (await c.query<FindingRow>(
+        `SELECT ${FINDING_COLUMNS} FROM ai_findings f JOIN ai_runs r ON r.id = f.ai_run_id
+           LEFT JOIN ai_steps s ON s.ai_run_id = f.ai_run_id AND s.n = f.step_n
+          WHERE f.org_id = $1 AND f.app_build_id = ANY($2::uuid[]) ORDER BY f.created_at, f.step_n LIMIT 2000`, [orgId, [base, build]],
+      )).rows;
+      return { runs, rows };
+    });
+    // Screens a run reached: its lane through the build's map.
+    const reached = new Map<string, number>();
+    for (const m of [head, before]) for (const l of m.map.lanes) reached.set(l.runId, new Set(l.path).size);
+    const findings = rows.map(findingJson);
+    const cmp = compareBuilds(base, build,
+      runs.map((r) => ({ id: r.id, build: r.build, persona: String(r.persona?.name ?? 'A persona'), status: r.status, score: r.score,
+        findings: r.findings, screens: reached.get(r.id) ?? 0, createdAt: r.created_at.toISOString() })),
+      findings.map((f) => ({ id: f.id, run: f.aiRunId, build: f.buildId!, title: f.title, screen: f.screen, persona: f.persona, check: f.check })));
+    const kept = new Set(cmp.groups.flatMap((g) => [...g.base, ...g.build]));
+    return { build, base, appPackage: head.pkg, ...cmp, findings: findings.filter((f) => kept.has(f.id)) };
+  });
 
   app.get<{ Querystring: { limit?: number } }>(
     '/ai/runs',

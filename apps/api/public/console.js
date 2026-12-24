@@ -13730,11 +13730,57 @@ export async function keepFindingAsTest(f) {
   }
 }
 
+/**
+ * TWO BUILDS, THE SAME PERSONAS (E4.3): each persona's score and findings on the build compared with and
+ * on this one, and every problem marked new, gone or on both. Shown once a build to compare with is chosen.
+ */
+function aiCompareCard(build) {
+  const df = state.ai.explore.diff;
+  const c = df?.build === build ? df.compare : null;
+  // An older server, or one that refused: no comparison, and the map diff still shows.
+  if (!c || !c.counts || !Array.isArray(c.personas) || !Array.isArray(c.groups)) return null;
+  const nameOf = (id) => {
+    const a = state.apps.find((x) => x.id === id);
+    return a ? `${a.versionName || a.label || a.packageName}` : 'the other build';
+  };
+  const byId = new Map((c.findings || []).map((f) => [f.id, f]));
+  const side = (r) => (r ? `${r.score ? `${r.score}/10` : r.status} · ${r.findings} finding${r.findings === 1 ? '' : 's'} · ${r.screens} screen${r.screens === 1 ? '' : 's'}` : 'not explored');
+  const moved = (p) => (p.scoreChange == null ? '' : p.scoreChange > 0 ? `+${p.scoreChange}` : String(p.scoreChange));
+  const mark = { new: ['new', 'bad'], gone: ['gone', 'ok'], both: ['on both', ''] };
+  return card(`Compared with ${nameOf(c.base)}`, {
+    aside: h('span', { class: 'caption', text: `${c.counts.new} new · ${c.counts.gone} gone · ${c.counts.both} on both` }),
+  },
+    c.personas.length
+      ? h('table', { class: 'table' },
+          h('thead', {}, h('tr', {}, ['Persona', nameOf(c.base), nameOf(c.build), 'Score'].map((t) => h('th', { text: t })))),
+          h('tbody', {}, c.personas.map((p) => h('tr', {},
+            h('td', {}, h('strong', { text: p.persona })),
+            h('td', {}, p.base ? h('a', { href: `#/ai/${p.base.id}`, text: side(p.base) }) : h('span', { class: 'caption', text: side(null) })),
+            h('td', {}, p.build ? h('a', { href: `#/ai/${p.build.id}`, text: side(p.build) }) : h('span', { class: 'caption', text: side(null) })),
+            h('td', { class: 'mono', text: moved(p) })))))
+      : h('p', { class: 'caption', text: 'No persona has explored either build yet.' }),
+    c.groups.length ? h('ul', { class: 'stack tight mt-sm' }, c.groups.map((g) => {
+      const lead = byId.get(g.id);
+      if (!lead) return null;
+      const [words, tone] = mark[g.change];
+      const shot = (ids) => ids.map((id) => byId.get(id)).find((x) => x?.screenshotUrl);
+      const was = shot(g.base);
+      const now = shot(g.build);
+      return h('li', { class: 'row tight' },
+        pill(words, tone, { dot: false }),
+        h('strong', { text: lead.title }),
+        lead.persona ? h('span', { class: 'caption', text: lead.persona }) : null,
+        was ? h('a', { href: `#/ai/${was.aiRunId}?step=${was.stepN}`, class: 'caption', text: 'before' }) : null,
+        now ? h('a', { href: `#/ai/${now.aiRunId}?step=${now.stepN}`, class: 'caption', text: 'after' }) : null);
+    })) : null);
+}
+
 function aiExploreSection(off) {
   const build = aiExploreBuild();
   return h('div', { class: 'stack' },
     aiExploreStart(off),
     build ? aiExploreMatrix(build) : null,
+    build ? aiCompareCard(build) : null,
     build ? aiExploreFindings(build) : null,
     build ? aiScreenMapCard(build) : null);
 }
@@ -13785,9 +13831,11 @@ export async function loadAiMapDiff(build, base) {
   state.ai.explore.diff = { build, base, data: null, loading: true, failed: false };
   render();
   try {
-    const data = await api(`/v1/ai/screen-map/diff?build=${encodeURIComponent(build)}&base=${encodeURIComponent(base)}`);
+    const q = `build=${encodeURIComponent(build)}&base=${encodeURIComponent(base)}`;
+    // The two maps, and the two builds' explorations side by side (E4.3): one choice of base, both.
+    const [data, compare] = await Promise.all([api(`/v1/ai/screen-map/diff?${q}`), api(`/v1/ai/compare?${q}`).catch(() => null)]);
     if (state.ai.explore.diff.base !== base || state.ai.explore.diff.build !== build) return;
-    state.ai.explore.diff = { build, base, data, loading: false, failed: false };
+    state.ai.explore.diff = { build, base, data, compare, loading: false, failed: false };
   } catch (e) {
     state.ai.explore.diff = { build, base, data: null, loading: false, failed: e.message || true };
   }
