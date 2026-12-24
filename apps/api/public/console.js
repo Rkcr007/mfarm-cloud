@@ -324,6 +324,9 @@ export const state = {
     // Test-account pools (ADR-0066): names out, values only in, as for secrets.
     accountPools: { items: [], loaded: false, loading: false },
     poolForm: { name: '', names: '', busy: false },
+    /** The release check (ADR-0068): each app's screens a release must keep from capture, and the form. */
+    secureScreens: { items: [], loaded: false, loading: false },
+    releaseForm: { app: '', lines: '', build: '', busy: false },
     accountForm: null,
     /** MFarm Arc (P1-2, P1-3): missions, the open one, the start form, and the approval queue. */
     missions: { items: [], loaded: false, loading: false },
@@ -12818,6 +12821,8 @@ function aiStopText(r) {
     setup_failed: r.summary || 'The setup could not be applied, so the persona never started.',
     // ADR-0066: the runner's own words say which pool, and how many of its accounts could be used.
     no_account: r.summary || 'Every test account it needed stayed in use by other runs.',
+    // ADR-0068: a release check that could not judge a screen. Its summary names which, and why.
+    not_judged: r.summary || 'The release check could not judge every screen.',
     model_refused: 'The model declined this task.',
     model_error: 'The model could not be reached.',
     device_lost: 'The device stopped answering during the run.',
@@ -13084,6 +13089,7 @@ function screenAi() {
   // The form lists them too, so a person can write `{{PIN}}` without leaving it.
   if ((section === 'secrets' || section === 'new') && !ai.secrets.loaded && !ai.secrets.loading) void loadAiSecrets();
   if ((section === 'secrets' || section === 'new') && !ai.accountPools.loaded && !ai.accountPools.loading) void loadAccountPools();
+  if (section === 'secrets' && !ai.secureScreens.loaded && !ai.secureScreens.loading) void loadSecureScreens();
   if (section === 'missions' && !ai.missions.loaded && !ai.missions.loading) void loadMissions();
   if ((section === 'personas' || section === 'explore') && !ai.personas.loaded && !ai.personas.loading) void loadAiPersonas();
   if (section === 'explore') {
@@ -13207,7 +13213,70 @@ function aiSecretsSection() {
                 setTimeout(() => $('ai-secret-value')?.focus(), 0);
               }),
               btn('Remove', 'tiny ghost', () => askRemoveAiSecret(x)))))));
-  return [form, list, testAccountsCard()];
+  return [form, list, testAccountsCard(), releaseCheckCard()];
+}
+
+/**
+ * One app's sensitive screens as a person writes them, one a line: `Name | deep link | words it shows`.
+ * The words are optional. Answers the screens, or the first line that is wrong and why.
+ */
+export function screenLines(text) {
+  const screens = [];
+  const lines = String(text).split('\n').map((l) => l.trim()).filter(Boolean);
+  for (const [i, line] of lines.entries()) {
+    const [name = '', deepLink = '', shows = ''] = line.split('|').map((x) => x.trim());
+    if (!name || !deepLink) return { screens: [], error: `Line ${i + 1}: write the screen's name, a |, then its deep link.` };
+    if (!/^[a-z][a-z0-9+.-]{1,30}:\/\/\S+$/i.test(deepLink)) return { screens: [], error: `Line ${i + 1}: "${deepLink}" is not a deep link, such as pantry://card.` };
+    screens.push({ name, deepLink, shows: shows || null });
+  }
+  if (screens.length > 30) return { screens: [], error: 'At most 30 screens per app.' };
+  return { screens, error: null };
+}
+
+/**
+ * THE RELEASE CHECK (ADR-0068, Arc P1-9). A staging build may let the farm capture its payment and
+ * one-time-code screens; a release build must not. The screens are listed here, per app, and a check
+ * opens each one by its deep link on a build and asks for a picture. No model; no picture kept.
+ */
+function releaseCheckCard() {
+  const s = state.ai.secureScreens;
+  const f = state.ai.releaseForm;
+  const parsed = screenLines(f.lines);
+  const appOk = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$/.test(f.app.trim());
+  const listedFor = s.items.find((a) => a.appPackage === f.app.trim());
+  return card('Release check: screens that must not be captured', { aside: s.loaded ? h('span', { class: 'caption', text: String(s.items.length) }) : null },
+    h('p', { class: 'caption', text: 'A staging build may let the farm photograph its payment and one-time-code screens so they can '
+      + 'be tested. A release build must not (FLAG_SECURE). List those screens here. The check opens each one by its deep link '
+      + 'on the build you name and asks the phone for a picture. It fails if any screen can be captured. No model is used, '
+      + 'and no picture is kept.' }),
+    !s.loaded ? h('p', { class: 'caption', text: 'Loading…' })
+      : !s.items.length ? empty('No screens listed yet.', 'Name an app below and list its sensitive screens.')
+        : h('div', { class: 'ai-rows mt-sm' }, s.items.map((a) => h('div', { class: 'row between ai-secret-row' },
+            h('div', { class: 'stack tight' },
+              h('span', { class: 'mono', text: a.appPackage }),
+              h('span', { class: 'caption', text: a.screens.map((x) => x.name).join(', ') })),
+            btn('Edit', 'tiny', () => {
+              state.ai.releaseForm = { ...state.ai.releaseForm, app: a.appPackage,
+                lines: a.screens.map((x) => [x.name, x.deepLink, x.shows].filter(Boolean).join(' | ')).join('\n') };
+              render();
+            })))),
+    h('div', { class: 'stack tight mt-md' },
+      h('label', { class: 'micro', for: 'ai-release-app', text: 'App' }),
+      h('input', { class: 'field mono', id: 'ai-release-app', maxlength: '255', placeholder: 'com.example.shop', autocomplete: 'off', spellcheck: 'false', value: f.app,
+        oninput: (e) => { state.ai.releaseForm = { ...state.ai.releaseForm, app: e.target.value }; } }),
+      h('label', { class: 'micro', for: 'ai-release-lines', text: 'Screens, one a line: name | deep link | words it shows (optional)' }),
+      h('textarea', { class: 'field mono', id: 'ai-release-lines', rows: '4', spellcheck: 'false',
+        placeholder: 'Saved card | shop://wallet/card | Saved card\nEnter code | shop://otp', value: f.lines,
+        oninput: (e) => { state.ai.releaseForm = { ...state.ai.releaseForm, lines: e.target.value }; render(); } }),
+      parsed.error ? h('p', { class: 'caption warn-text', text: parsed.error }) : null,
+      h('p', {}, btn(f.busy ? 'Setting…' : 'Set screens', 'tiny', () => void saveSecureScreens(f.app.trim(), parsed.screens),
+        { disabled: f.busy || !appOk || Boolean(parsed.error) })),
+      h('label', { class: 'micro', for: 'ai-release-build', text: 'Check a build (its id, or package@version)' }),
+      h('div', { class: 'row wrap' },
+        h('input', { class: 'field mono', id: 'ai-release-build', maxlength: '300', placeholder: 'com.example.shop@2.4.0', autocomplete: 'off', spellcheck: 'false', value: f.build,
+          oninput: (e) => { state.ai.releaseForm = { ...state.ai.releaseForm, build: e.target.value }; } }),
+        btn(f.busy ? 'Starting…' : 'Run release check', 'primary tiny', () => void startReleaseCheck(f.build.trim()),
+          { disabled: f.busy || !f.build.trim(), title: listedFor ? `Checks ${listedFor.screens.length} screens` : 'Save the app\'s screens first' }))));
 }
 
 /** Words for an account's state, from what the farm says of it: never a guess. */
@@ -14578,6 +14647,48 @@ export async function saveAiSecret() {
   render();
 }
 
+async function loadSecureScreens() {
+  if (state.ai.secureScreens.loading) return;
+  state.ai.secureScreens = { ...state.ai.secureScreens, loading: true };
+  try {
+    const out = await api('/v1/ai/secure-screens');
+    state.ai.secureScreens = { items: out.apps || [], loaded: true, loading: false };
+  } catch {
+    state.ai.secureScreens = { items: [], loaded: true, loading: false };
+  }
+  scheduleRender();
+}
+
+export async function saveSecureScreens(app, screens) {
+  if (!app) return;
+  state.ai.releaseForm = { ...state.ai.releaseForm, busy: true };
+  render();
+  try {
+    await api(`/v1/ai/secure-screens/${encodeURIComponent(app)}`, { method: 'PUT', body: { screens } });
+    state.ai.releaseForm = { ...state.ai.releaseForm, busy: false };
+    toast('Screens saved', screens.length ? `A release check of ${app} opens ${screens.length} screen${screens.length === 1 ? '' : 's'}.` : `${app} has no screens to check now.`, 'ok');
+    await loadSecureScreens();
+  } catch (e) {
+    state.ai.releaseForm = { ...state.ai.releaseForm, busy: false };
+    toast('Could not save the screens', e.message, 'bad');
+  }
+  render();
+}
+
+export async function startReleaseCheck(build) {
+  state.ai.releaseForm = { ...state.ai.releaseForm, busy: true };
+  render();
+  try {
+    const out = await api('/v1/ai/release-checks', { method: 'POST', body: { appId: build } });
+    state.ai.releaseForm = { ...state.ai.releaseForm, busy: false };
+    go(`#/ai/${out.aiRun.id}`);
+  } catch (e) {
+    state.ai.releaseForm = { ...state.ai.releaseForm, busy: false };
+    toast('The release check did not start', e.message, 'bad');
+    render();
+  }
+}
+
 async function loadAccountPools() {
   if (state.ai.accountPools.loading) return;
   state.ai.accountPools = { ...state.ai.accountPools, loading: true };
@@ -15552,6 +15663,11 @@ export async function checkWatchedRuns() {
  */
 async function aiRunAgain(r) {
   const build = aiBuildOf(r.appRef);
+  // A release check again is the same build's screens, as they are listed now (ADR-0068).
+  if (r.mode === 'capture') {
+    if (r.appRef) await startReleaseCheck(r.appRef);
+    return;
+  }
   // A crawl again is another crawl of the same build (E3.3): there is nothing to edit.
   if (r.mode === 'crawl') {
     if (r.appRef) await startCrawl(build ? build.id : r.appRef);

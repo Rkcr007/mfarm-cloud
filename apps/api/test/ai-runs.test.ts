@@ -16,6 +16,7 @@ process.env.MFARM_AI_SETTLE_MAX_MS = '40';
 process.env.MFARM_AI_SETTLE_AFTER_ACTION_MS = '0';
 process.env.MFARM_AI_SETTLE_EXPECT_MS = '40';
 process.env.MFARM_AI_SETTLE_FOCUS_MS = '0';
+process.env.MFARM_CAPTURE_SETTLE_MS = '0';
 
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -91,6 +92,12 @@ let upstream: Server;
 let recorded: Recorded[] = [];
 /** When set, `element/active` answers the W3C 404 "no such element" — an ordinary miss. */
 let noFocusedField = false;
+/**
+ * What the phone shows after each deep link (the release check, ADR-0068): its source, and its picture
+ * or the error a device that refuses capture answers. Null: every link shows SOURCE and PNG_B64.
+ */
+let byDeepLink: Map<string, { source: string; screenshot?: string; shotError?: string }> | null = null;
+let lastDeepLink: string | null = null;
 
 function startUpstream(): Promise<string> {
   upstream = createServer((req, res) => {
@@ -108,8 +115,12 @@ function startUpstream(): Promise<string> {
       }
       if (u.startsWith('/session/up-1')) {
         if (req.method === 'DELETE' && u === '/session/up-1') return json(200, null);
-        if (u.endsWith('/screenshot')) return json(200, screenshot);
-        if (u.endsWith('/source')) return json(200, source);
+        const shown = byDeepLink && lastDeepLink ? byDeepLink.get(lastDeepLink) : undefined;
+        if (u.endsWith('/screenshot')) {
+          if (shown?.shotError) return json(500, { error: 'unknown error', message: shown.shotError });
+          return json(200, shown?.screenshot ?? screenshot);
+        }
+        if (u.endsWith('/source')) return json(200, shown?.source ?? source);
         if (u.endsWith('/window/rect')) return json(200, { x: 0, y: 0, width: 1080, height: 2400 });
         if (u.endsWith('/actions')) return json(200, null);
         if (u.endsWith('/element/active')) {
@@ -118,7 +129,12 @@ function startUpstream(): Promise<string> {
           if (noFocusedField) return json(404, { error: 'no such element', message: 'nothing has focus' });
           return json(200, { 'element-6066-11e4-a52e-4f735466cecf': 'el-1' });
         }
-        if (u.endsWith('/value') || u.endsWith('/execute/sync') || u.endsWith('/appium/device/push_file')) return json(200, null);
+        if (u.endsWith('/execute/sync')) {
+          const b = raw ? JSON.parse(raw) as { script?: string; args?: Array<{ url?: string }> } : {};
+          if (b.script === 'mobile: deepLink') lastDeepLink = b.args?.[0]?.url ?? null;
+          return json(200, null);
+        }
+        if (u.endsWith('/value') || u.endsWith('/appium/device/push_file')) return json(200, null);
       }
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ value: { error: 'unknown command', message: u } }));
@@ -3056,5 +3072,129 @@ describe('an exploration (AI Explore E2.3): a persona with a brief, findings and
     const said = calls.map((p) => (p.system as Array<{ text: string }> | undefined)?.[0]?.text ?? '').filter((t) => t.includes('Olga'));
     assert.ok(said.some((t) => /What the person who started this run said: Look at the settings screens\./.test(t)));
     assert.ok(said.every((t) => !/said: Explore the app as/.test(t)));
+  });
+});
+
+describe('a release build keeps its sensitive screens from capture (Arc P1-9, ADR-0068)', () => {
+  const PKG = 'dev.mfarm.ai.release';
+  const upload = (pkg: string) => app.inject({
+    method: 'POST', url: '/v1/apps?filename=app.apk',
+    headers: { ...auth(keyA), 'content-type': 'application/vnd.android.package-archive' },
+    payload: buildApk({ packageName: pkg, versionName: `9.${Date.now()}` }),
+  });
+  const canInstall = () => withSystem((c) => c.query(
+    `UPDATE devices SET capabilities = capabilities || '["app-install"]'::jsonb WHERE host_id = $1`, [hostId]));
+  async function settleInstalling(id: string, key = keyA) {
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      await withSystem((c) => c.query(
+        `UPDATE app_actions SET state = 'DONE', finished_at = now() WHERE org_id = $1 AND state = 'PENDING'`, [orgA]));
+      const body = (await app.inject({ method: 'GET', url: `/v1/ai/runs/${id}`, headers: auth(key) })).json();
+      if (!['queued', 'running'].includes(body.aiRun.status)) return body;
+      if (Date.now() > deadline) throw new Error(`release check ${id} never settled (still ${body.aiRun.status})`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  /** A tenth of the 1080×2400 window, as the stub's own picture is: `paint` colours pixels in. */
+  const picture = (fill: number, paint: (px: (x: number, y: number, v: number) => void) => void) => {
+    const pixels = Buffer.alloc(108 * 240 * 4, fill);
+    paint((x, y, v) => { const o = (y * 108 + x) * 4; pixels[o] = v; pixels[o + 1] = v; pixels[o + 2] = v; });
+    return encodePng({ width: 108, height: 240, channels: 4, pixels }).toString('base64');
+  };
+  const screen = (...texts: Array<[string, string]>) => `<hierarchy>${texts.map(([text, bounds]) =>
+    `<android.widget.TextView class="android.widget.TextView" text="${text}" bounds="${bounds}" displayed="true"/>`).join('')}</hierarchy>`;
+  // Visa's published test number: a release must not let the farm photograph it.
+  const CARD = '4242 4242 4242 4242';
+  /** As Android 12+ blanks a secure window: the status bar is still drawn, everything under it is black. */
+  const blanked = picture(0x00, (px) => { for (let x = 0; x < 108; x += 3) for (let y = 0; y < 5; y++) px(x, y, 0xd0); });
+  /** As a window without FLAG_SECURE comes back: the card's digits are there in the picture. */
+  const leaked = picture(0xff, (px) => { for (let x = 10; x < 60; x += 2) for (let y = 25; y < 32; y++) px(x, y, 0x20); });
+  const put = (pkg: string, screens: unknown, key = keyA) => app.inject({
+    method: 'PUT', url: `/v1/ai/secure-screens/${pkg}`, headers: auth(key), payload: { screens },
+  });
+  const check = (appId: string, key = keyA) => app.inject({ method: 'POST', url: '/v1/ai/release-checks', headers: auth(key), payload: { appId } });
+
+  test('each listed screen is opened by its deep link and judged by rule: a leak fails the check, and nothing is photographed or billed', async () => {
+    await resetFleet();
+    await canInstall();
+    byDeepLink = new Map([
+      ['pantry://card', { source: screen(['Saved card', '[72,72][1008,200]'], [CARD, '[72,240][1008,330]']), screenshot: blanked }],
+      ['pantry://receipt', { source: screen(['Receipt', '[72,72][1008,200]'], [CARD, '[72,240][1008,330]']), screenshot: leaked }],
+      // The deep link landed on a sign-in wall, not on the code screen.
+      ['pantry://otp', { source: screen(['Sign in', '[72,72][1008,200]']), screenshot: leaked }],
+    ]);
+    try {
+      const build = (await upload(PKG)).json().app.id as string;
+
+      // Nothing listed: nothing to check, and nothing queued.
+      const before = await runCount();
+      const none = await check(build);
+      assert.equal(none.statusCode, 400, none.body);
+      assert.match(none.json().error.message, /No sensitive screens are listed for dev\.mfarm\.ai\.release/);
+
+      // The list is configuration, and refused when it cannot be followed.
+      for (const [screens, words] of [
+        [[{ name: 'Card', deepLink: 'javascript:alert(1)' }], /must be a URL with a scheme/],
+        [[{ name: 'Card', deepLink: 'pantry://card' }, { name: 'card', deepLink: 'pantry://card2' }], /listed twice/],
+      ] as Array<[unknown, RegExp]>) {
+        const r = await put(PKG, screens);
+        assert.equal(r.statusCode, 400, r.body);
+        assert.match(r.json().error.message, words);
+      }
+      assert.equal((await put('not-a-package', [])).statusCode, 400);
+      assert.equal((await put(PKG, [{ name: 'Card', deepLink: 'pantry://card' }], automationKeyA)).statusCode, 403,
+        'a CI key runs the check; it does not decide what the check looks at');
+      const listed = await put(PKG, [
+        { name: 'Saved card', deepLink: 'pantry://card', shows: 'Saved card' },
+        { name: 'Receipt', deepLink: 'pantry://receipt' },
+        { name: 'One-time code', deepLink: 'pantry://otp', shows: 'Enter the code' },
+      ]);
+      assert.equal(listed.statusCode, 200, listed.body);
+      const got = (await app.inject({ method: 'GET', url: '/v1/ai/secure-screens', headers: auth(keyA) })).json();
+      assert.deepEqual(got.apps.map((a: { appPackage: string; screens: unknown[] }) => [a.appPackage, a.screens.length]), [[PKG, 3]]);
+      assert.deepEqual((await app.inject({ method: 'GET', url: '/v1/ai/secure-screens', headers: auth(keyB) })).json().apps, [],
+        'another organisation sees none of it');
+      assert.equal(await runCount(), before);
+
+      const asked = calls.length;
+      const started = await check(build);
+      assert.equal(started.statusCode, 201, started.body);
+      assert.equal(started.json().aiRun.mode, 'capture');
+      const done = await settleInstalling(started.json().aiRun.id);
+      assert.equal(calls.length, asked, 'no model is asked');
+      assert.equal(done.aiRun.status, 'failed', done.aiRun.summary);
+      assert.equal(done.aiRun.model, 'rule');
+      assert.equal(done.aiRun.costInr, 0);
+      assert.equal(done.aiRun.promptFingerprint, null);
+      assert.match(done.aiRun.summary, /^1 of 3 sensitive screens can be captured on this build: "Receipt"\. A release build must set FLAG_SECURE on it\. Not judged: "One-time code"\.$/);
+      const steps = done.steps as Array<{ phase: string; action: { tool: string; input: { screen: string } }; result: string; screenshotUrl: string | null }>;
+      assert.deepEqual(steps.map((x) => [x.action.tool, x.action.input.screen, x.result.split(':')[0]]), [
+        ['capture_check', 'Saved card', 'Refused capture'],
+        ['capture_check', 'Receipt', 'Captured'],
+        ['capture_check', 'One-time code', 'Not reached'],
+      ]);
+      assert.ok(steps.every((x) => x.phase === 'verify' && x.screenshotUrl === null), 'no picture is kept: a leaked one is the card itself');
+      assert.doesNotMatch(JSON.stringify(done), /4242/, 'the card number is in nothing the run shows');
+      assert.match(steps[2]!.result, /did not show "Enter the code"/);
+
+      // A device that refuses the screenshot outright refuses capture too, and a CI key may start the check.
+      await put(PKG, [
+        { name: 'Saved card', deepLink: 'pantry://card', shows: 'Saved card' },
+        { name: 'One-time code', deepLink: 'pantry://code' },
+      ]);
+      byDeepLink.set('pantry://code', { source: screen(['Enter the code', '[72,72][1008,200]']), shotError: 'Failed to take screenshot' });
+      await resetFleetKeepingRuns();
+      await canInstall();
+      const ci = await check(build, automationKeyA);
+      assert.equal(ci.statusCode, 201, ci.body);
+      const passed = await settleInstalling(ci.json().aiRun.id);
+      assert.equal(passed.aiRun.status, 'passed', passed.aiRun.summary);
+      assert.equal(passed.aiRun.summary, 'All 2 sensitive screens refused capture: "Saved card", "One-time code".');
+      assert.match((passed.steps as Array<{ result: string }>)[1]!.result, /would not capture it \(Failed to take screenshot\)/);
+    } finally {
+      byDeepLink = null;
+      lastDeepLink = null;
+      await withSystem((c) => c.query('DELETE FROM secure_screens WHERE org_id = ANY($1)', [[orgA, orgB]]));
+    }
   });
 });

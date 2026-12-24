@@ -825,6 +825,37 @@ painted over in its screenshot, on every step. A run that checks "the card endin
 An order number of the same length is left alone, because a card number must have a card network's
 prefix and length and a valid check digit.
 
+## Check that a release build keeps its sensitive screens secret (ADR-0068)
+
+A staging build may let the farm capture its payment and one-time-code screens; a release build must
+set `FLAG_SECURE` on them. List each app's sensitive screens once, with the deep link that opens each:
+
+```sh
+curl -X PUT "$U/v1/ai/secure-screens/com.example.shop" -H "authorization: Bearer $FULL_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"screens":[{"name":"Saved card","deepLink":"shop://wallet/card","shows":"Saved card"},
+                  {"name":"Enter code","deepLink":"shop://otp"}]}'
+```
+
+or in the console, AI settings, "Release check". Then, from the release job, check the build it uploaded:
+
+```sh
+curl -X POST "$U/v1/ai/release-checks" -H "authorization: Bearer $CI_KEY" \
+  -H 'content-type: application/json' -d '{"appId":"<build id from the upload>"}'
+```
+
+It answers 201 with the run. Poll `GET /v1/ai/runs/<id>` until `status` is `passed`, `failed` or
+`error`:
+
+- `failed`: a screen could be captured; the summary names it.
+- `error` with `stopReason` `not_judged`: a screen was not reached (its deep link landed elsewhere,
+  or it did not show its words) or its picture could not be read.
+
+An `automation` key may start a check, because it calls no model and costs nothing. Only a person or
+a full key may change the list. No picture is kept. To check the judgement against a real device, the
+benchmark app has one screen of each kind: `pantry://card` refuses capture and `pantry://receipt`
+does not.
+
 ## The benchmark gate (AI Explore E5.3)
 
 A change to the explorer's prompt or model may not find fewer of the benchmark's planted bugs

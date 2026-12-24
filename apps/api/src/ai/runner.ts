@@ -23,6 +23,7 @@ import { explorerFingerprint } from './prompt-fingerprint.ts';
 import { secretNamesIn } from './vault.ts';
 import { hasRouteSql, keepRoute, latestPlan } from './plan-store.ts';
 import { ROBOT, STALL_STEPS, STALL_TASK, crawl, type StallHelp } from './crawl.ts';
+import { checkScreens, type SecureScreen } from './capture-check.ts';
 import { crossCheckBuild } from './cross-store.ts';
 import { draftRun } from './drafts.ts';
 import { mapOfBuild } from './screen-map-store.ts';
@@ -100,7 +101,7 @@ export interface ClaimedRun {
   /** The mission that queued it (migration 075). Its actions go through the action policy (ADR-0060). */
   mission_id: string | null;
   /** `explore` (E2.3, migration 079): a persona with a brief, ending in findings and a score. */
-  mode?: 'task' | 'explore' | 'crawl';
+  mode?: 'task' | 'explore' | 'crawl' | 'capture';
   brief?: string | null;
   /** A crawl's (E3.3, migration 082): forms its robot may hand to the model. */
   stall_calls?: number | null;
@@ -344,6 +345,15 @@ async function revokeRunKeys(orgId: string, runId: string): Promise<void> {
 async function releaseSession(orgId: string, sessionId: string): Promise<void> {
   // The run's own key is already revoked here, so end it the way the reaper would.
   await release(orgId, sessionId, 'ai_run_interrupted');
+}
+
+/** The screens a release build of this app must not let anything capture, in the order they were listed (ADR-0068). */
+export async function secureScreensOf(orgId: string, platform: string, appPackage: string): Promise<SecureScreen[]> {
+  return withTenant(orgId, async (c) => (await c.query<{ name: string; deep_link: string; shows: string | null }>(
+    `SELECT name, deep_link, shows FROM secure_screens
+      WHERE org_id = $1 AND platform = $2 AND app_package = $3 ORDER BY position`,
+    [orgId, platform, appPackage],
+  )).rows.map((r) => ({ name: r.name, deepLink: r.deep_link, shows: r.shows })));
 }
 
 // ---------------------------------------------------------------- one run
@@ -622,10 +632,12 @@ const NO_MODEL: Model = async () => {
 export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: DriveContext): Promise<void> {
   const orgId = run.org_id;
   const isCrawl = run.mode === 'crawl';
+  // A release check (ADR-0068) judges by rule, like a crawl's robot: it needs no model at all.
+  const isCapture = run.mode === 'capture';
   // No model: a crawl's robot, or a saved test's route (E4.1), replayed with nothing to take over.
-  const routedOnly = !ctx.model && !isCrawl && run.ai_test_id
+  const routedOnly = !ctx.model && !isCrawl && !isCapture && run.ai_test_id
     ? Boolean(await latestPlan(orgId, run.ai_test_id, run.prompt, run.platform)) : false;
-  if (!ctx.model && !isCrawl && !routedOnly) {
+  if (!ctx.model && !isCrawl && !isCapture && !routedOnly) {
     await finishRun(orgId, run.id, { status: 'error', stop_reason: 'not_configured', summary: 'AI runs are not configured on this farm.' });
     return;
   }
@@ -639,10 +651,10 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
   // A crawl with no model to hand a form to is the robot's alone (E3.3).
   const stallModel = isCrawl && ctx.model && (run.stall_calls ?? 0) > 0 ? ctx.model : null;
   // Which model, and which prompt it is given (P0-6): the prompt's hash is the benchmark's (E5.3).
-  const asksModel = !(isCrawl && !stallModel) && !routedOnly;
+  const asksModel = !(isCrawl && !stallModel) && !routedOnly && !isCapture;
   await withTenant(orgId, (c) => c.query(
     'UPDATE ai_runs SET model = $3, prompt_fingerprint = $4 WHERE org_id = $1 AND id = $2',
-    [orgId, run.id, isCrawl && !stallModel ? ROBOT : routedOnly ? 'replay' : ctx.modelId, asksModel ? explorerFingerprint() : null],
+    [orgId, run.id, isCapture ? 'rule' : isCrawl && !stallModel ? ROBOT : routedOnly ? 'replay' : ctx.modelId, asksModel ? explorerFingerprint() : null],
   ));
 
   const call = hubCaller(app, key.plaintext);
@@ -705,7 +717,7 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
     // asked whether a TYPICAL call would fit.
     const estimate = estimateInr(profile, ctx.modelId);
     // A crawl's robot is free: the budget is asked only while the model has a stalled form (E3.3).
-    let paying = !isCrawl;
+    let paying = !isCrawl && !isCapture;
     const sink: Sink = {
       async beforeStep(): Promise<StopReason | null> {
         // A deploy is not a person pressing Cancel; the run reads as interrupted, like the boot sweep's.
@@ -777,7 +789,17 @@ export async function driveRun(app: FastifyInstance, run: ClaimedRun, ctx: Drive
       ));
     }
     const device = hubDevice(call, sessionId, run.platform);
-    if (isCrawl) {
+    if (isCapture) {
+      if (!appId) throw new Error('A release check needs an app, and this session has none.');
+      const screens = await secureScreensOf(orgId, run.platform, appId);
+      const checked = await checkScreens({ call, sessionId, appId, screens, sink });
+      // A leak found before a cancel still fails the build; otherwise the stop is what is said.
+      outcome = checked.stopped && checked.status !== 'failed'
+        ? { status: checked.stopped === 'cancelled' ? 'cancelled' : 'error', reason: checked.stopped, message: checked.summary, steps: checked.results.length }
+        : checked.status === 'error'
+        ? { status: 'error', reason: 'not_judged', message: checked.summary, steps: checked.results.length }
+        : { status: checked.status, summary: checked.summary, evidence: checked.evidence, steps: checked.results.length };
+    } else if (isCrawl) {
       if (!appId) throw new Error('A crawl needs an app, and this session has none.');
       // The model, for a form the robot cannot get past: a few steps under the policy, numbered after the
       // crawl's own, each call billed and counted (E3.3).

@@ -22,4 +22,6 @@
   <string name="sort">Sort A to Z</string>
   <string name="help_title">Help</string>
   <string name="help_body">Pantry keeps a list of what is in your kitchen. Tap Add item to add something, and the × beside an item to remove it. Sync keeps your pantry up to date.</string>
+  <string name="card_title">Saved card</string>
+  <string name="receipt_title">Receipt</string>
 </resources>

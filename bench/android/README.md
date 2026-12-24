@@ -47,6 +47,16 @@ A finding matches a bug when its title or text matches one of the bug's `match` 
 when both name a screen, it was on that screen. The output gives recall, what found each bug, what
 was missed, and the findings that match nothing planted, for a person to read.
 
+## Release-check screens
+
+Two screens that are not planted bugs, reached only by deep link, for the release check (ADR-0068):
+
+- `pantry://card`, **Saved card**: sets `FLAG_SECURE`, so a picture of it is refused.
+- `pantry://receipt`, **Receipt**: the same card without the flag, as a staging build would leave it.
+
+Both show Visa's published test number. List them as the app's sensitive screens and a check of this
+build fails on Receipt alone.
+
 ## Gate
 
 `bench/baseline.json` holds the last score the farm measured and the fingerprint of the explorer's
