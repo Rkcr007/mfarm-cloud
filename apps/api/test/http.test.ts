@@ -297,6 +297,7 @@ describe('the sessions list carries the holder and the lease', () => {
     const list = await app.inject({ method: 'GET', url: '/v1/sessions', headers: auth(keyA) });
     const row = list.json().sessions.find((x: { id: string }) => x.id === created.json().session.id);
     assert.equal(row.holder, null, 'an API key is not a person and must not be given a name');
+    assert.equal(row.holderId, null, 'nor an id the console could read as somebody\'s (#355)');
   });
 
   /**
@@ -328,6 +329,8 @@ describe('the sessions list carries the holder and the lease', () => {
     const list = await app.inject({ method: 'GET', url: '/v1/sessions', headers: auth(keyA) });
     const row = list.json().sessions.find((x: { id: string }) => x.id === created.json().session.id);
     assert.equal(row.holder, email, 'the person who opened it is not named, so the Fleet cannot say who has it');
+    // #355: the console's "Your sessions" compares this with `/auth/me`'s user id.
+    assert.equal(row.holderId, login.json().user.id);
   });
 
   /**

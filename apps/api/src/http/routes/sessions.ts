@@ -389,7 +389,7 @@ export async function sessionRoutes(app: FastifyInstance) {
         `SELECT s.id, s.state, s.device_id, s.region, s.created_at, s.started_at, s.ended_at,
                 s.end_reason, s.name, d.local_id AS device_local_id, d.model AS device_model,
                 s.run_id, r.external_id AS run_external_id, r.name AS run_name,
-                s.expires_at, u.email AS holder_email
+                s.expires_at, u.email AS holder_email, s.user_id AS holder_id
            FROM sessions s
            LEFT JOIN devices d ON d.id = s.device_id
            LEFT JOIN runs r    ON r.id = s.run_id
@@ -440,6 +440,9 @@ export async function sessionRoutes(app: FastifyInstance) {
         // Null for a session an API key opened, which is most of them. The console shows the key's
         // run id instead where there is one — see `holderOf`.
         holder: r.holder_email ?? null,
+        // The PERSON who opened it, by id (#355): "Your sessions" in the console means these, and an
+        // email is a worse key for "is this me" than the id `/auth/me` already returns.
+        holderId: r.holder_id ?? null,
         // Both ids: the uuid is what links to the run, `runId` is the name the caller gave it and
         // the only one they will recognise in their own CI.
         run: r.run_id

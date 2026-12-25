@@ -6658,3 +6658,15 @@ when the feature is broken. See issues 37 and 38.
     - The upload returns `abiCheck`; the CLI warns on stderr, the console toasts.
     - Not done: ARM translation on the image (rejected for now, ADR-0070 §4); the arm64 host is
       written down as the path, `/dev/kvm` on a GCP Arm shape unchecked.
+
+214. **"YOUR SESSIONS" ARE THE ONES YOU OPENED (#355, D129).** 2026-12-25.
+    - Decision on #355: yours means the signed-in person opened it. `GET /v1/sessions` now carries
+      `holderId`, and `heldSessions()` / `heldSession()` keep only those. The sidebar card, the header,
+      Fleet's Open cockpit, Apps' install target and the palette all read it.
+    - A session an API key opened (CI, an AI run's own key) has no person and is nobody's here; it is
+      listed on Fleet → Live, which shows every lease.
+    - Owners and admins get other people's live sessions in a separate palette group, "Organisation
+      (admin)", one entry per session naming its holder. The release dialog says "held by …, not you".
+      A member is never offered one. The API still lets any member release any session in the org (a
+      stuck CI run must be freeable); PR 3's audit log records a release of somebody else's session.
+    - Tests: four console tests (three fail on the old console), two `holderId` assertions in `http.test`.

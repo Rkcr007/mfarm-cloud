@@ -293,6 +293,8 @@ function seed(route: { name: string; id?: string | null; lens?: string }) {
     expiresAt: new Date(Date.now() + 600_000).toISOString(),
     endedAt: null, endReason: null,
     run: { id: 'run-1', runId: '4471' },
+    // Opened by the signed-in person below (`me.user.id`), so it is "yours" (#355).
+    holderId: 'u1', holder: 'someone@mfarm.local',
   };
   const run = {
     id: 'run-1', runId: '4471',
@@ -2593,6 +2595,58 @@ describe('the fleet', () => {
       assert.equal(el('sc-title').textContent, 'Your session');
       assert.equal(el('sc-open').textContent, 'Open cockpit');
       assert.ok(mod.commands().some((c: { label: string }) => c.label === 'Release your device'));
+    });
+  });
+
+  /**
+   * #355: "Your sessions" counted every live session in the ORG, so a colleague's, a CI run's or an
+   * AI run's device was called yours, and the palette offered to release it. Decided: yours means
+   * you opened it. An owner or admin is offered the others apart, each naming its holder.
+   */
+  describe('your sessions are the ones you opened', () => {
+    const el = (id: string) => (globalThis as any).document.getElementById(id);
+    const colleagueHolds = () => {
+      seed({ name: 'fleet' });
+      mod.state.sessions = [
+        { ...mod.state.sessions[0], holderId: 'u2', holder: 'priya@example.test', run: null },
+        { ...mod.state.sessions[0], id: 'sess-ci', deviceId: 'dev-2', device: 'cf-2', holderId: null, holder: null },
+      ];
+    };
+
+    test("a colleague's and a CI run's sessions are not yours anywhere", () => {
+      colleagueHolds();
+      mod.render();
+      assert.equal(mod.heldSessions().length, 0, 'neither session was opened by the signed-in person');
+      assert.equal(el('sessioncard').hidden, true, 'the sidebar card called a colleague\'s session yours');
+      assert.equal(el('fs-held').textContent, 'nothing');
+    });
+
+    test('a member is never offered to release somebody else\'s session', () => {
+      colleagueHolds();
+      mod.state.me.role = 'member';
+      const labels = mod.commands().map((c: { label: string }) => c.label);
+      assert.ok(!labels.some((l: string) => /^Release /.test(l)), labels.join(' | '));
+    });
+
+    test('an admin is offered them apart, each naming its holder, and asked in words', () => {
+      colleagueHolds();
+      const theirs = mod.commands().filter((c: { label: string }) => /^Release /.test(c.label));
+      assert.equal(theirs.length, 2);
+      assert.ok(theirs.every((c: { group: string }) => c.group === 'Organisation (admin)'));
+      assert.ok(theirs.some((c: { label: string }) => /held by priya@example\.test$/.test(c.label)));
+      assert.ok(theirs.some((c: { label: string }) => /held by CI run 4471$/.test(c.label)));
+
+      theirs.find((c: { label: string }) => /priya/.test(c.label)).run();
+      assert.match(textOf(el('dialog')), /held by priya@example\.test, not you/);
+    });
+
+    test('your own session is still yours, and its release dialog says nothing about anyone else', () => {
+      seed({ name: 'fleet' });
+      const own = mod.commands().find((c: { label: string }) => c.label === 'Release your device');
+      assert.ok(own);
+      own.run();
+      assert.match(textOf(el('dialog')), /Release/);
+      assert.doesNotMatch(textOf(el('dialog')), /not you/);
     });
   });
 
