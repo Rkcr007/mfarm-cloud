@@ -113,11 +113,19 @@ export async function runNative(opts: NativeOptions): Promise<number> {
         // Queued: wait out the queue for --wait, as `mfarm run` does.
         const deadline = Date.now() + opts.waitSeconds * 1000;
         let state = created.session.state;
+        // A stopped farm says so once, with how long a host takes to start (ADR-0081).
+        let said = created.session.hostStart?.state ?? null;
+        if (created.session.hostStart) log(`shard ${shard + 1}/${opts.shards}: ${created.session.hostStart.message}`);
         while (state === 'QUEUED') {
           if (interrupted) throw new Error('interrupted');
           if (Date.now() > deadline) throw new NoCapacity(`no device within ${opts.waitSeconds} s`);
           await sleep(poll);
-          state = (await opts.client.getSession(id)).session.state;
+          const polled = (await opts.client.getSession(id)).session;
+          state = polled.state;
+          if (polled.hostStart && polled.hostStart.state !== said) {
+            said = polled.hostStart.state;
+            log(`shard ${shard + 1}/${opts.shards}: ${polled.hostStart.message}`);
+          }
         }
         if (state !== 'ACTIVE' && state !== 'ALLOCATING') throw new Error(`the session is ${state}`);
         log(`shard ${shard + 1}/${opts.shards}: session ${id}`);

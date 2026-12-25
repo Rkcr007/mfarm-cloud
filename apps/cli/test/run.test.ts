@@ -251,6 +251,24 @@ describe('mfarm run', () => {
     }
   });
 
+  test('a stopped farm: says once that a host is starting and how long, then runs when it is up (ADR-0081)', async () => {
+    const message = 'No device host is running, so the farm is starting one (lab-1): about 6 minutes. The session starts by itself when it is up.';
+    const api = await startControlPlane({
+      createStatuses: [202], pollStates: ['QUEUED', 'QUEUED', 'ACTIVE'],
+      hostStart: { state: 'starting', hostname: 'lab-1', etaMinutes: 6, message },
+    });
+    try {
+      const r = await runCli([
+        'run', '--api', api.url, '--region', REGION, '--wait', '30', '--',
+        ...child('process.exit(0)'),
+      ]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(r.stderr.split(message).length - 1, 1, `the sentence once, not once a poll:\n${r.stderr}`);
+    } finally {
+      await api.close();
+    }
+  });
+
   test('--wait 0 fails immediately with 75 and still releases the queued session', async () => {
     const api = await startControlPlane({ createStatuses: [202] });
     try {

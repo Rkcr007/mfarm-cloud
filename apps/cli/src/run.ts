@@ -185,12 +185,15 @@ export async function run(opts: RunOptions): Promise<number> {
       progress(created.session.queue
         ? `${queueLine(created.session.queue)} (waiting up to ${opts.waitSeconds}s)`
         : `no device is free — session ${sessionId} is queued (waiting up to ${opts.waitSeconds}s)`);
+      // A stopped farm is a longer wait than a busy one, and the reason is worth a line (ADR-0081).
+      if (created.session.hostStart) progress(created.session.hostStart.message);
       const promoted = await waitForDevice(opts, sessionId, {
         interrupted: () => interrupted,
         sleep: interruptibleSleep,
         // Passed in rather than reached for: `progress` is a closure over this function's stderr
         // handling, and the wait loop is the one place that has something to say while it waits.
         progress,
+        hostStart: created.session.hostStart?.state ?? null,
       });
       session = promoted.session;
       // The coordinates arrive here or nowhere. This assignment is the whole of the known-issue-9
@@ -313,12 +316,15 @@ async function waitForDevice(
     interrupted: () => boolean;
     sleep: (ms: number) => Promise<void>;
     progress: (msg: string) => void;
+    /** What POST already said about a stopped farm, so the first poll does not say it again. */
+    hostStart?: string | null;
   },
 ): Promise<SessionResult> {
   const startedAt = Date.now();
   const deadline = startedAt + opts.waitSeconds * 1_000;
   let delay = POLL_MIN_MS;
   let lastPosition: number | null = null;
+  let lastHostStart: string | null = ctx.hostStart ?? null;
 
   for (;;) {
     if (ctx.interrupted()) throw new InterruptedError();
@@ -346,6 +352,11 @@ async function waitForDevice(
     if (session.queue && session.queue.position !== lastPosition) {
       lastPosition = session.queue.position;
       ctx.progress(queueLine(session.queue));
+    }
+    // Whether the farm is starting a host changes rarely (starting, or refused), so print on change.
+    if (session.hostStart && session.hostStart.state !== lastHostStart) {
+      lastHostStart = session.hostStart.state;
+      ctx.progress(session.hostStart.message);
     }
     // The coordinates travel back with the session, not separately: on this path they are the ONLY
     // ones the run will ever see. POST answered 202 with no device and therefore no endpoint and no

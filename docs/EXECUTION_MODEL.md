@@ -607,6 +607,14 @@ becomes an ordinary result on the session, so it counts in runs and flake histor
 asks for its evidence. Every virtual device and phone that can install apps declares
 `instrumentation`. Only a host with the Maestro CLI declares `maestro`. See docs/ci.md.
 
+### 4.15 A stopped farm starts itself — BUILT (2026-12-25, ADR-0081)
+
+The idle stop (ADR-0054) switches a device host off after an hour with nothing to do. A session
+queued while every fleet host in its region is stopped now starts one: the most recently powered,
+through the console's own Start, as `the farm (auto start)`. The caller is told so, with an ETA
+(`session.hostStart`, and the 202's message), and the CLI prints it. A cool-down, a daily cap and
+an off switch bound it. Not watched on hardware yet.
+
 ## 5. Other capabilities worth having
 
 | capability | why |

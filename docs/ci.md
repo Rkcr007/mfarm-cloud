@@ -192,6 +192,17 @@ Or skip the plumbing entirely and raise `wait` — the CLI polls the queue for y
 costs nothing when capacity is free. That is the recommended option for most teams; the block above
 exists for jobs where holding a runner slot for fifteen minutes is itself expensive.
 
+**A farm that stops itself when idle starts itself when you queue (ADR-0081).** If every device host
+in your region is stopped, the farm starts one, and the CLI says so:
+
+```
+mfarm: No device host is running, so the farm is starting one (lab-1): about 8 minutes. The session starts by itself when it is up.
+```
+
+That is longer than the default `wait` of 300 seconds, so set `wait: '900'` on such a farm. If the
+job gives up anyway, it exits 75, and its retry finds the host running: a started host stays on for
+its idle hour. The same sentence is in `session.hostStart.message` on the API.
+
 ## Native tests: Espresso and Maestro
 
 `mfarm run` wraps a WebDriver suite. For a suite that is not WebDriver, the farm runs the tests

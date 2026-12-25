@@ -568,8 +568,9 @@ async function powerOperation(
   });
 }
 
-export const startHost = (req: FastifyRequest, id: string, reason?: unknown) =>
-  powerOperation(req, id, 'start', reason);
+/** Also the auto start's way in (ADR-0081), with the farm as the actor, for the reason `stopHost` gives. */
+export const startHost = (who: Actor, id: string, reason?: unknown) =>
+  powerOperation(who, id, 'start', reason);
 /**
  * Also the idle stop's way in (ADR-0054), with the farm as the actor: one path to switch a machine
  * off, so the allow-list, the second lock, the audit row and the DOWN bookkeeping cannot differ

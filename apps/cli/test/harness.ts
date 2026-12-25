@@ -56,6 +56,8 @@ export interface FakeControlPlaneOptions {
   uploadStatus?: number;
   /** Extra fields on the upload answer — `aiRuns` / `aiRunsSkipped` (ADR-0043 C7). */
   uploadExtra?: Record<string, unknown>;
+  /** `session.hostStart` on a 202 and on every QUEUED poll: a farm whose hosts are stopped (ADR-0081). */
+  hostStart?: { state: 'starting' | 'not-starting'; hostname?: string; etaMinutes?: number; message: string };
 }
 
 export interface FakeControlPlane {
@@ -96,7 +98,7 @@ export async function startControlPlane(opts: FakeControlPlaneOptions = {}): Pro
 
       if (req.method === 'POST' && path === '/v1/sessions') {
         const status = createStatuses.length > 1 ? createStatuses.shift()! : createStatuses[0]!;
-        return respondToCreate(res, status, region);
+        return respondToCreate(res, status, region, opts.hostStart);
       }
       if (req.method === 'GET' && /^\/v1\/sessions\/[^/]+\/results$/.test(path)) {
         return json(res, 200, { results: opts.nativeResults ?? [] });
@@ -117,6 +119,7 @@ export async function startControlPlane(opts: FakeControlPlaneOptions = {}): Pro
             deviceId: state === 'QUEUED' ? null : DEVICE_ID,
             region,
             endReason: state === 'FAILED' ? 'no_capacity' : null,
+            ...(state === 'QUEUED' && opts.hostStart ? { hostStart: opts.hostStart } : {}),
           },
           // Mirrors the real route since known issue 9 was fixed: a live session carries its
           // coordinates here too, which is the ONLY place a promoted session can get them — POST
@@ -230,7 +233,9 @@ export async function startControlPlane(opts: FakeControlPlaneOptions = {}): Pro
   };
 }
 
-function respondToCreate(res: ServerResponse, status: number, region: string): void {
+function respondToCreate(
+  res: ServerResponse, status: number, region: string, hostStart?: FakeControlPlaneOptions['hostStart'],
+): void {
   if (status === 201) {
     return json(res, 201, {
       session: { id: SESSION_ID, state: 'ALLOCATING', deviceId: DEVICE_ID, fence: 1, region },
@@ -239,8 +244,8 @@ function respondToCreate(res: ServerResponse, status: number, region: string): v
   }
   if (status === 202) {
     return json(res, 202, {
-      session: { id: SESSION_ID, state: 'QUEUED', deviceId: null },
-      message: 'No device is free right now.',
+      session: { id: SESSION_ID, state: 'QUEUED', deviceId: null, ...(hostStart ? { hostStart } : {}) },
+      message: hostStart?.message ?? 'No device is free right now.',
     });
   }
   // Mirrors apps/api/src/http/errors.ts exactly — the requestId is what support asks for, so the

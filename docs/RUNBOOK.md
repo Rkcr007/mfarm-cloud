@@ -423,8 +423,29 @@ from the console as usual: a Start counts as activity, so it gets a full hour.
 MFARM_IDLE_STOP_MINUTES=60     # the default; 0 turns it off; up to 10080 (a week)
 ```
 
-A suite that pauses for longer than the limit will find the host stopped. Nothing starts it again by
-itself yet.
+A suite that pauses for longer than the limit will find the host stopped. Since ADR-0081 its next
+session starts it again (below).
+
+### A queued session starts a stopped host (ADR-0081)
+
+When a session is queued for a region and no fleet host there is UP or DRAINING, the control plane
+starts one: the most recently powered host on `MFARM_POWER_INSTANCES`. The start is an ordinary
+`start-host` row in Events, by `the farm (auto start)`. The caller is told "the farm is starting one
+(…): about 8 minutes" on the 202 and on every poll, and the CLI prints it. A failed start is tried
+again only after the cool-down, and the caller is told it failed and why. An enrolled or retired host
+is never started.
+
+```bash
+# deploy/.env on mfarm-cp, then restart the API
+MFARM_AUTO_START=off                   # on by default wherever power is configured
+MFARM_AUTO_START_COOLDOWN_MINUTES=15   # between two starts in one region
+MFARM_AUTO_START_MAX_PER_DAY=8         # starts by the farm in 24 hours, farm-wide
+MFARM_AUTO_START_ETA_MINUTES=8         # what the caller is told to expect
+```
+
+The default `--wait` of `mfarm run` is 300 seconds, which is shorter than a host start. A CI job on
+a farm that stops itself should set `wait: '900'`. A run that gives up anyway exits 75; its retry
+finds the host up, because a started host stays on for its idle hour.
 
 ### Turning it off again
 

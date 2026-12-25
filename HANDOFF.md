@@ -7026,3 +7026,36 @@ when the feature is broken. See issues 37 and 38.
         shipped.
       Maestro was not run on hardware: the lab has no Maestro CLI (owner step). Nothing was driven
       through the farm's API (it needs a key).
+
+231. **A QUEUED SESSION STARTS A STOPPED FARM.** 2026-12-25. ADR-0081. No migration.
+    - The other half of the idle stop (ADR-0054). Before this, after the idle hour, a queued session
+      waited for a person to press Start.
+    - `sweepQueuedDemand` (`apps/api/src/infra/autoStart.ts`) runs on the reaper's timer. A region
+      with a QUEUED session and no fleet host UP or DRAINING gets ONE host started: the most
+      recently powered one on `MFARM_POWER_INSTANCES`. `POST /v1/sessions` acts at once too, without
+      waiting for the start.
+    - The start is the console's own `startHost`, which now takes an `Actor`. The actor is
+      `the farm (auto start)`, and the start writes an ordinary `start-host` row with the reason.
+    - Bounds:
+      - a 15-minute cool-down per region, counting a person's start too; a failed start is tried
+        once per cool-down;
+      - at most 8 starts by the farm a day;
+      - `MFARM_AUTO_START=off`;
+      - never an enrolled or retired host;
+      - a farm with no power configured says nothing.
+    - The caller is told: `session.hostStart` `{state, hostname, etaMinutes, message}` on the 202 and
+      on GET while queued, and the 202's message is the same sentence. `mfarm run`, `espresso` and
+      `maestro` print it once and again on change. The ETA is 8 minutes, the long end of the
+      RUNBOOK's 5–8.
+    - Docs: RUNBOOK (env), docs/ci.md (raise `wait` to 900 on such a farm), deploy/.env.example,
+      EXECUTION_MODEL §4.15.
+    - Tests:
+      - `infra-auto-start.test.ts` (10, fake provider): a cold region starts one; warm does nothing;
+        no queue does nothing; a person's start counts; a failed start is tried once per cool-down;
+        the cap; never with it off, an enrolled, retired or off-list host; a race starts one; the
+        202 and GET; the reaper does it by itself;
+      - CLI `run` (1).
+      - Mutation check: with the cool-down and the reaper wiring both taken out, five of the ten
+        fail.
+    - **Not watched on hardware.** That needs a session queued through the farm's API with the lab
+      stopped, so an API key (owner step).
