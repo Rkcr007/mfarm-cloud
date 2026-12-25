@@ -6749,3 +6749,27 @@ when the feature is broken. See issues 37 and 38.
     - Tests: `security-audit.test.ts` (each event; the org boundary through the API and the tenant
       pool; append-only for app and owner; member and key refused; cursor paging; CSV; retention),
       a released-other test in `http.test`, and two console tests.
+
+219. **TWO-STEP SIGN-IN (ADR-0073).** 2026-12-25. Migration 096.
+    - TOTP (RFC 6238, six digits, 30 s, one step either side) in `src/totp.ts`, on `node:crypto`,
+      checked against the RFC 4226 and 6238 vectors. No new dependency.
+    - Settings → Two-step sign-in: Turn on draws the `otpauth://` URI as a QR code in the page (an SVG
+      data image, never fetched), confirms with a code, and shows ten recovery codes once. Turn off
+      and New recovery codes each need a code.
+    - Sign-in: a right password for a person with it on returns a challenge and no cookie;
+      `POST /v1/auth/mfa` takes a code or a recovery code. A challenge lives 5 minutes and dies after
+      5 wrong codes; a code's time step is never accepted twice.
+    - Rate limits: `/v1/auth/mfa` has its own per-IP budget; confirm, disable and new codes allow
+      each person ten attempts a minute.
+    - Team: a "2-step" pill, and Turn off 2-step for an admin, under D127's password-reset rule
+      (only for a person whose only org is this one; 409 `mfa_not_yours` otherwise).
+    - Settings → Require two-step sign-in for everyone (`PATCH /v1/account/security`, refused with
+      `enroll_first` to an admin without it). A member without it then gets 403
+      `mfa_enrollment_required` everywhere except the setup routes; the console shows only the setup.
+      API keys are not affected.
+    - Audit: `mfa.enrolled`, `mfa.disabled`, `mfa.recovery_used`, refused second steps and the
+      `require_mfa` setting.
+    - Tables `user_mfa`, `user_recovery_codes`, `login_challenges` are deny-all to the tenant pool;
+      the secret is sealed in the vault. Rotating `SESSION_SIGNING_KEY` invalidates every
+      authenticator (recovery codes still work).
+    - Tests: `mfa.test.ts` and five console tests.

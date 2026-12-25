@@ -29,7 +29,9 @@ export type Principal =
   // the two would be a worse price than one duplicated shape.
   | { kind: 'user'; userId: string; orgId: string; role: string; sessionId: string; csrf: string;
       /** Fleet operator (migration 053). Orthogonal to `role`, which is per-org. */
-      operator: boolean };
+      operator: boolean;
+      /** The org requires two-step sign-in and this person has not turned it on (ADR-0073). */
+      mfaEnrollmentRequired?: boolean };
 
 const KEY_PREFIX_LEN = 12;
 

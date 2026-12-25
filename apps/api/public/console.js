@@ -650,6 +650,13 @@ async function api(path, { method = 'GET', body, raw } = {}) {
     // reading `err.status` off an error that never had one — a branch that could not fire.
     const err = new Error(data?.error?.message || `Request failed (${res.status})`);
     err.status = res.status;
+    err.code = data?.error?.code;
+    // The org began requiring two-step sign-in while this console was open (ADR-0073): every request
+    // now says so, and the console shows the setup instead of a page of refusals.
+    if (res.status === 403 && err.code === 'mfa_enrollment_required' && state.me) {
+      state.me.mfa = { ...(state.me.mfa || {}), enrollmentRequired: true };
+      render();
+    }
     // How long a refusal lasts, when the farm said (D120): the poll's notice tells the person.
     const retryAfter = Number(res.headers?.get?.('retry-after'));
     if (res.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) err.retryAfter = retryAfter;
@@ -1737,12 +1744,14 @@ function retentionCard(admin) {
 }
 
 async function refreshOrg() {
-  const [members, keys] = await Promise.all([
+  const [members, keys, security] = await Promise.all([
     api('/v1/account/members'),
     api('/v1/account/api-keys'),
+    api('/v1/account/security').catch(() => ({ requireMfa: false })),
   ]);
   state.org.members = members.members || [];
   state.org.keys = keys.keys || [];
+  state.org.requireMfa = Boolean(security.requireMfa);
   state.org.loaded = true;
 }
 
@@ -16478,12 +16487,14 @@ function screenTeam() {
                   h('span', { class: 'row tight' },
                     h('span', { class: 'secondary', text: m.email }),
                     roleBadge(m.role),
+                    m.mfa ? h('span', { class: 'pill', title: 'Two-step sign-in is on', text: '2-step' }) : null,
                     m.email === state.me?.user?.email ? h('span', { class: 'caption', text: '(you)' }) : null),
                   h('p', { class: 'caption', text: m.lastSeenAt ? `last signed in ${when(m.lastSeenAt)}` : 'has never signed in' }),
                 ),
                 admin && m.email !== state.me?.user?.email
                   ? h('div', { class: 'row tight' },
                       btn('Reset password', 'tiny ghost', () => addMemberDialog(m)),
+                      m.mfa ? btn('Turn off 2-step', 'tiny ghost', () => resetMemberMfa(m)) : null,
                       btn('Remove', 'tiny danger', () => removeMember(m)))
                   : null,
               )))
@@ -16628,6 +16639,332 @@ function screenAudit() {
             + 'changed it) are removed.'),
         ),
       ),
+    ),
+  ];
+}
+
+/**
+ * A QR CODE, for the otpauth URI two-step sign-in is set up with (ADR-0073). Byte mode, error
+ * correction level M, versions 1 to 10 (up to 213 bytes): enough for any URI this farm writes.
+ * Returns a square boolean matrix, true = dark.
+ *
+ * Written here rather than loaded: the secret it encodes must not leave the page for a QR service,
+ * and a library would be a dependency for one image. Checked module-for-module against a reference
+ * encoder (python `qrcode`) for every version and mask, and read back by OpenCV's decoder.
+ */
+export function qrMatrix(text) {
+  const data = [...new TextEncoder().encode(text)];
+  const DATA_CW = [0, 16, 28, 44, 64, 86, 108, 124, 154, 182, 216];
+  const EC_PER_BLOCK = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26];
+  const BLOCKS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];
+  let ver = 0;
+  for (let v = 1; v <= 10; v++) {
+    const bits = 4 + (v < 10 ? 8 : 16) + data.length * 8;
+    if (Math.ceil(bits / 8) <= DATA_CW[v]) { ver = v; break; }
+  }
+  if (!ver) throw new Error('too long for a QR code here');
+  const size = ver * 4 + 17;
+
+  // ---- the bit stream: mode, count, bytes, terminator, padding
+  const bits = [];
+  const put = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  put(4, 4);
+  put(data.length, ver < 10 ? 8 : 16);
+  for (const b of data) put(b, 8);
+  const cap = DATA_CW[ver] * 8;
+  put(0, Math.min(4, cap - bits.length));
+  while (bits.length % 8) bits.push(0);
+  for (let pad = 0xEC; bits.length < cap; pad ^= 0xEC ^ 0x11) put(pad, 8);
+  const cw = [];
+  for (let i = 0; i < bits.length; i += 8) cw.push(parseInt(bits.slice(i, i + 8).join(''), 2));
+
+  // ---- Reed-Solomon over GF(256), x^8+x^4+x^3+x^2+1
+  const EXP = new Array(512), LOG = new Array(256);
+  for (let i = 0, x = 1; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 256) x ^= 0x11D; }
+  for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+  const mul = (a, b) => (a && b ? EXP[LOG[a] + LOG[b]] : 0);
+  const ecLen = EC_PER_BLOCK[ver];
+  let gen = [1];
+  for (let i = 0; i < ecLen; i++) {
+    const next = new Array(gen.length + 1).fill(0);
+    for (let j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= mul(gen[j], EXP[i]); }
+    gen = next;
+  }
+  const ecOf = (block) => {
+    const rem = new Array(ecLen).fill(0);
+    for (const b of block) {
+      const f = b ^ rem.shift();
+      rem.push(0);
+      for (let j = 0; j < ecLen; j++) rem[j] ^= mul(gen[j + 1], f);
+    }
+    return rem;
+  };
+  // Blocks: short ones first, long ones (one more data codeword) after.
+  const nb = BLOCKS[ver];
+  const shortLen = Math.floor(DATA_CW[ver] / nb);
+  const longCount = DATA_CW[ver] % nb;
+  const blocks = [];
+  for (let i = 0, k = 0; i < nb; i++) {
+    const len = shortLen + (i >= nb - longCount ? 1 : 0);
+    blocks.push(cw.slice(k, k + len));
+    k += len;
+  }
+  const ecs = blocks.map(ecOf);
+  const out = [];
+  for (let i = 0; i <= shortLen; i++) for (const b of blocks) if (i < b.length) out.push(b[i]);
+  for (let i = 0; i < ecLen; i++) for (const e of ecs) out.push(e[i]);
+
+  // ---- function patterns
+  const m = Array.from({ length: size }, () => new Array(size).fill(false));
+  const fn = Array.from({ length: size }, () => new Array(size).fill(false));
+  const set = (x, y, dark) => { m[y][x] = dark; fn[y][x] = true; };
+  for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  const finder = (cx, cy) => {
+    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+      const x = cx + dx, y = cy + dy;
+      if (x < 0 || y < 0 || x >= size || y >= size) continue;
+      const d = Math.max(Math.abs(dx), Math.abs(dy));
+      set(x, y, d !== 2 && d !== 4);
+    }
+  };
+  finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+  if (ver > 1) {
+    const pos = [null, null, [6, 18], [6, 22], [6, 26], [6, 30], [6, 34],
+      [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]][ver];
+    for (const ay of pos) for (const ax of pos) {
+      if ((ax === 6 && ay === 6) || (ax === 6 && ay === size - 7) || (ax === size - 7 && ay === 6)) continue;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        set(ax + dx, ay + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+      }
+    }
+  }
+  const drawFormat = (mask) => {
+    const data5 = (0 << 3) | mask;              // level M is 00
+    let rem = data5;
+    for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+    const f = ((data5 << 10) | rem) ^ 0x5412;
+    const bit = (i) => ((f >>> i) & 1) === 1;
+    for (let i = 0; i <= 5; i++) set(8, i, bit(i));
+    set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+    for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i));
+    for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(i));
+    set(8, size - 8, true);                     // the dark module
+  };
+  drawFormat(0);
+  if (ver >= 7) {
+    let rem = ver;
+    for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
+    const v = (ver << 12) | rem;
+    for (let i = 0; i < 18; i++) {
+      const b = ((v >>> i) & 1) === 1;
+      const a = size - 11 + (i % 3), c = Math.floor(i / 3);
+      set(a, c, b); set(c, a, b);
+    }
+  }
+
+  // ---- data, in the zigzag
+  let k = 0;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let vert = 0; vert < size; vert++) {
+      for (let j = 0; j < 2; j++) {
+        const x = right - j;
+        const upward = ((right + 1) & 2) === 0;
+        const y = upward ? size - 1 - vert : vert;
+        if (!fn[y][x] && k < out.length * 8) {
+          m[y][x] = ((out[k >>> 3] >>> (7 - (k & 7))) & 1) === 1;
+          k++;
+        }
+      }
+    }
+  }
+
+  // ---- mask: try all eight, keep the lowest penalty
+  const MASKS = [
+    (x, y) => (x + y) % 2 === 0, (x, y) => y % 2 === 0, (x) => x % 3 === 0, (x, y) => (x + y) % 3 === 0,
+    (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0,
+    (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0, (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+  ];
+  const apply = (mask) => {
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!fn[y][x] && MASKS[mask](x, y)) m[y][x] = !m[y][x];
+  };
+  const penalty = () => {
+    let p = 0;
+    const line = (get) => {
+      for (let a = 0; a < size; a++) {
+        let run = 1;
+        for (let b = 1; b <= size; b++) {
+          if (b < size && get(a, b) === get(a, b - 1)) run++;
+          else { if (run >= 5) p += run - 2; run = 1; }
+        }
+        for (let b = 0; b + 10 < size + 0; b++) {
+          const s = Array.from({ length: 11 }, (_, i) => (get(a, b + i) ? 1 : 0)).join('');
+          if (s === '10111010000' || s === '00001011101') p += 40;
+        }
+      }
+    };
+    line((a, b) => m[a][b]);
+    line((a, b) => m[b][a]);
+    for (let y = 0; y + 1 < size; y++) for (let x = 0; x + 1 < size; x++) {
+      const c = m[y][x];
+      if (c === m[y][x + 1] && c === m[y + 1][x] && c === m[y + 1][x + 1]) p += 3;
+    }
+    let dark = 0;
+    for (const row of m) for (const c of row) if (c) dark++;
+    p += Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10;
+    return p;
+  };
+  let best = 0, bestP = Infinity;
+  for (let mask = 0; mask < 8; mask++) {
+    apply(mask); drawFormat(mask);
+    const p = penalty();
+    if (p < bestP) { bestP = p; best = mask; }
+    apply(mask);
+  }
+  apply(best); drawFormat(best);
+  return m;
+}
+
+/** The QR code as an <img>: an SVG data URI, which the CSP's `img-src data:` allows. */
+export function qrImage(text, px = 200) {
+  const m = qrMatrix(text);
+  const n = m.length + 8;
+  let path = '';
+  m.forEach((row, y) => row.forEach((dark, x) => { if (dark) path += `M${x + 4} ${y + 4}h1v1h-1z`; }));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}" shape-rendering="crispEdges">`
+    + `<rect width="${n}" height="${n}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+  return h('img', { class: 'qr', src: `data:image/svg+xml;base64,${btoa(svg)}`, width: String(px), height: String(px),
+    alt: 'QR code for your authenticator app' });
+}
+
+/* ------------------------------------------------------------------ two-step sign-in (ADR-0073) */
+
+const codeInput = (id) => h('input', {
+  class: 'field mono', id, type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code',
+  maxlength: '11', placeholder: '123456', spellcheck: 'false',
+});
+
+/** The ten recovery codes, shown once, with a way to copy them. */
+function recoveryCodesDialog(codes, title = 'Save your recovery codes') {
+  confirmDialog({
+    title,
+    lead: 'Each one signs you in once if you lose your phone. They are not shown again: copy them '
+      + 'somewhere safe that is not this phone.',
+    removesLabel: 'Your codes',
+    removes: codes,
+    confirm: 'Copy and close',
+    confirmClass: 'primary',
+    onConfirm: async () => {
+      try { await navigator.clipboard.writeText(codes.join('\n')); toast('Copied', 'Your recovery codes are on the clipboard.'); }
+      catch { toast('Could not copy', 'Select the codes and copy them yourself.', 'bad'); throw new Error('Copy them before closing.'); }
+      closeOverlays();
+    },
+  });
+}
+
+/** Turn it on: QR and secret, then a code from the app, then the recovery codes. */
+export async function mfaSetupDialog(after) {
+  let out;
+  try { out = await api('/v1/account/mfa/enroll', { method: 'POST' }); }
+  catch (e) { toast('Could not start', e.message, 'bad'); return; }
+  const code = codeInput('mfa-setup-code');
+  formDialog({
+    title: 'Turn on two-step sign-in',
+    lead: 'Scan this with an authenticator app (Google Authenticator, 1Password, Authy…), then type the '
+      + 'six-digit code it shows. On a phone, open the link instead.',
+    fields: [
+      h('div', { class: 'row center' }, qrImage(out.otpauthUri)),
+      h('p', { class: 'caption' }, 'Or enter this key by hand: ',
+        h('span', { class: 'mono selectable', text: out.secret.replace(/(.{4})/g, '$1 ').trim() })),
+      h('p', { class: 'caption' }, h('a', { class: 'link', href: out.otpauthUri, text: 'Open in an authenticator on this device' })),
+      h('label', { class: 'stack tight' }, h('span', { class: 'micro', text: 'Code from the app' }), code),
+    ],
+    submit: 'Turn on',
+    onSubmit: async () => {
+      const done = await api('/v1/account/mfa/confirm', { method: 'POST', body: { code: code.value.trim() } });
+      closeOverlays();
+      state.me = await api('/v1/auth/me');
+      recoveryCodesDialog(done.recoveryCodes);
+      if (after) await after();
+      render();
+    },
+  });
+}
+
+function mfaCodeDialog({ title, lead, submit, path, allowRecovery, onDone }) {
+  const code = codeInput('mfa-code-field');
+  formDialog({
+    title, lead,
+    fields: [h('label', { class: 'stack tight' },
+      h('span', { class: 'micro', text: allowRecovery ? 'Code from the app, or a recovery code' : 'Code from the app' }), code)],
+    submit,
+    onSubmit: async () => {
+      const v = code.value.trim();
+      const body = /^\d{6}$/.test(v.replace(/\s/g, '')) || !allowRecovery ? { code: v } : { recoveryCode: v };
+      const out = await api(path, { method: 'POST', body });
+      closeOverlays();
+      await onDone(out);
+      render();
+    },
+  });
+}
+
+/** Settings → Two-step sign-in, for the person; and the org's switch, for an owner or admin. */
+function mfaCard(admin) {
+  const m = state.me?.mfa || {};
+  const req = state.org.requireMfa;
+  return card('Two-step sign-in', {},
+    h('p', { class: 'caption' }, m.enabled
+      ? `On since ${when(m.enabledAt)}. Signing in asks for a code from your authenticator app. ${m.recoveryCodesLeft} recovery code${m.recoveryCodesLeft === 1 ? '' : 's'} left.`
+      : 'Off. Signing in needs only your password. Turn it on so a leaked password is not enough.'),
+    h('div', { class: 'row tight mt-sm' },
+      m.enabled
+        ? [
+            btn('New recovery codes', 'tiny ghost', () => mfaCodeDialog({
+              title: 'New recovery codes', lead: 'Your old codes stop working.', submit: 'Make new codes',
+              path: '/v1/account/mfa/recovery-codes', allowRecovery: false,
+              onDone: async (out) => { state.me = await api('/v1/auth/me'); recoveryCodesDialog(out.recoveryCodes, 'Your new recovery codes'); },
+            })),
+            btn('Turn off', 'tiny danger', () => mfaCodeDialog({
+              title: 'Turn off two-step sign-in?', lead: 'Your password alone will sign you in again.', submit: 'Turn off',
+              path: '/v1/account/mfa/disable', allowRecovery: true,
+              onDone: async () => { state.me = await api('/v1/auth/me'); toast('Turned off', 'Two-step sign-in is off.'); },
+            })),
+          ]
+        : btn('Turn on', 'tiny primary', () => void mfaSetupDialog()),
+    ),
+    admin ? h('div', { class: 'inset mt-md stack tight' },
+      h('span', { class: 'row tight' },
+        h('span', { class: 'secondary', text: 'Require it for everyone in this organisation' }),
+        h('span', { class: `pill ${req ? 'accent' : ''}`.trim(), text: req ? 'required' : 'optional' })),
+      h('p', { class: 'caption', text: 'A member without it can sign in and do nothing else until they turn it on.' }),
+      h('p', { class: 'row tight' }, btn(req ? 'Stop requiring it' : 'Require it', 'tiny ghost', async () => {
+        try {
+          const out = await api('/v1/account/security', { method: 'PATCH', body: { requireMfa: !req } });
+          state.org.requireMfa = out.requireMfa;
+          toast('Saved', out.requireMfa ? 'Everyone must use two-step sign-in.' : 'Two-step sign-in is optional.');
+        } catch (e) { toast('Could not change it', e.message, 'bad'); }
+        render();
+      })),
+    ) : null,
+  );
+}
+
+/**
+ * THE ONLY SCREEN for a person whose org requires two-step sign-in and who has not turned it on: the
+ * API refuses them everything else (`mfa_enrollment_required`), so every other page would be a wall
+ * of refusals.
+ */
+export function screenMfaRequired() {
+  return [
+    pageHead([{ label: 'Your account' }], 'Turn on two-step sign-in', `${state.me?.org?.name || 'Your organisation'} requires it`),
+    card('Before anything else', {},
+      h('p', { class: 'caption' }, 'Your organisation asks everyone to sign in with a code from an authenticator app as well as '
+        + 'their password. It takes a minute, and then the console opens as usual.'),
+      h('p', { class: 'row tight mt-md' },
+        btn('Set it up', 'primary', () => void mfaSetupDialog(async () => { await boot(); })),
+        btn('Sign out', 'ghost', () => $('signout').click())),
     ),
   ];
 }
@@ -17045,6 +17382,7 @@ function screenSettings() {
         connectSuiteCard(),
         capabilitiesCard(),
         retentionCard(admin),
+        mfaCard(admin),
       ),
       h('div', { class: 'rail' },
         appearanceCard(),
@@ -17099,6 +17437,22 @@ function addMemberDialog(existing) {
         : `${email} · ${out.member.role} · they sign in with their own password`);
       await refreshAfterDone(done, refreshOrg);
       render();
+    },
+  });
+}
+
+/** For somebody who lost their phone and their recovery codes (ADR-0073). Same rule as a password reset. */
+function resetMemberMfa(m) {
+  confirmDialog({
+    title: `Turn off two-step sign-in for ${m.email}?`,
+    lead: 'Their password alone will sign them in until they turn it on again. Do this only when you know it is them asking.',
+    removes: ['Their authenticator app', 'Their recovery codes'],
+    confirm: 'Turn off',
+    onConfirm: async () => {
+      await api(`/v1/account/members/${m.userId}/mfa`, { method: 'DELETE' });
+      await refreshOrg();
+      render();
+      toast('Turned off', `${m.email} signs in with their password alone.`);
     },
   });
 }
@@ -17369,7 +17723,7 @@ export function render() {
   const typing = fieldInUse();
 
   main.replaceChildren();
-  add(main, [(SCREENS[state.route.name] || SCREENS.devices)()]);
+  add(main, [state.me?.mfa?.enrollmentRequired ? screenMfaRequired() : (SCREENS[state.route.name] || SCREENS.devices)()]);
   // A workspace scrolls inside its panels, never as a page — see `.main[data-layout]`.
   main.dataset.layout = main.firstElementChild?.classList?.contains('ws') ? 'workspace' : 'page';
   // Everything below re-attaches live state to the nodes that were just created. A render throws
@@ -17878,10 +18232,28 @@ $('signin-form').addEventListener('submit', async (e) => {
   $('signin-form').setAttribute('aria-busy', 'true');
   showSigninError('');
   try {
-    const out = await api('/v1/auth/login', {
-      method: 'POST',
-      body: { email, password },
-    });
+    let out;
+    if (state.signinChallenge) {
+      // The second step (ADR-0073): six digits are an app code, anything else a recovery code.
+      const v = $('mfa-code').value.trim();
+      if (!v) { showSigninError('Enter the code from your authenticator app.'); $('mfa-code').focus(); return; }
+      out = await api('/v1/auth/mfa', { method: 'POST', body: {
+        challenge: state.signinChallenge, ...(/^\d{6}$/.test(v.replace(/\s/g, '')) ? { code: v } : { recoveryCode: v }) } });
+    } else {
+      out = await api('/v1/auth/login', {
+        method: 'POST',
+        body: { email, password },
+      });
+    }
+    if (out.mfaRequired) {
+      state.signinChallenge = out.challenge;
+      $('mfa-step').hidden = false;
+      $('mfa-code').value = '';
+      $('mfa-code').focus();
+      return;
+    }
+    state.signinChallenge = null;
+    $('mfa-step').hidden = true;
     state.csrf = out.csrfToken;
     $('password').value = '';
     await boot();
@@ -17890,7 +18262,16 @@ $('signin-form').addEventListener('submit', async (e) => {
     // attempts a minute and answers 429 with how long to wait, and a farm that is down answers
     // nothing at all — telling either of those that their password is wrong sends somebody to reset
     // a password that is fine.
-    showSigninError(err.status === 401 ? 'That password does not match this account.' : err.message);
+    if (state.signinChallenge && err.status === 401) {
+      // A dead challenge sends the person back to the password; a wrong code keeps them on the code.
+      if (err.code === 'challenge_expired' || /too many|expired|already used/.test(err.message)) {
+        state.signinChallenge = null;
+        $('mfa-step').hidden = true;
+      }
+      showSigninError(err.message);
+    } else {
+      showSigninError(err.status === 401 ? 'That password does not match this account.' : err.message);
+    }
   } finally {
     b.disabled = false;
     $('signin-form').removeAttribute('aria-busy');
@@ -17994,6 +18375,9 @@ async function boot() {
   void showBuild();
 
   setRoute();
+  // The org requires two-step sign-in and this person has not turned it on: the API refuses
+  // everything else, so ask for nothing else and draw only the setup (ADR-0073).
+  if (me.mfa?.enrollmentRequired) { render(); return; }
   await refreshAll();
   /**
    * BEFORE THE FIRST PAINT, not after it. A run URL is the one people paste to each other — "what
