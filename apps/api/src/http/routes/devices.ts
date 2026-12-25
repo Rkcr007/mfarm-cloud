@@ -35,7 +35,7 @@ export async function deviceRoutes(app: FastifyInstance) {
       const rows = await withTenant(orgId, async (c) => {
         const { rows } = await c.query(
           `SELECT id, region, platform, tier, model, os_version, state, capabilities,
-                  profile, screen, abis, last_reset_at,
+                  profile, screen, abis, native_abis, abi_bridge, last_reset_at,
                   reset_attempts, reset_escalated_at, reset_escalation_reason,
                   quarantined_at, quarantine_reason, quarantine_source,
                   recovery_started_at, recovery_from_reason, away_since, away_reason,
@@ -120,6 +120,8 @@ export async function deviceRoutes(app: FastifyInstance) {
           ...(r.profile ? { profile: r.profile } : {}),
           ...(r.screen ? { screen: r.screen } : {}),
           ...(r.abis ? { abis: r.abis } : {}),
+          // D128: which of those it runs natively, and what (if anything) translates the rest.
+          ...(r.native_abis ? { nativeAbis: r.native_abis, abiBridge: r.abi_bridge ?? null } : {}),
           /**
            * WHEN THE FARM LAST CONFIRMED THIS DEVICE WAS GOOD — D1, and the Health page's per-device
            * line (document 05 §06: "check passed 4m ago").
@@ -236,7 +238,7 @@ export async function deviceRoutes(app: FastifyInstance) {
     const row = await withTenant(orgId, async (c) => {
       const { rows } = await c.query(
         `SELECT d.id, d.region, d.platform, d.tier, d.model, d.os_version, d.state, d.capabilities,
-                d.last_reset_at, d.profile, d.screen, d.abis,
+                d.last_reset_at, d.profile, d.screen, d.abis, d.native_abis, d.abi_bridge,
                 d.reset_attempts, d.last_reset_attempt_at, d.reset_escalated_at,
                 d.reset_escalation_reason,
                 d.quarantined_at, d.quarantine_reason, d.quarantine_source,
@@ -302,6 +304,7 @@ export async function deviceRoutes(app: FastifyInstance) {
         ...(row.profile ? { profile: row.profile } : {}),
         ...(row.screen ? { screen: row.screen } : {}),
         ...(row.abis ? { abis: row.abis } : {}),
+        ...(row.native_abis ? { nativeAbis: row.native_abis, abiBridge: row.abi_bridge ?? null } : {}),
         // Always present on the detail read, unlike the list: this is the screen somebody opens to
         // ask "why is this device not being handed out", and 0 attempts is the answer to that
         // question rather than the absence of one.

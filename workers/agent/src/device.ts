@@ -47,6 +47,13 @@ export interface DeviceInfo {
    */
   abis?: string[];
   /**
+   * The subset of `abis` the CPU executes natively (D128, ADR-0070). An x86_64 Cuttlefish image
+   * ACCEPTS arm64-v8a and cannot run it, so `abis` alone let an arm64-only build install and crash.
+   */
+  nativeAbis?: string[];
+  /** The native bridge library that translates the rest, or null when there is none. */
+  abiBridge?: string | null;
+  /**
    * The serial the platform's own tooling matches on — `0.0.0.0:6520` for Cuttlefish,
    * `emulator-5560` for an AVD, a hardware serial for a physical handset.
    *

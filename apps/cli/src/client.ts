@@ -112,12 +112,19 @@ export interface UploadResult {
   aiRuns: { aiRunId: string; testName: string }[];
   /** Why listening tests were not started: `budget` or `error`. Absent when nothing was skipped. */
   aiRunsSkipped?: string;
+  /**
+   * How many of the farm's devices can run this build's native code (ADR-0070). Absent for a build
+   * with no native code, and from a control plane older than D128.
+   */
+  abiCheck?: { runnable: number; translated: number; refused: number; message: string | null };
 }
 
 export type AppActionKind = 'install' | 'launch' | 'uninstall';
 
 export interface ActionSummary {
   id: string;
+  /** Said by the control plane when the install is allowed with a caveat (ARM translation). */
+  warning?: string;
   kind: AppActionKind | string;
   appId: string;
   sessionId: string;
@@ -349,6 +356,7 @@ export class ControlPlaneClient {
       const payload = body as {
         app?: AppSummary; deduplicated?: boolean;
         aiRuns?: { aiRunId: string; testName: string }[]; aiRunsSkipped?: string;
+        abiCheck?: UploadResult['abiCheck'];
       };
       if (!payload?.app?.id) {
         throw new TransportError(`The control plane answered ${res.status} without an app. Body: ${snippet(text)}`, attempt + 1);
@@ -358,6 +366,7 @@ export class ControlPlaneClient {
         deduplicated: payload.deduplicated === true,
         aiRuns: Array.isArray(payload.aiRuns) ? payload.aiRuns : [],
         ...(payload.aiRunsSkipped ? { aiRunsSkipped: payload.aiRunsSkipped } : {}),
+        ...(payload.abiCheck && typeof payload.abiCheck === 'object' ? { abiCheck: payload.abiCheck } : {}),
       };
     }
   }
@@ -378,11 +387,12 @@ export class ControlPlaneClient {
     const res = await this.request('POST', `/v1/sessions/${encodeURIComponent(sessionId)}/app-actions`, {
       body: { appId, kind },
     });
-    const payload = res.body as { action?: ActionSummary };
+    const payload = res.body as { action?: ActionSummary; warning?: string };
     if (!payload?.action?.id) {
       throw new TransportError(`Malformed app-action response: ${snippet(res.text)}`, 1);
     }
-    return payload.action;
+    // ADR-0070: an install the device will run only through ARM translation is queued with a warning.
+    return typeof payload.warning === 'string' ? { ...payload.action, warning: payload.warning } : payload.action;
   }
 
   async getAction(actionId: string): Promise<ActionSummary> {

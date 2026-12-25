@@ -2896,6 +2896,7 @@ async function runAction(app, kind) {
       body: { appId: app.id, kind },
     });
     action = out.action;
+    if (out.warning) toast(`${KIND_LABEL[kind]} queued with a warning`, out.warning, 'warn');
   } catch (err) {
     toast(`${KIND_LABEL[kind]} refused`, err.message, 'bad');
     return;
@@ -5278,6 +5279,7 @@ async function queueBringupAction(b, kind) {
       method: 'POST', body: { appId: app.id, kind },
     });
     b[kind] = out.action;
+    if (out.warning) toast(`${KIND_LABEL[kind]} queued with a warning`, out.warning, 'warn');
   } catch (err) {
     b[kind] = { state: 'FAILED', error: err.message };
   }
@@ -8553,6 +8555,9 @@ async function handleFile(file) {
       `${out.app.packageName} ${out.app.versionName || ''} · ${bytes(out.app.sizeBytes)}`.replace(/\s+/g, ' '),
       'ok',
     );
+    // ADR-0070: an arm64-only build on the farm's x86_64 devices would install and crash on launch.
+    // Said at upload, where it can still be fixed by uploading the universal APK instead.
+    if (out.abiCheck?.message) toast('This build may not run here', out.abiCheck.message, 'warn');
     await refreshApps();
   } catch (e) {
     state.upload.error = e.message;

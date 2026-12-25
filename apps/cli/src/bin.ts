@@ -421,8 +421,12 @@ async function appCommand(flags: Flags, rest: string[]): Promise<number> {
   if (sub === 'upload') {
     if (!target) throw new UsageError('mfarm app upload needs a path to an .apk file.');
     if (!g.quiet) process.stderr.write(`mfarm: uploading ${target}…\n`);
-    const { app, deduplicated, aiRuns, aiRunsSkipped } = await c.uploadApp(target);
-    if (g.json) process.stdout.write(`${JSON.stringify({ app, deduplicated, aiRuns, ...(aiRunsSkipped ? { aiRunsSkipped } : {}) })}\n`);
+    const { app, deduplicated, aiRuns, aiRunsSkipped, abiCheck } = await c.uploadApp(target);
+    if (g.json) {
+      process.stdout.write(`${JSON.stringify({
+        app, deduplicated, aiRuns, ...(aiRunsSkipped ? { aiRunsSkipped } : {}), ...(abiCheck ? { abiCheck } : {}),
+      })}\n`);
+    }
     else process.stdout.write(`${app.id}\n`);
     if (!g.quiet) {
       // Said out loud because it is the difference between "my upload did nothing" and "the server
@@ -432,6 +436,9 @@ async function appCommand(flags: Flags, rest: string[]): Promise<number> {
           ? `mfarm: already in the library — ${app.packageName} ${app.versionName ?? '?'}\n`
           : `mfarm: uploaded ${app.packageName} ${app.versionName ?? '?'} (${app.sizeBytes} bytes)\n`,
       );
+      // ADR-0070: an arm64-only build on x86_64 devices installs and then crashes, so the farm says
+      // so at upload, not at the first red test.
+      if (abiCheck?.message) process.stderr.write(`mfarm: warning: ${abiCheck.message}\n`);
       // Said here because it spends money: a saved AI test listening for this package just started.
       for (const r of aiRuns) process.stderr.write(`mfarm: started AI test "${r.testName}" on this build (${r.aiRunId})\n`);
       if (aiRunsSkipped) {
@@ -468,6 +475,7 @@ async function appCommand(flags: Flags, rest: string[]): Promise<number> {
 
     let action = await c.requestAction(sessionId, target, sub);
     if (!g.quiet) process.stderr.write(`mfarm: queued ${sub} ${action.id}\n`);
+    if (!g.quiet && action.warning) process.stderr.write(`mfarm: warning: ${action.warning}\n`);
 
     const waitStartedAt = Date.now();
     if (waitSeconds > 0) {

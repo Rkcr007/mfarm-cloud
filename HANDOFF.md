@@ -1826,7 +1826,9 @@ device is covered by the same URL. Caught by a test, not by review.
       Nothing found on the device can execute an ARM ELF.
 
     The likely truth is that an arm64-only APK installs cleanly and then dies at
-    `System.loadLibrary` — a mystery failure moved later rather than removed. **Settle it with a
+    `System.loadLibrary` — a mystery failure moved later rather than removed.
+    **SETTLED 2026-12-25 (D128, ADR-0070): it does exactly that** — `UnsatisfiedLinkError … EM_AARCH64
+    (183) instead of EM_X86_64 (62)`. The preflight now refuses it by what the device executes. **Settle it with a
     real arm64-only APK**; the sample on the box (`~/bitbar-sample-app.apk`) is pure bytecode and
     cannot answer it. If it is confirmed, the honest fix is a runtime-capability check, not an
     install-time one, and the preflight's message should say "installs but will not run".
@@ -6643,3 +6645,16 @@ when the feature is broken. See issues 37 and 38.
       (or a host); API key and enrollment revokes are scoped by org; device forget checks visibility
       through RLS first. Nothing else found.
     - Tests: eight in `account.test.ts`; seven fail on the old route. A live attempt was not run.
+
+213. **AN ARM-ONLY BUILD IS REFUSED BY NAME.** 2026-12-25. ADR-0070, D128, migration 094.
+    - Measured on the lab: two probe APKs differing only in one native library. The arm64-only one
+      installed (`primaryCpuAbi=arm64-v8a`) and crashed at `System.loadLibrary` with `EM_AARCH64 (183)
+      instead of EM_X86_64 (62)`; the x86_64 one printed `native answer=42`. The image has
+      `ro.dalvik.vm.native.bridge=0`. HANDOFF issue 34 is settled.
+    - The worker reports `nativeAbis` (from `ro.product.cpu.abi`) and `abiBridge` beside `abis`
+      (`workers/agent/src/abi.ts`); stored in `devices.native_abis`, `devices.abi_bridge`.
+    - One preflight (`installAbiVerdict`) for the console/CLI install and the hub's `mfarm:appId`,
+      which had none: `abi_not_executable` names the fix; a bridge is allowed with a warning.
+    - The upload returns `abiCheck`; the CLI warns on stderr, the console toasts.
+    - Not done: ARM translation on the image (rejected for now, ADR-0070 §4); the arm64 host is
+      written down as the path, `/dev/kvm` on a GCP Arm shape unchecked.

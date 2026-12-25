@@ -796,6 +796,50 @@ describe('device profiles', () => {
     assert.deepEqual(d.info.abis, ['x86_64', 'arm64-v8a']);
   });
 
+  test('D128: the farm image ACCEPTS arm64-v8a and EXECUTES only x86_64, and says so', async () => {
+    // The lab's real answers, 2026-12-25 (AOSP 17, build 17087704): abilist lists arm64-v8a, the
+    // primary ABI is x86_64, and the native bridge is `0`. An arm64-only probe APK installed and
+    // died with `UnsatisfiedLinkError … EM_AARCH64 (183) instead of EM_X86_64 (62)`.
+    await answer('cvd', 'fleet', '[]');
+    await answer('cvd', 'create', 'group:cvd_1|instance(s):1');
+    await answerProp('adb', 'ro.product.cpu.abilist', 'x86_64,arm64-v8a');
+    await answerProp('adb', 'ro.product.cpu.abi', 'x86_64');
+    await answerProp('adb', 'ro.dalvik.vm.native.bridge', '0');
+
+    const d = device();
+    await d.start();
+    assert.deepEqual(d.info.abis, ['x86_64', 'arm64-v8a'], 'the accepted list is unchanged');
+    assert.deepEqual(d.info.nativeAbis, ['x86_64']);
+    assert.equal(d.info.abiBridge, null, '`0` is Android\'s own spelling of "no bridge"');
+  });
+
+  test('an image with an ARM translator names it', async () => {
+    await answer('cvd', 'fleet', '[]');
+    await answer('cvd', 'create', 'group:cvd_1|instance(s):1');
+    await answerProp('adb', 'ro.product.cpu.abilist', 'x86_64,x86,arm64-v8a,armeabi-v7a');
+    await answerProp('adb', 'ro.product.cpu.abi', 'x86_64');
+    await answerProp('adb', 'ro.dalvik.vm.native.bridge', 'libndk_translation.so');
+
+    const d = device();
+    await d.start();
+    assert.deepEqual(d.info.nativeAbis, ['x86_64', 'x86']);
+    assert.equal(d.info.abiBridge, 'libndk_translation.so');
+  });
+
+  test('an unread bridge publishes no native list, since "no translation" refuses installs', async () => {
+    await answer('cvd', 'fleet', '[]');
+    await answer('cvd', 'create', 'group:cvd_1|instance(s):1');
+    await answerProp('adb', 'ro.product.cpu.abilist', 'x86_64,arm64-v8a');
+    await answerProp('adb', 'ro.product.cpu.abi', 'x86_64');
+    await failsProp('adb', 'ro.dalvik.vm.native.bridge', 'device offline');
+
+    const d = device();
+    await d.start();
+    assert.deepEqual(d.info.abis, ['x86_64', 'arm64-v8a']);
+    assert.equal(d.info.nativeAbis, undefined);
+    assert.equal(d.info.abiBridge, undefined);
+  });
+
   test('a device that cannot answer getprop claims no ABIs rather than none', async () => {
     // undefined and [] are read differently downstream: "nobody looked" blocks no install, while
     // "executes nothing" would block every one of them.

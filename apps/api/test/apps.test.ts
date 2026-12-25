@@ -35,7 +35,7 @@ import { buildServer } from '../src/http/server.ts';
 import { withSystem, withTenant, closePools } from '../src/db.ts';
 import { createApiKey, generateWorkerToken } from '../src/auth.ts';
 import { reap } from '../src/allocator.ts';
-import { abiMismatchReason, ApkParseError, parseManifest, readApkMetadata } from '../src/apk.ts';
+import { abiMismatchReason, abiVerdict, fleetAbiCheck, ApkParseError, parseManifest, readApkMetadata } from '../src/apk.ts';
 import { AppStore } from '../src/appstore.ts';
 import { buildApk, buildArsc, buildManifest, buildNonApkZip, buildZip } from './fixtures/apk.ts';
 
@@ -276,6 +276,60 @@ describe('ABI preflight', () => {
       abiMismatchReason({ abis: ['arm64-v8a'] }, { abis: ['arm64-v8a', 'armeabi-v7a'], model: 'Pixel 8' }),
       null,
     );
+  });
+});
+
+/**
+ * D128 (ADR-0070): ACCEPTED is not EXECUTED. The farm's x86_64 Cuttlefish lists arm64-v8a, has no
+ * native bridge, and an arm64-only APK installed there and crashed at System.loadLibrary.
+ */
+describe('ABI preflight judges what a device executes', () => {
+  const FARM = { abis: ['x86_64', 'arm64-v8a'], nativeAbis: ['x86_64'], abiBridge: null, model: 'MFARM X1' };
+
+  test('an arm64-only build on the farm image is refused as not executable, not as uninstallable', () => {
+    const v = abiVerdict({ abis: ['arm64-v8a'] }, FARM);
+    assert.equal(v.verdict, 'refuse');
+    assert.ok(v.verdict === 'refuse');
+    assert.equal(v.code, 'abi_not_executable');
+    assert.match(v.reason, /would install it/);
+    assert.match(v.reason, /UnsatisfiedLinkError/);
+    assert.match(v.reason, /x86_64/);
+    // The old function, which only knew the accepted list, waved this through. It must not now.
+    assert.ok(abiMismatchReason({ abis: ['arm64-v8a'] }, FARM));
+  });
+
+  test('a universal build runs natively', () => {
+    assert.deepEqual(abiVerdict({ abis: ['arm64-v8a', 'x86_64'] }, FARM), { verdict: 'ok' });
+  });
+
+  test('with a translator it is allowed, and the warning names it', () => {
+    const v = abiVerdict({ abis: ['arm64-v8a'] }, { ...FARM, abiBridge: 'libndk_translation.so' });
+    assert.equal(v.verdict, 'translated');
+    assert.ok(v.verdict === 'translated');
+    assert.match(v.reason, /libndk_translation\.so/);
+  });
+
+  test('a worker that does not report the native list keeps the old answer', () => {
+    assert.deepEqual(abiVerdict({ abis: ['arm64-v8a'] }, { abis: FARM.abis, model: 'old' }), { verdict: 'ok' });
+  });
+
+  test('a build the device does not even accept is still abi_mismatch', () => {
+    const v = abiVerdict({ abis: ['riscv64'] }, FARM);
+    assert.ok(v.verdict === 'refuse');
+    assert.equal(v.code, 'abi_mismatch');
+  });
+
+  test('the upload says how much of the farm can run a build', () => {
+    const PHONE = { abis: ['arm64-v8a', 'armeabi-v7a'], nativeAbis: ['arm64-v8a', 'armeabi-v7a'], abiBridge: null, model: 'OnePlus' };
+    const none = fleetAbiCheck({ abis: ['arm64-v8a'] }, [FARM, FARM]);
+    assert.deepEqual({ ...none, message: undefined }, { runnable: 0, translated: 0, refused: 2, message: undefined });
+    assert.match(none!.message!, /None of the farm's 2 devices/);
+    const some = fleetAbiCheck({ abis: ['arm64-v8a'] }, [FARM, PHONE]);
+    assert.equal(some!.runnable, 1);
+    assert.match(some!.message!, /Only 1 of the farm's 2 devices/);
+    assert.equal(fleetAbiCheck({ abis: ['arm64-v8a', 'x86_64'] }, [FARM])!.message, null);
+    assert.equal(fleetAbiCheck({ abis: [] }, [FARM]), null, 'no native code, nothing to say');
+    assert.equal(fleetAbiCheck({ abis: ['arm64-v8a'] }, [{ abis: null }]), null, 'nobody reported, nothing to say');
   });
 });
 
@@ -595,6 +649,48 @@ describe('install', () => {
     } finally {
       await withSystem((c) => c.query('DELETE FROM sessions WHERE device_id = $1', [dumb]));
       await withSystem((c) => c.query('DELETE FROM devices WHERE id = $1', [dumb]));
+    }
+  });
+
+  test('D128: an arm64-only build is refused on a device that cannot execute it, and the upload said so', async () => {
+    await clearFleet();
+    await withSystem((c) => c.query(
+      `UPDATE devices SET abis = '["x86_64","arm64-v8a"]', native_abis = '["x86_64"]', abi_bridge = NULL
+        WHERE region = $1`, [REGION]));
+    try {
+      const up = await uploadApk(keyA, buildApk({ packageName: 'dev.mfarm.armonly', abis: ['arm64-v8a'] }));
+      assert.ok(up.statusCode === 201 || up.statusCode === 200, up.body);
+      const check = up.json().abiCheck;
+      assert.ok(check, 'the upload answers whether the farm can run it');
+      // At least this file's two devices refuse it. Counted with room, not exactly: the farm-wide
+      // device list is shared with every other fixture in the database (an equality on a shared
+      // total is the flake DEFECTS.md's suite-health section records).
+      assert.ok(check.refused >= 2, JSON.stringify(check));
+      assert.match(check.message, /can run this build/);
+      const armId = up.json().app.id as string;
+      assert.ok((await app.inject({ method: 'GET', url: `/v1/apps/${armId}`, headers: auth(keyA) }))
+        .json().abiCheck.refused >= 2, 'and so does the build\'s own page');
+
+      const { sessionId } = await liveSession(keyA, deviceA);
+      const res = await app.inject({
+        method: 'POST', url: `/v1/sessions/${sessionId}/app-actions`, headers: auth(keyA), payload: { appId: armId },
+      });
+      assert.equal(res.statusCode, 409, res.body);
+      assert.equal(res.json().error.code, 'abi_not_executable');
+      assert.match(res.json().error.message, /UnsatisfiedLinkError/);
+      const beat = await app.inject({ method: 'POST', url: '/v1/workers/heartbeat', headers: auth(workerA) });
+      assert.deepEqual(beat.json().actions, [], 'nothing reaches the worker');
+
+      // With a translator behind the list, the same install is queued and carries the warning.
+      await withSystem((c) => c.query(`UPDATE devices SET abi_bridge = 'libndk_translation.so' WHERE id = $1`, [deviceA]));
+      const ok = await app.inject({
+        method: 'POST', url: `/v1/sessions/${sessionId}/app-actions`, headers: auth(keyA), payload: { appId: armId },
+      });
+      assert.equal(ok.statusCode, 202, ok.body);
+      assert.match(ok.json().warning, /ARM translation/);
+    } finally {
+      await withSystem((c) => c.query(
+        'UPDATE devices SET abis = NULL, native_abis = NULL, abi_bridge = NULL WHERE region = $1', [REGION]));
     }
   });
 

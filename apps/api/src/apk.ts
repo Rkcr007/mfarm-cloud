@@ -697,14 +697,118 @@ export async function readApkMetadata(apkPath: string): Promise<ApkMetadata> {
  */
 export function abiMismatchReason(
   apk: Pick<ApkMetadata, 'abis'>,
-  device: { abis?: string[] | null; model?: string | null },
+  device: DeviceAbiFacts,
 ): string | null {
-  const deviceAbis = device.abis ?? [];
-  if (apk.abis.length === 0 || deviceAbis.length === 0) return null;
-  if (apk.abis.some((a) => deviceAbis.includes(a))) return null;
-  // Names the device's model as well as its ABIs, because on a profiled device the model is exactly
-  // what made the reader expect this to work.
-  return `This build ships native code for ${apk.abis.join(', ')} only. `
-    + `${device.model || 'This device'} executes ${deviceAbis.join(', ')}, so Android will refuse to install it. `
-    + 'Upload a build that includes one of the device ABIs, or run it on a device with a matching architecture.';
+  const v = abiVerdict(apk, device);
+  return v.verdict === 'refuse' ? v.reason : null;
+}
+
+/** What a device says about the code it runs — `devices.abis`, `native_abis`, `abi_bridge`. */
+export interface DeviceAbiFacts {
+  /** What PackageManager ACCEPTS (`ro.product.cpu.abilist`). */
+  abis?: string[] | null;
+  /**
+   * What the CPU EXECUTES without translation (D128, ADR-0070). Null from a worker that predates
+   * it, which keeps the old behaviour: judge by `abis` alone.
+   */
+  nativeAbis?: string[] | null;
+  /** The native bridge the guest loads for the rest (`ro.dalvik.vm.native.bridge`), or null. */
+  abiBridge?: string | null;
+  model?: string | null;
+}
+
+export type AbiVerdict =
+  | { verdict: 'ok' }
+  /** It runs, but through a translator: slower, and some apps notice and refuse. */
+  | { verdict: 'translated'; reason: string }
+  | { verdict: 'refuse'; code: 'abi_mismatch' | 'abi_not_executable'; reason: string };
+
+/**
+ * Whether a build's native code can run on a device, and how (D128, ADR-0070).
+ *
+ * THE GAP THIS CLOSES. `ro.product.cpu.abilist` on the farm's x86_64 Cuttlefish image reads
+ * `x86_64,arm64-v8a`, so PackageManager ACCEPTS an arm64-only APK. Nothing behind that list can
+ * run it: `ro.dalvik.vm.native.bridge` is `0`. Measured on the lab 2026-12-25 with an APK whose
+ * only native library is an AArch64 ELF: `adb install` said Success, `primaryCpuAbi=arm64-v8a`, and
+ * the app died on launch with `UnsatisfiedLinkError: … is for EM_AARCH64 (183) instead of
+ * EM_X86_64 (62)`. The old preflight compared against the accepted list only, so it allowed it.
+ *
+ * The accepted list still decides `abi_mismatch` (Android will refuse the install outright). The
+ * native list decides whether an accepted build will RUN: native → ok; translated by a bridge →
+ * allowed with a warning; neither → `abi_not_executable`.
+ *
+ * BOTH UNKNOWNS STILL MEAN "ALLOW": no native code, or a device that never reported its ABIs.
+ */
+export function abiVerdict(apk: Pick<ApkMetadata, 'abis'>, device: DeviceAbiFacts): AbiVerdict {
+  const accepted = device.abis ?? [];
+  if (apk.abis.length === 0 || accepted.length === 0) return { verdict: 'ok' };
+  const who = device.model || 'This device';
+  const only = `This build ships native code for ${apk.abis.join(', ')} only.`;
+  if (!apk.abis.some((a) => accepted.includes(a))) {
+    // Names the device's model as well as its ABIs, because on a profiled device the model is
+    // exactly what made the reader expect this to work.
+    return {
+      verdict: 'refuse', code: 'abi_mismatch',
+      reason: `${only} ${who} executes ${accepted.join(', ')}, so Android will refuse to install it. `
+        + 'Upload a build that includes one of the device ABIs, or run it on a device with a matching architecture.',
+    };
+  }
+  const native = device.nativeAbis ?? [];
+  if (native.length === 0 || apk.abis.some((a) => native.includes(a))) return { verdict: 'ok' };
+  if (device.abiBridge) {
+    return {
+      verdict: 'translated',
+      reason: `${only} ${who} executes ${native.join(', ')} natively and runs it through ARM translation `
+        + `(${device.abiBridge}): expect it to be slower, and an app that checks its CPU may refuse to run.`,
+    };
+  }
+  return {
+    verdict: 'refuse', code: 'abi_not_executable',
+    reason: `${only} ${who} executes ${native.join(', ')} and has no ARM translation, so Android would install it `
+      + 'and the app would crash the moment it loads its native library (UnsatisfiedLinkError). '
+      + `Upload a build that also includes ${native[0]} (a universal APK, or add it to abiFilters), `
+      + 'or run it on a physical arm64 device.',
+  };
+}
+
+/** What `abiCheck` on an upload says: how many of the farm's devices can run this build. */
+export interface FleetAbiCheck {
+  runnable: number;
+  translated: number;
+  refused: number;
+  /** One sentence for a person, or null when every device that reported its ABIs runs it natively. */
+  message: string | null;
+}
+
+/**
+ * The upload-time answer to "can the farm run this?", over the devices the org can see (ADR-0070).
+ *
+ * Null when the build has no native code or no device has reported its ABIs, since then there is
+ * nothing to say. Counted per device rather than per model so "1 of 3" is a real number.
+ */
+export function fleetAbiCheck(apk: Pick<ApkMetadata, 'abis'>, devices: DeviceAbiFacts[]): FleetAbiCheck | null {
+  if (apk.abis.length === 0) return null;
+  const known = devices.filter((d) => (d.abis ?? []).length > 0);
+  if (known.length === 0) return null;
+  let runnable = 0, translated = 0, refused = 0;
+  let firstRefusal: string | null = null;
+  for (const d of known) {
+    const v = abiVerdict(apk, d);
+    if (v.verdict === 'ok') runnable++;
+    else if (v.verdict === 'translated') translated++;
+    else { refused++; firstRefusal ??= v.reason; }
+  }
+  const n = known.length;
+  const devicesWord = (k: number) => `${k} device${k === 1 ? '' : 's'}`;
+  let message: string | null = null;
+  if (refused === n) {
+    message = `None of the farm's ${devicesWord(n)} can run this build. ${firstRefusal}`;
+  } else if (refused > 0) {
+    message = `Only ${runnable + translated} of the farm's ${devicesWord(n)} can run this build; `
+      + `an install on the others is refused. ${firstRefusal}`;
+  } else if (translated > 0) {
+    message = `${translated} of the farm's ${devicesWord(n)} run${translated === 1 ? 's' : ''} this build `
+      + 'through ARM translation, which is slower.';
+  }
+  return { runnable, translated, refused, message };
 }

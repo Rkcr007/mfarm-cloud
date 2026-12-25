@@ -538,6 +538,14 @@ Three rules the hook keeps:
 still lists only its *failures* as test rows. Every passing test's name is now written down and
 rendered nowhere. That is the next slice, not this one.
 
+### 4.10 Which builds can run where — BUILT (2026-12-25, ADR-0070)
+
+The virtual devices are x86_64. Their image ACCEPTS arm64-v8a and cannot run it, so an arm64-only
+build used to install and crash on launch (D128). Both install doors (`mfarm app install` /
+`POST /v1/sessions/:id/app-actions` and `mfarm:appId`) now refuse it with `abi_not_executable`, and
+`mfarm app upload` warns at upload with how many of the farm's devices can run it. Upload a universal
+APK, or add `x86_64` to `abiFilters`, to run on the virtual devices.
+
 ## 5. Other capabilities worth having
 
 | capability | why |
