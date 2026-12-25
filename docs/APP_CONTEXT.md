@@ -33,8 +33,8 @@ running the agent. The bet is physical-device-like testing at virtual-device eco
 
 | | how | verified |
 |---|---|---|
-| **WebDriver hub** | `https://farm.mfarm.dev/wd/hub` — one URL, an API key, two capabilities | 30/30 contract checks on real devices; a Python suite and a WebdriverIO suite both green |
-| **The console** | `https://farm.mfarm.dev` — pick a device, watch it boot, tap it, install a build, read the log, release it | driven by hand today: allocate → install → launch → tap → release |
+| **WebDriver hub** | `https://farm.mfarm.app/wd/hub` — one URL, an API key, two capabilities | 30/30 contract checks on real devices; a Python suite and a WebdriverIO suite both green |
+| **The console** | `https://farm.mfarm.app` — pick a device, watch it boot, tap it, install a build, read the log, release it | driven by hand today: allocate → install → launch → tap → release |
 | **The CLI / CI** | `npx @mfarm/cli`, plus a GitHub Action (`action.yml`) | published to npm; exit codes classified pass / test-failure / infra-failure |
 
 ---
@@ -266,7 +266,7 @@ measuring nothing, which is why the first line is first.
 
 ## 8. How this project finds bugs, and why that matters to a reader
 
-**One hundred and thirty defects are recorded. Almost none were found by the test suite.** They were found by
+**One hundred and thirty-one defects are recorded. Almost none were found by the test suite.** They were found by
 using the product. The suite was 2,523 tests on 2026-10-09 and it catches different things — it caught two security
 regressions this month — but the pattern is consistent enough to be worth stating plainly to anybody
 evaluating this code:

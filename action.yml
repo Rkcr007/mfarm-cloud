@@ -1,7 +1,8 @@
 name: 'MFARM Cloud'
 description: >-
-  Allocate a real mobile device from the MFARM cloud, run your existing test command against it,
-  and release the device on every exit path.
+  Allocate an Android device from an MFARM farm (a Cuttlefish virtual device, or a physical phone
+  an agent shares), run your existing test command against it, and release the device on every
+  exit path.
 author: 'MFARM'
 
 branding:
@@ -11,7 +12,8 @@ branding:
 # ---------------------------------------------------------------------------------------------
 # Inputs mirror the frozen `mfarm` CLI contract one-for-one. Nothing here invents a flag: every
 # input maps to a documented option of `mfarm run`, and the defaults are deliberately LEFT EMPTY
-# where the CLI already has one, so the CLI stays the single source of truth for defaults.
+# where the CLI already has one, so the CLI stays the single source of truth for defaults. The one
+# exception is `api-url`; the reason is beside it.
 # ---------------------------------------------------------------------------------------------
 inputs:
   api-key:
@@ -45,9 +47,17 @@ inputs:
     default: ''
   api-url:
     description: >-
-      Control plane base URL (maps to `--api`). Empty uses the CLI default of https://api.mfarm.dev.
+      Control plane base URL (maps to `--api`). Defaults to the MFARM farm, https://farm.mfarm.app,
+      which serves the API, the WebDriver hub and the console from one origin. Point it at your own
+      control plane if you self-host. Setting it to the empty string omits the flag and leaves the
+      choice to the pinned CLI's built-in default.
     required: false
-    default: ''
+    # NOT empty, unlike the other defaults, and on purpose. The pinned CLI below is 0.1.0, whose
+    # built-in default is https://api.mfarm.dev: a domain that died with the first project on
+    # 2026-11-16 (D131). Leaving this empty would hand every caller that dead default for as long
+    # as the pin stays on 0.1.0. 0.2.1 carries the right default; once it is published and pinned,
+    # this can go back to '' if the CLI is to stay the single source of truth again.
+    default: 'https://farm.mfarm.app'
   command:
     description: >-
       The test command to run against the allocated device. Runs as the CLI's child process with

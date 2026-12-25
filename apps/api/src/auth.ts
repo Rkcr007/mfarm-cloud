@@ -97,7 +97,7 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 /**
  * The mfarm session id a WebDriver URL is carrying, if it is carrying one.
  *
- * `https://<api-key>:<session-id>@hub.mfarm.dev/wd/hub` — the key in the username half, the session
+ * `https://<api-key>:<session-id>@farm.mfarm.app/wd/hub` — the key in the username half, the session
  * to bind to in the password half. It looks like an odd place to put it, and it is the only place
  * that works: a WebDriver client is handed exactly one string and offers no other hook, the path is
  * fixed by the protocol, and a query string does not survive the naive `base + '/session'`

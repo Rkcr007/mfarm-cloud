@@ -59,7 +59,7 @@ jobs:
         env:
           MFARM_API_KEY: ${{ secrets.MFARM_API_KEY }}
         run: |
-          curl -sSf -X POST "https://farm.mfarm.dev/v1/apps?filename=app.apk" \
+          curl -sSf -X POST "https://farm.mfarm.app/v1/apps?filename=app.apk" \
             -H "authorization: Bearer $MFARM_API_KEY" \
             -H "content-type: application/vnd.android.package-archive" \
             --data-binary @app/build/outputs/apk/debug/app-debug.apk \
@@ -70,7 +70,7 @@ jobs:
         working-directory: examples/medishop-suite
         env:
           MFARM_API_KEY: ${{ secrets.MFARM_API_KEY }}
-          MFARM_HUB: https://farm.mfarm.dev
+          MFARM_HUB: https://farm.mfarm.app
           MFARM_REGION: lab
           # The exact build this commit produced. A nightly that wants "whatever was built last"
           # uses `com.example.app@latest` instead; either way the session records which build ran.

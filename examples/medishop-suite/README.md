@@ -12,7 +12,7 @@ point is that it looks like your repo, not like part of this one.
 npm install
 
 MFARM_API_KEY=mfk_…                                    # console → Settings → API keys
-MFARM_HUB=https://farm.mfarm.dev                       # your farm
+MFARM_HUB=https://farm.mfarm.app                       # your farm
 MFARM_REGION=lab
 MEDISHOP_APP_ID=com.way2automation.medishop@latest     # a build in the farm's app library
 MFARM_RUN_ID=$(date +%s)                               # optional — groups the eight into one run

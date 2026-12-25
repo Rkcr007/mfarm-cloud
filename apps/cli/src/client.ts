@@ -497,7 +497,7 @@ export function webdriverCredential(apiKey: string): string {
  *
  * This single string is the migration story: an Appium suite reads it, changes nothing else, and
  * runs on the cloud. Any path on the configured API base is dropped, because the hub is mounted at
- * the origin and a base of `https://api.mfarm.dev/v1` must not produce `/v1/wd/hub`.
+ * the origin and a base of `https://farm.mfarm.app/v1` must not produce `/v1/wd/hub`.
  *
  * `sessionId` goes in the password half, and it is what stops `mfarm run` from paying twice.
  * Without it the hub has no way to know a session already exists, so it allocates its own from the

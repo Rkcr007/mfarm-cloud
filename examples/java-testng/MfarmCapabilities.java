@@ -40,7 +40,7 @@ public final class MfarmCapabilities {
    * The hub. Nothing else about the URL matters — no `mobile-hub` versus `hub` split, no separate
    * REST host. The same origin serves the console, the WebDriver hub and the API.
    */
-  private static final String HUB = System.getenv().getOrDefault("MFARM_HUB", "https://farm.mfarm.dev");
+  private static final String HUB = System.getenv().getOrDefault("MFARM_HUB", "https://farm.mfarm.app");
 
   /**
    * The credential, AS THE BASIC USERNAME with an empty password half.
@@ -48,7 +48,7 @@ public final class MfarmCapabilities {
    * From the environment, never from a committed properties file. That is the one habit worth
    * changing on the way in: a key in `config.properties` is a key in the git history, and the
    * masking step a CI job runs to keep it out of logs is a mitigation for a problem that need not
-   * exist. `https://<key>@farm.mfarm.dev/wd/hub` produces exactly this and is equivalent.
+   * exist. `https://<key>@farm.mfarm.app/wd/hub` produces exactly this and is equivalent.
    */
   private static final String KEY = System.getenv("MFARM_API_KEY");
 

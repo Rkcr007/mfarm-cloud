@@ -23,7 +23,7 @@ import { remote } from 'webdriverio';
  * so `withDevice` below always releases, on every path.
  */
 
-const HUB = new URL(process.env.MFARM_HUB ?? 'https://farm.mfarm.dev');
+const HUB = new URL(process.env.MFARM_HUB ?? 'https://farm.mfarm.app');
 const KEY = process.env.MFARM_API_KEY;
 const REGION = process.env.MFARM_REGION ?? 'lab';
 /** A build in the farm's app library: an id, `com.example.app@1.4.2`, or `com.example.app@latest`. */

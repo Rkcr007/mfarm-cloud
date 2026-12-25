@@ -60,7 +60,7 @@ const KVM = () => {
 
 describe('mfarm_is_device_host', () => {
   test('a box with kvm pointed at a remote control plane is a device host', () => {
-    assert.equal(isDeviceHost(deployDir({ controlPlaneUrl: 'https://farm.mfarm.dev' }), KVM()), true);
+    assert.equal(isDeviceHost(deployDir({ controlPlaneUrl: 'https://farm.mfarm.app' }), KVM()), true);
   });
 
   /**
@@ -68,7 +68,7 @@ describe('mfarm_is_device_host', () => {
    * reads "has deploy state, therefore control plane" says no here and is wrong.
    */
   test('and still is when it also has an api_key, which the real lab does', () => {
-    const d = deployDir({ controlPlaneUrl: 'https://farm.mfarm.dev', apiKey: true });
+    const d = deployDir({ controlPlaneUrl: 'https://farm.mfarm.app', apiKey: true });
     assert.equal(isDeviceHost(d, KVM()), true,
       'deploy state does not make a box a control plane — mfarm-lab has had api_key since 2026-08-18');
   });
@@ -79,7 +79,7 @@ describe('mfarm_is_device_host', () => {
   });
 
   test('no kvm means no devices, whatever the url says', () => {
-    assert.equal(isDeviceHost(deployDir({ controlPlaneUrl: 'https://farm.mfarm.dev' }),
+    assert.equal(isDeviceHost(deployDir({ controlPlaneUrl: 'https://farm.mfarm.app' }),
       '/definitely/no/such/kvm'), false);
   });
 
@@ -97,7 +97,7 @@ describe('install-autodeploy-service.sh', () => {
       cpSync(join(SRC, 'deploy', f), join(root, 'deploy', f));
     }
     mkdirSync(join(root, 'deploy', '.state'), { recursive: true });
-    writeFileSync(join(root, 'deploy', '.state', 'worker.env'), 'CONTROL_PLANE_URL=https://farm.mfarm.dev\n');
+    writeFileSync(join(root, 'deploy', '.state', 'worker.env'), 'CONTROL_PLANE_URL=https://farm.mfarm.app\n');
     writeFileSync(join(root, 'deploy', '.state', 'api_key'), 'k');
     execFileSync('chmod', ['+x', join(root, 'deploy', 'install-autodeploy-service.sh')]);
     return root;

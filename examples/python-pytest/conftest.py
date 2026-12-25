@@ -24,7 +24,7 @@ from appium import webdriver
 from appium.options.android import UiAutomator2Options
 from appium.webdriver.appium_connection import AppiumConnection
 
-HUB = os.environ.get("MFARM_HUB", "https://farm.mfarm.dev") + "/wd/hub"
+HUB = os.environ.get("MFARM_HUB", "https://farm.mfarm.app") + "/wd/hub"
 KEY = os.environ.get("MFARM_API_KEY")
 REGION = os.environ.get("MFARM_REGION", "lab")
 APP_ID = os.environ.get("MFARM_APP_ID", "com.way2automation.medishop@latest")

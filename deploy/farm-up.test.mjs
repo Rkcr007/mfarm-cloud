@@ -76,18 +76,18 @@ describe('a device host is the machine whose control plane is somewhere else', (
   });
 
   test('a control plane has no /dev/kvm, whatever any file says', () => {
-    const dir = deployDir({ workerEnv: 'CONTROL_PLANE_URL=https://farm.mfarm.dev\n' });
+    const dir = deployDir({ workerEnv: 'CONTROL_PLANE_URL=https://farm.mfarm.app\n' });
     assert.equal(isDeviceHost(dir, { kvm: false }), false);
   });
 
   test('an exported CONTROL_PLANE_URL overrides the file, so a human can force it from a shell', () => {
     const dir = deployDir({ workerEnv: 'CONTROL_PLANE_URL=http://127.0.0.1:3000\n' });
-    assert.equal(isDeviceHost(dir, { exported: 'https://farm.mfarm.dev' }), true);
+    assert.equal(isDeviceHost(dir, { exported: 'https://farm.mfarm.app' }), true);
   });
 
   test('a repeated key resolves the way systemd EnvironmentFile resolves it — last wins', () => {
     const dir = deployDir({
-      workerEnv: 'CONTROL_PLANE_URL=http://127.0.0.1:3000\nCONTROL_PLANE_URL=https://farm.mfarm.dev\n',
+      workerEnv: 'CONTROL_PLANE_URL=http://127.0.0.1:3000\nCONTROL_PLANE_URL=https://farm.mfarm.app\n',
     });
     assert.equal(isDeviceHost(dir), true);
   });

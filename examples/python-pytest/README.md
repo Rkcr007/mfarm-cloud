@@ -24,7 +24,7 @@ own agent. There is no instrumentation door in this farm — `/wd/hub` is the on
 ## Running it
 
 ```bash
-export MFARM_HUB=https://farm.mfarm.dev
+export MFARM_HUB=https://farm.mfarm.app
 export MFARM_API_KEY=mfk_…                            # console → Settings → API keys
 export MFARM_APP_ID=com.way2automation.medishop@latest
 pip install -r requirements.txt

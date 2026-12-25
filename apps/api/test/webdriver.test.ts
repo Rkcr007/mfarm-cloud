@@ -934,7 +934,7 @@ describe('credentials', () => {
   test('the key can travel in the URL as Basic credentials', async () => {
     await clearFleet();
     await seedDevices(1);
-    // https://<key>@hub.mfarm.dev/wd/hub — this is what makes the migration one URL rather than one
+    // https://<key>@farm.mfarm.app/wd/hub — this is what makes the migration one URL rather than one
     // URL plus a client-library change to inject a header.
     const basic = Buffer.from(`${keyA}:`).toString('base64');
     const r = await app.inject({

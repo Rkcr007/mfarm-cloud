@@ -109,10 +109,10 @@ const REMEDIATION = 'An address moved';
 
 test('both addresses matching their names is reported as a match, with no drift', () => {
   const f = farm({
-    publicHost: 'farm.mfarm.dev',
-    turnHost: 'turn.mfarm.dev',
+    publicHost: 'farm.mfarm.app',
+    turnHost: 'turn.mfarm.app',
     addresses: { 'mfarm-cp': '34.100.138.213', 'mfarm-lab': '34.100.159.34' },
-    dns: { 'farm.mfarm.dev': '34.100.138.213', 'turn.mfarm.dev': '34.100.138.213' },
+    dns: { 'farm.mfarm.app': '34.100.138.213', 'turn.mfarm.app': '34.100.138.213' },
   });
   try {
     const out = f.run();
@@ -120,8 +120,8 @@ test('both addresses matching their names is reported as a match, with no drift'
     // addresses correct, and the old check called it DRIFT twice.
     assert.doesNotMatch(out, /DRIFT/, 'correct addresses must not be reported as drift');
     assert.doesNotMatch(out, new RegExp(REMEDIATION));
-    assert.match(out, /relay host \(mfarm-cp\) is 34\.100\.138\.213, matching turn\.mfarm\.dev/);
-    assert.match(out, /control plane is 34\.100\.138\.213, matching farm\.mfarm\.dev/);
+    assert.match(out, /relay host \(mfarm-cp\) is 34\.100\.138\.213, matching turn\.mfarm\.app/);
+    assert.match(out, /control plane is 34\.100\.138\.213, matching farm\.mfarm\.app/);
   } finally { f.cleanup(); }
 });
 
@@ -135,10 +135,10 @@ test('both addresses matching their names is reported as a match, with no drift'
  */
 test('every ssh goes through the IAP tunnel, so port 22 need not be open to the internet', () => {
   const f = farm({
-    publicHost: 'farm.mfarm.dev',
-    turnHost: 'turn.mfarm.dev',
+    publicHost: 'farm.mfarm.app',
+    turnHost: 'turn.mfarm.app',
     addresses: { 'mfarm-cp': '34.100.138.213', 'mfarm-lab': '34.100.159.34' },
-    dns: { 'farm.mfarm.dev': '34.100.138.213', 'turn.mfarm.dev': '34.100.138.213' },
+    dns: { 'farm.mfarm.app': '34.100.138.213', 'turn.mfarm.app': '34.100.138.213' },
   });
   try {
     f.run();
@@ -155,31 +155,31 @@ test('every ssh goes through the IAP tunnel, so port 22 need not be open to the 
 
 /**
  * THE RELAY MOVED AND ITS NAME DID NOT (ADR-0047). The relay runs on the control plane now; a
- * `turn.mfarm.dev` still pointing at the device host's old address hands every browser a relay that
+ * `turn.mfarm.app` still pointing at the device host's old address hands every browser a relay that
  * is not there — the D67 failure, from the other side. Exactly the drift this check exists for.
  */
 test('a relay whose name still points at its old host is reported as drift, with the remediation', () => {
   const f = farm({
-    publicHost: 'farm.mfarm.dev',
-    turnHost: 'turn.mfarm.dev',
+    publicHost: 'farm.mfarm.app',
+    turnHost: 'turn.mfarm.app',
     addresses: { 'mfarm-cp': '34.100.138.213', 'mfarm-lab': '34.100.159.34' },
-    dns: { 'farm.mfarm.dev': '34.100.138.213', 'turn.mfarm.dev': '34.100.159.34' },
+    dns: { 'farm.mfarm.app': '34.100.138.213', 'turn.mfarm.app': '34.100.159.34' },
   });
   try {
     const out = f.run();
-    assert.match(out, /DRIFT: relay host \(mfarm-cp\) is 34\.100\.138\.213 but turn\.mfarm\.dev resolves to 34\.100\.159\.34/);
+    assert.match(out, /DRIFT: relay host \(mfarm-cp\) is 34\.100\.138\.213 but turn\.mfarm\.app resolves to 34\.100\.159\.34/);
     assert.match(out, new RegExp(REMEDIATION));
     // The half that did NOT move must still read as fine, or the operator cannot tell which to fix.
-    assert.match(out, /control plane is 34\.100\.138\.213, matching farm\.mfarm\.dev/);
+    assert.match(out, /control plane is 34\.100\.138\.213, matching farm\.mfarm\.app/);
   } finally { f.cleanup(); }
 });
 
 test('a name that will not resolve is UNRESOLVED, and is not counted as drift', () => {
   const f = farm({
-    publicHost: 'farm.mfarm.dev',
-    turnHost: 'turn.mfarm.dev',
+    publicHost: 'farm.mfarm.app',
+    turnHost: 'turn.mfarm.app',
     addresses: { 'mfarm-cp': '34.100.138.213', 'mfarm-lab': '34.100.159.34' },
-    dns: { 'farm.mfarm.dev': '34.100.138.213' },   // turn.mfarm.dev answers nothing
+    dns: { 'farm.mfarm.app': '34.100.138.213' },   // turn.mfarm.app answers nothing
   });
   try {
     const out = f.run();
@@ -216,10 +216,10 @@ test('a bare IP in farm.env still works, so reverting the domain does not re-bre
 
 test('one device host is still the default, and nothing about it changed', () => {
   const f = farm({
-    publicHost: 'farm.mfarm.dev',
-    turnHost: 'turn.mfarm.dev',
+    publicHost: 'farm.mfarm.app',
+    turnHost: 'turn.mfarm.app',
     addresses: { 'mfarm-cp': '34.100.138.213', 'mfarm-lab': '34.100.159.34' },
-    dns: { 'farm.mfarm.dev': '34.100.138.213', 'turn.mfarm.dev': '34.100.138.213' },
+    dns: { 'farm.mfarm.app': '34.100.138.213', 'turn.mfarm.app': '34.100.138.213' },
   });
   try {
     f.run();
@@ -229,14 +229,14 @@ test('one device host is still the default, and nothing about it changed', () =>
 
 test('MFARM_LABS starts every device host it names', () => {
   const f = farm({
-    publicHost: 'farm.mfarm.dev',
-    turnHost: 'turn.mfarm.dev',
+    publicHost: 'farm.mfarm.app',
+    turnHost: 'turn.mfarm.app',
     addresses: {
       'mfarm-cp': '34.100.138.213',
       'mfarm-lab': '34.100.159.34',
       'mfarm-lab-2': '35.200.9.9',
     },
-    dns: { 'farm.mfarm.dev': '34.100.138.213', 'turn.mfarm.dev': '34.100.138.213' },
+    dns: { 'farm.mfarm.app': '34.100.138.213', 'turn.mfarm.app': '34.100.138.213' },
   });
   try {
     f.run({ MFARM_LABS: 'mfarm-lab mfarm-lab-2' });
@@ -254,18 +254,18 @@ test('MFARM_LABS starts every device host it names', () => {
  */
 test('only the relay host is compared to the turn address', () => {
   const f = farm({
-    publicHost: 'farm.mfarm.dev',
-    turnHost: 'turn.mfarm.dev',
+    publicHost: 'farm.mfarm.app',
+    turnHost: 'turn.mfarm.app',
     addresses: {
       'mfarm-cp': '34.100.138.213',
       'mfarm-lab': '34.100.159.34',
       'mfarm-lab-2': '35.200.9.9',
     },
-    dns: { 'farm.mfarm.dev': '34.100.138.213', 'turn.mfarm.dev': '34.100.138.213' },
+    dns: { 'farm.mfarm.app': '34.100.138.213', 'turn.mfarm.app': '34.100.138.213' },
   });
   try {
     const out = f.run({ MFARM_LABS: 'mfarm-lab mfarm-lab-2' });
-    assert.match(out, /relay host \(mfarm-cp\) is 34\.100\.138\.213, matching turn\.mfarm\.dev/);
+    assert.match(out, /relay host \(mfarm-cp\) is 34\.100\.138\.213, matching turn\.mfarm\.app/);
     assert.ok(!/DRIFT/.test(out), `a second host must not read as drift:\n${out}`);
     assert.ok(!out.includes(REMEDIATION));
   } finally { f.cleanup(); }
@@ -275,18 +275,18 @@ test('only the relay host is compared to the turn address', () => {
 for (const name of ['MFARM_RELAY_HOST', 'MFARM_RELAY_LAB']) {
   test(`${name} names which machine publishes the turn address`, () => {
     const f = farm({
-      publicHost: 'farm.mfarm.dev',
-      turnHost: 'turn.mfarm.dev',
+      publicHost: 'farm.mfarm.app',
+      turnHost: 'turn.mfarm.app',
       addresses: {
         'mfarm-cp': '34.100.138.213',
         'mfarm-lab': '35.200.9.9',
         'mfarm-lab-2': '34.100.159.34',
       },
-      dns: { 'farm.mfarm.dev': '34.100.138.213', 'turn.mfarm.dev': '34.100.159.34' },
+      dns: { 'farm.mfarm.app': '34.100.138.213', 'turn.mfarm.app': '34.100.159.34' },
     });
     try {
       const out = f.run({ MFARM_LABS: 'mfarm-lab mfarm-lab-2', [name]: 'mfarm-lab-2' });
-      assert.match(out, /relay host \(mfarm-lab-2\) is 34\.100\.159\.34, matching turn\.mfarm\.dev/);
+      assert.match(out, /relay host \(mfarm-lab-2\) is 34\.100\.159\.34, matching turn\.mfarm\.app/);
       assert.ok(!/DRIFT/.test(out), out);
     } finally { f.cleanup(); }
   });
@@ -295,10 +295,10 @@ for (const name of ['MFARM_RELAY_HOST', 'MFARM_RELAY_LAB']) {
 /** `MFARM_LAB` is what every existing runbook, script and habit names. It must keep working. */
 test('the old single-host variable still works', () => {
   const f = farm({
-    publicHost: 'farm.mfarm.dev',
-    turnHost: 'turn.mfarm.dev',
+    publicHost: 'farm.mfarm.app',
+    turnHost: 'turn.mfarm.app',
     addresses: { 'mfarm-cp': '34.100.138.213', 'other-lab': '34.100.159.34' },
-    dns: { 'farm.mfarm.dev': '34.100.138.213', 'turn.mfarm.dev': '34.100.138.213' },
+    dns: { 'farm.mfarm.app': '34.100.138.213', 'turn.mfarm.app': '34.100.138.213' },
   });
   try {
     const out = f.run({ MFARM_LAB: 'other-lab' });

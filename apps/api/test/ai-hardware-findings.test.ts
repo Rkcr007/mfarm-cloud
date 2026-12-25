@@ -39,22 +39,22 @@ test('a tapped element records which of its locators name it alone on that scree
 });
 
 test('the export never uses a shared id — the Settings "Display" row is found by its text', () => {
-  const script = exportScript('webdriverio', run, [tapStep(actionTarget('tap_element', { index: 1 }, settings))], 'https://farm.mfarm.dev');
+  const script = exportScript('webdriverio', run, [tapStep(actionTarget('tap_element', { index: 1 }, settings))], 'https://farm.mfarm.app');
   assert.doesNotMatch(script, /id=android:id\/title/, 'that id taps whichever row comes first');
   assert.match(script, /UiSelector\(\)\.text\(\\"Display\\"\)/);
-  const py = exportScript('python', run, [tapStep(actionTarget('tap_element', { index: 1 }, settings))], 'https://farm.mfarm.dev');
+  const py = exportScript('python', run, [tapStep(actionTarget('tap_element', { index: 1 }, settings))], 'https://farm.mfarm.app');
   assert.doesNotMatch(py, /android:id\/title/);
 });
 
 test('with nothing unique the export falls back to a FRAGILE point, and old steps keep id-first', () => {
   const twins = [el({ id: 'x:id/row', text: 'Same' }), el({ id: 'x:id/row', text: 'Same', y: 50 })];
-  const fragile = exportScript('webdriverio', run, [tapStep(actionTarget('tap_element', { index: 1 }, twins))], 'https://farm.mfarm.dev');
+  const fragile = exportScript('webdriverio', run, [tapStep(actionTarget('tap_element', { index: 1 }, twins))], 'https://farm.mfarm.app');
   assert.match(fragile, /FRAGILE/);
   assert.doesNotMatch(fragile, /x:id\/row/);
 
   // Recorded before `unique` existed: nothing to check against, so the old order stands.
   const legacy = { kind: 'TextView', text: 'Display', label: null, id: 'android:id/title', x: 0, y: 200, width: 100, height: 40 };
-  assert.match(exportScript('webdriverio', run, [tapStep(legacy)], 'https://farm.mfarm.dev'), /id=android:id\/title/);
+  assert.match(exportScript('webdriverio', run, [tapStep(legacy)], 'https://farm.mfarm.app'), /id=android:id\/title/);
 });
 
 test('diagnosis sheds the oldest log lines first, then the oldest commands, and the screenshot last', () => {

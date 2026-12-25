@@ -336,7 +336,7 @@ describe('mfarm run', () => {
       assert.equal(env.MFARM_SESSION_ID, SESSION_ID);
       assert.equal(env.MFARM_DEVICE_ID, DEVICE_ID);
       assert.equal(env.MFARM_REGION, REGION);
-      assert.equal(env.MFARM_DATA_PLANE_ENDPOINT, 'wss://worker-1.mfarm.dev/ws');
+      assert.equal(env.MFARM_DATA_PLANE_ENDPOINT, 'wss://worker-1.mfarm.app/ws');
       assert.equal(env.MFARM_SESSION_TOKEN, 'v1.signed.token');
 
       // The whole adoption story is this one string: an Appium client reads it and needs no other

@@ -47,7 +47,7 @@ the action masks it, but a key committed to a workflow file is a key you have to
 | `tier` | no | server picks | `--tier` |
 | `ttl` | no | 30 minutes | `--ttl` |
 | `wait` | no | 300 seconds | `--wait` — how long to sit in the queue before giving up |
-| `api-url` | no | `https://api.mfarm.dev` | `--api` |
+| `api-url` | no | `https://farm.mfarm.app` | `--api` |
 | `working-directory` | no | `.` | directory `command` runs from |
 
 ### Outputs

@@ -39,7 +39,7 @@ export class HubClient {
   private readonly authorization: string;
 
   constructor(opts: { apiBaseUrl: string; apiKey: string }) {
-    // The hub is mounted at the ORIGIN — a base of `https://api.mfarm.dev/v1` must not become
+    // The hub is mounted at the ORIGIN — a base of `https://farm.mfarm.app/v1` must not become
     // `/v1/wd/hub`. Same rule as `webdriverUrl` in client.ts.
     const url = new URL(opts.apiBaseUrl);
     this.hubUrl = `${url.origin}/wd/hub`;
