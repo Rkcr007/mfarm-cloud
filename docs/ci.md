@@ -1,8 +1,13 @@
 # Running your tests on MFARM from CI
 
-Your existing Appium / Espresso / XCUITest suite does not change. The action allocates a device,
-puts its coordinates in your test command's environment, runs the command, and releases the device
-on every exit path — including a cancelled job.
+Your existing Appium or WebdriverIO suite for Android does not change: it points at the WebDriver
+URL the action puts in its environment. The action allocates a device, puts its coordinates in your
+test command's environment, runs the command, and releases the device on every exit path —
+including a cancelled job.
+
+What runs is whatever your command is, but the device is reached over WebDriver (Appium/UiAutomator2).
+Other runners need their own path to the device: check `mfarm --help` for the ones your CLI version
+has. The farm has **no iOS devices**, so an XCUITest suite has nothing to run on.
 
 ## GitHub Actions
 
@@ -43,7 +48,7 @@ the action masks it, but a key committed to a workflow file is a key you have to
 | `api-key` | yes | — | `MFARM_API_KEY` in the environment (never a CLI argument) |
 | `region` | yes | — | `--region` |
 | `command` | yes | — | the child process the CLI runs |
-| `platform` | no | `android` | `--platform` (`android` \| `ios`) — set it to `''` to omit the flag entirely |
+| `platform` | no | `android` | `--platform` (`android` \| `ios`) — set it to `''` to omit the flag entirely. The farm has no iOS devices, so `ios` cannot be allocated |
 | `tier` | no | server picks | `--tier` |
 | `ttl` | no | 30 minutes | `--ttl` |
 | `wait` | no | 300 seconds | `--wait` — how long to sit in the queue before giving up |

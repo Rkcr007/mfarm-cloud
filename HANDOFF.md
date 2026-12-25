@@ -6788,3 +6788,20 @@ when the feature is broken. See issues 37 and 38.
     - phone-stream's last un-awaited viewer close is awaited; its own 10 s print-only watchdog is gone.
     - Tests: `deploy/test-hang-guard.test.mjs` runs a leaking and a clean file. Dropping the exit or
       the `unref` fails it.
+
+221. **EVERY PUBLIC CLAIM MATCHES THE CODE (D132).** 2026-12-25. #394 recorded.
+    - The signed-out page (`index.html`) and its sign-in diagram (`renderSigninDiagram`) no longer
+      claim iOS, BUILD YOUR OWN, "compose a device", a version `v2.4`, "Sessions last 12 hours",
+      billing or per-team usage. They say Android, Appium/WebDriver, self-hosted, 7 days (from
+      `SESSION_TTL_MS`), metered by the minute, per org.
+    - `apps/api/test/landing-claims.test.ts` serves `/` and `/console.js` from the real server and
+      fails on each false claim. Every assertion names its claim: on Node 23 a default-message
+      `doesNotMatch` over the whole page hung instead of failing.
+    - README, START_HERE, `docs/ci.md` (Appium/WebdriverIO for Android; other runners as `mfarm
+      --help` lists them), AI_PRODUCT_LINE and STATUS: Android only, two Cuttlefish plus shared
+      phones, counts read from CI. The two product briefs carry a "plan, not a description" banner;
+      ADR-0010 says it was never built.
+    - #394: the trial ends on or about 2027-03-04 (derived: project created 2026-12-04 16:05 UTC; the
+      billing API has no trial date). STATUS and RUNBOOK "When the free trial ends" say what stops.
+      The decision (upgrade, budget) is the owner's.
+

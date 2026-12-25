@@ -59,21 +59,28 @@
       </div>
     </div>
     <div class="si-actions">
-      <button type="button" class="si-ghost" id="pricing-btn" aria-expanded="false">Pay as you use</button>
+      <button type="button" class="si-ghost" id="pricing-btn" aria-expanded="false">Metered by the minute</button>
       <button type="button" class="si-cta" id="signin-open" aria-expanded="true">Sign in</button>
     </div>
   </header>
 
   <div class="si-hero">
     <div class="si-hero-inner">
+      <!--
+        EVERY CLAIM ON THIS PAGE IS ONE THE CODE KEEPS (2026-12-25). The design's tags said iOS and
+        BUILD YOUR OWN, the lede said "compose a device from its spec", and the sign-in card said
+        sessions last 12 hours: there is no iOS device, a device is a model the farm has (with font,
+        theme and language set per session), and the sign-in lasts SESSION_TTL_MS. A stranger reads
+        this page before anything else, and `landing-claims.test.ts` holds it to the code.
+      -->
       <div class="si-tags">
-        <span class="si-tag">iOS</span>
         <span class="si-tag">ANDROID</span>
-        <span class="si-tag si-tag-accent">BUILD YOUR OWN</span>
+        <span class="si-tag">APPIUM &middot; WEBDRIVER</span>
+        <span class="si-tag si-tag-accent">SELF-HOSTED</span>
       </div>
-      <h1 class="si-h1">Define the device your test needs. Run it as an org.</h1>
+      <h1 class="si-h1">The Android device your test needs. Run it as an org.</h1>
       <p class="si-lede">
-        Compose a device from its spec, point your existing suite at one URL, and pay for the
+        Pick a device and its settings, point your existing Appium suite at one URL, and see the
         device-minutes you use.
       </p>
     </div>
@@ -90,7 +97,7 @@
 
   <footer class="si-footer">
     <div class="si-steps" id="si-steps" aria-hidden="true"></div>
-    <div class="si-legal">ILLUSTRATIVE &middot; SELF-HOSTED &middot; v2.4</div>
+    <div class="si-legal">ILLUSTRATIVE &middot; SELF-HOSTED</div>
   </footer>
 
   <!-- Scrim. A real button so it is dismissible without a mouse; visually it is the dimmed page. -->
@@ -204,11 +211,10 @@
             <button class="si-submit" type="submit" id="signin-btn">Sign in</button>
           </form>
 
-          <div class="si-sessions">Sessions last 12 hours</div>
+          <div class="si-sessions">You stay signed in for 7 days</div>
 
           <div class="si-modal-foot">
             <span>SELF-HOSTED</span>
-            <span id="si-build">v2.4</span>
           </div>
 
           <div class="si-modal-home" aria-hidden="true"></div>
@@ -217,7 +223,7 @@
     </div>
   </div>
 
-  <div class="si-pop" id="si-pop" role="dialog" aria-modal="true" aria-label="Pay as you use" hidden>
+  <div class="si-pop" id="si-pop" role="dialog" aria-modal="true" aria-label="Metered by the minute" hidden>
     <div class="si-pop-head">
       <div class="si-pop-icon" aria-hidden="true">M</div>
       <div class="si-pop-body">
@@ -225,17 +231,17 @@
           <span class="si-pop-title">USAGE</span>
           <span class="si-notif-when">now</span>
         </div>
-        <div class="si-pop-text">You are billed per device-minute &mdash; nothing else.</div>
+        <div class="si-pop-text">Usage is metered per device-minute &mdash; nothing else.</div>
       </div>
       <button type="button" class="si-pop-close" id="si-pop-close" aria-label="Close"><span data-icon="x" data-icon-size="11"></span></button>
     </div>
     <div class="si-pop-rows">
       <div class="si-pop-row"><span class="si-pop-k">Metering starts</span><span class="si-pop-v">on allocation</span></div>
       <div class="si-pop-row"><span class="si-pop-k">Metering stops</span><span class="si-pop-v">on release</span></div>
-      <div class="si-pop-row"><span class="si-pop-k">Billed to</span><span class="si-pop-v">the organisation</span></div>
+      <div class="si-pop-row"><span class="si-pop-k">Counted for</span><span class="si-pop-v">the organisation</span></div>
     </div>
     <div class="si-pop-note">
-      Queued requests are not metered. Your admin can see per-team usage in the organisation view.
+      Queued requests are not metered. Your organisation's device-hours, day by day, are on the Health page.
     </div>
   </div>
 </main>

@@ -18495,7 +18495,10 @@ function renderSigninDiagram() {
   const statusbar = (extra) => h('div', { class: 'si-status' },
     h('span', { class: 'si-clock', text: '9:41' }), extra);
 
-  const ios = phone('ios', 'iOS', 'iOS 18 · 6.3in · 460ppi', [
+  // Labels say what the farm has (2026-12-25): no iOS device exists, and no device is built to a
+  // spec. The notched drawing is a phone an agent shares; the other two are the virtual models and
+  // the settings a session may ask for (`mfarm:deviceSettings`).
+  const ios = phone('ios', 'PHYSICAL', 'Android · shared by an agent', [
     statusbar(h('span', { class: 'si-batt-mini' }, h('span', { class: 'si-batt-box' }))),
     h('div', { class: 'si-homebar' }),
   ], [
@@ -18505,7 +18508,7 @@ function renderSigninDiagram() {
     sideBtn({ right: '-1.5px', top: '29.6%', height: '14.4%' }),
   ]);
 
-  const android = phone('android', 'ANDROID', 'Android 15 · 6.8in · 120Hz', [
+  const android = phone('android', 'VIRTUAL', 'MFARM X1 Pro · Cuttlefish', [
     statusbar(h('span', { class: 'si-batt-box' })),
     h('div', { class: 'si-navbar' },
       h('span', { class: 'si-nav-square' }),
@@ -18517,8 +18520,8 @@ function renderSigninDiagram() {
     sideBtn({ right: '-1.5px', top: '35.7%', height: '11.9%' }),
   ]);
 
-  const virtual = phone('virtual', 'VIRTUAL', 'your spec · built on demand', [],
-    [h('div', { class: 'si-custom', text: 'CUSTOM' })]);
+  const virtual = phone('virtual', 'SETTINGS', 'font · theme · language', [],
+    [h('div', { class: 'si-custom', text: 'PER RUN' })]);
 
   $('si-diagram').replaceChildren(h('div', { class: 'si-track' },
     node('si-dot-req', 'ORG SUITE',
@@ -18551,8 +18554,8 @@ function renderSigninDiagram() {
         h('span', { class: 'si-livepill-dot' }),
         h('span', { class: 'si-livepill-text', text: 'LIVE FOR USERS' })), 'si-node-market')));
 
-  // Label and the point in the 18s loop it lights at, both verbatim from the artifact.
-  const steps = [['01 REQUEST', '0s'], ['02 BUILD DEVICES', '2.1s'], ['03 INSTALL', '6s'],
+  // Label and the point in the 18s loop it lights at, from the artifact; 02 said BUILD DEVICES, and nothing is built.
+  const steps = [['01 REQUEST', '0s'], ['02 ALLOCATE', '2.1s'], ['03 INSTALL', '6s'],
     ['04 EXECUTE · METERED', '8s'], ['05 SHIP', '11.9s'], ['06 LIVE', '15.3s']];
   const out = [h('span', { class: 'si-steps-lead', text: 'METERED WHILE RUNNING' })];
   for (const [text, delay] of steps) {

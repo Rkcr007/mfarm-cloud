@@ -1,11 +1,13 @@
 # MFARM
 
 A **self-hosted Android device farm**. Point an existing Appium or WebdriverIO suite at one extra
-URL and it runs on real Android devices the farm allocates, resets and accounts for — instead of on
-an emulator on somebody's laptop.
+URL and it runs on Android devices the farm allocates, resets and accounts for — instead of on an
+emulator on somebody's laptop.
 
-Devices are [Cuttlefish](https://source.android.com/docs/devices/cuttlefish) instances on a Linux
-host with KVM. The bet is physical-device-like testing at virtual-device economics.
+The devices are **virtual**: [Cuttlefish](https://source.android.com/docs/devices/cuttlefish)
+instances on a Linux host with KVM (two on the farm today), plus any **physical** Android phone that
+someone's machine shares through the agent. There is no iOS device. The bet is
+physical-device-like testing at virtual-device economics.
 
 ```js
 // the entire migration, in a wdio.conf.js

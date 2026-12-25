@@ -94,8 +94,9 @@ Takes about two minutes. The devices are still booting when it returns.
 ./deploy/farm-check.sh
 ```
 
-It waits up to ten minutes, because four Cuttlefish devices cold boot after a host start and a check
-that answers "0 devices" thirty seconds in would say the farm is broken when it is merely starting.
+It waits up to ten minutes, because the Cuttlefish devices (two on the rebuilt farm) cold boot after
+a host start and a check that answers "0 devices" thirty seconds in would say the farm is broken when
+it is merely starting.
 
 ```
 Control plane
@@ -105,7 +106,7 @@ Control plane
   ✓ /dp reaches the device host's data plane (426 = websocket only)
 
 Fleet
-  ✓ 4 devices READY
+  ✓ 2 devices READY
   ✓ devices declare screen-stream (live view available)
 
 Media relay
