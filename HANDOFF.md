@@ -6725,3 +6725,27 @@ when the feature is broken. See issues 37 and 38.
       infrastructure, for people who already have Node.
     - Owner: `npm publish` from `workers/agent` with the `@mfarm` 2FA code; the commands are in the
       fix-all hand-over.
+
+218. **A SECURITY AUDIT LOG, PER ORG (ADR-0072).** 2026-12-25. Migration 095.
+    - `security_events`: append-only, under forced RLS. The app can only `INSERT` and `SELECT`, a
+      trigger refuses `UPDATE` for everyone, and only the owner pool deletes it (retention or org
+      deletion). It has no foreign key to `users`: the person's id and email are copied in.
+    - Recorded:
+      - sign-in success and failure (a failure is filed in the target person's orgs; an unknown
+        address in no org);
+      - sign-out;
+      - member added, re-roled, reset or removed, written in the same transaction as the change;
+      - API key created or revoked;
+      - retention setting changed, with before and after;
+      - a session released by someone other than its opener.
+    - Every row names the actor, the target, the IP and the user agent. No password, key or digest
+      is ever written.
+    - `GET /v1/account/audit` is for owners and admins only. It pages by an id cursor, filters by kind
+      or area, and exports CSV (`format=csv`, formula cells defused). Console: Organisation → Audit log,
+      shown to owners and admins only, with filter, older events and Export CSV.
+    - Retention: the reaper deletes rows older than `AUDIT_RETENTION_DAYS` (400), 5,000 at a time.
+    - No definer function writes the log (`mfarm_definer` has BYPASSRLS). Writes use `withTenant`, or
+      the caller's own system transaction, scoped to the authenticated org.
+    - Tests: `security-audit.test.ts` (each event; the org boundary through the API and the tenant
+      pool; append-only for app and owner; member and key refused; cursor paging; CSV; retention),
+      a released-other test in `http.test`, and two console tests.

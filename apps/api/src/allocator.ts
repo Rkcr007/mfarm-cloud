@@ -1,3 +1,4 @@
+import { sweepSecurityEvents } from './audit.ts';
 import type { PoolClient } from 'pg';
 import { withTenant, withSystem } from './db.ts';
 import { appStore } from './appstore.ts';
@@ -247,7 +248,7 @@ let lastHostSweepAt = 0;
 export async function reap(): Promise<{
   expired: number; idleEnded: number; promoted: number; keysPurged: number; installsOrphaned: number;
   hostsQuarantined: number; artifactsExpired: number; blobsDeleted: number; resetsEscalated: number;
-  attemptsClosed: number; recoveriesExpired: number; commandsExpired: number;
+  attemptsClosed: number; recoveriesExpired: number; commandsExpired: number; auditExpired: number;
 }> {
   return withSystem(async (c: PoolClient) => {
     const e = await c.query('SELECT expire_sessions() AS n');
@@ -436,6 +437,13 @@ export async function reap(): Promise<{
       [loadConfig().commandRetentionHours, 5000],
     );
 
+    /**
+     * The security audit log's retention (ADR-0072): rows older than `AUDIT_RETENTION_DAYS` (400 by
+     * default, a year and a month, so a year-on-year question still has its answer) go, 5,000 at a
+     * time like the command trace. The owner pool is the only role that can DELETE there.
+     */
+    const auditExpired = await sweepSecurityEvents(c, loadConfig().auditRetentionDays);
+
     return {
       expired: Number(e.rows[0].n),
       idleEnded: Number(w.rows[0].n),
@@ -449,6 +457,7 @@ export async function reap(): Promise<{
       attemptsClosed: Number(ca.rows[0].n),
       recoveriesExpired: Number(rec.rows[0].n),
       commandsExpired: Number(sc.rows[0].n),
+      auditExpired,
     };
   });
 }

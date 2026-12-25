@@ -5,6 +5,7 @@ import {
   clearedCookie, login, logout, sessionCookie, SESSION_COOKIE,
 } from '../../users.ts';
 import { withSystem } from '../../db.ts';
+import { origin, recordSecurityEvent } from '../../audit.ts';
 
 /**
  * Sign-in for people.
@@ -82,6 +83,7 @@ export async function authRoutes(
 
     const session = await login(email, password, org);
     if (!session) {
+      await recordFailedSignIn(email, org, origin(req));
       return reply.code(401).send({
         error: { code: 'invalid_credentials', message: 'That email and password do not match an account.' },
       });
@@ -90,6 +92,10 @@ export async function authRoutes(
     // `secure` follows the deployment rather than a guess about the request: behind a reverse proxy
     // the connection to this process is plain HTTP even when the browser is on TLS, so trusting
     // req.protocol here would drop the flag on exactly the deployments that need it.
+    await recordSecurityEvent({
+      orgId: session.orgId, kind: 'auth.signin', actorUserId: session.userId, actorEmail: email.toLowerCase(),
+      ...origin(req),
+    });
     reply.header('set-cookie', sessionCookie(session.token, session.expiresAt, app.secureCookies));
     return {
       user: { id: session.userId, email },
@@ -165,11 +171,43 @@ export async function authRoutes(
    * leaves a working credential anywhere the cookie was already copied to.
    */
   app.post('/auth/logout', async (req, reply) => {
-    const { sessionId } = requireUser(req);
+    const { sessionId, userId, orgId } = requireUser(req);
     await logout(sessionId);
+    const who = await withSystem(async (c) => (await c.query<{ email: string }>(
+      'SELECT email FROM users WHERE id = $1', [userId])).rows[0]?.email ?? null);
+    await recordSecurityEvent({ orgId, kind: 'auth.signout', actorUserId: userId, actorEmail: who, ...origin(req) });
     reply.header('set-cookie', clearedCookie(app.secureCookies));
     return { ok: true };
   });
 }
 
 export { SESSION_COOKIE };
+
+/**
+ * A refused sign-in, filed where an admin will look for it (ADR-0072).
+ *
+ * In EACH org the address belongs to (or only the one it named, if it named one of them): an attempt
+ * on a person's password is that org's business, and with one password across orgs, every org they
+ * are in. An address nobody has is filed with no org, where no tenant can read it, so the log cannot
+ * be used to learn which addresses exist. Bounded by the route's per-IP rate limit, and to twenty orgs per attempt.
+ */
+async function recordFailedSignIn(
+  email: string, orgSlug: string | undefined, from: { ip: string | null; userAgent: string | null },
+): Promise<void> {
+  const rows = await withSystem(async (c) => (await c.query<{ user_id: string; org_id: string; slug: string }>(
+    `SELECT u.id AS user_id, m.org_id, o.slug
+       FROM users u JOIN memberships m ON m.user_id = u.id JOIN orgs o ON o.id = m.org_id
+      WHERE lower(u.email) = lower($1)`, [email])).rows);
+  const named = orgSlug ? rows.filter((r) => r.slug === orgSlug) : [];
+  const orgs = named.length ? named : rows;
+  const base = {
+    kind: 'auth.signin' as const, outcome: 'refused' as const, targetEmail: email.toLowerCase().slice(0, 254), ...from,
+  };
+  if (orgs.length === 0) {
+    await recordSecurityEvent({ ...base, orgId: null, detail: { reason: 'invalid_credentials' } });
+    return;
+  }
+  for (const r of orgs.slice(0, 20)) {
+    await recordSecurityEvent({ ...base, orgId: r.org_id, targetUserId: r.user_id, detail: { reason: 'invalid_credentials' } });
+  }
+}

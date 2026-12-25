@@ -350,6 +350,42 @@ describe('the sessions list carries the holder and the lease', () => {
     assert.equal(other.statusCode, 200);
     assert.deepEqual(other.json().sessions, [], 'org B can see org A sessions');
   });
+
+  /**
+   * ADR-0072: releasing a session SOMEBODY ELSE opened is an audit event; releasing your own is not.
+   * A person opens it in the console, and the org's CI key releases it.
+   */
+  test("a key releasing a person's session is in the audit log; the person releasing their own is not", async () => {
+    const open = async () => {
+      await clearDevices();
+      await seedDevices(1);
+      const email = `released-${randomUUID()}@example.test`;
+      const password = 'a-long-enough-password';
+      await withSystem(async (c) => {
+        const u = (await c.query('INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id',
+          [email, await hashPassword(password)])).rows[0].id;
+        await c.query(`INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgA, u]);
+      });
+      const login = await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email, password } });
+      const headers = { cookie: String(login.headers['set-cookie']).split(';')[0], 'x-mfarm-csrf': login.json().csrfToken };
+      const created = await app.inject({ method: 'POST', url: '/v1/sessions', headers, payload: { region: REGION, platform: 'android' } });
+      assert.equal(created.statusCode, 201, created.body);
+      return { id: created.json().session.id as string, email, headers };
+    };
+    const logged = (sid: string) => withSystem(async (c) => (await c.query(
+      `SELECT actor_key, target_email FROM security_events WHERE kind = 'session.released_other' AND target = $1`, [sid])).rows);
+
+    const theirs = await open();
+    assert.equal((await app.inject({ method: 'DELETE', url: `/v1/sessions/${theirs.id}`, headers: auth(keyA) })).statusCode, 204);
+    const rows = await logged(theirs.id);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].target_email, theirs.email);
+    assert.equal(rows[0].actor_key, keyA.slice(0, 12));
+
+    const own = await open();
+    assert.equal((await app.inject({ method: 'DELETE', url: `/v1/sessions/${own.id}`, headers: own.headers })).statusCode, 204);
+    assert.equal((await logged(own.id)).length, 0, 'ending your own session is not an audit event');
+  });
 });
 
 describe('session creation', () => {
