@@ -194,8 +194,9 @@ registered with it.
 | Backups | every `BACKUP_INTERVAL_SECONDS`, verified after writing |
 | **RPO** | **one backup interval** (6h default). No WAL archiving. |
 | Point-in-time recovery | **no.** Add WAL-G or pgBackRest if hourly loss stops being acceptable |
-| Off-box copies | yes — `backup-offsite` to a GCS bucket, confirmed and alerted on |
-| App-store blobs backed up | **no.** Deliberate; see Known gaps |
+| Off-box copies | yes — `backup-offsite` to one or more GCS buckets (`BACKUP_BUCKET`, space-separated), confirmed and alerted on |
+| App-store blobs and evidence backed up | yes, since #393 — copied incrementally beside the dumps (`BACKUP_FILES`), with their own receipt and alert (ADR-0074) |
+| Secrets | escrowed in Secret Manager by `deploy/escrow-secrets.sh` (ADR-0074) |
 
 A backup sitting on the same disk as its database protects you from a bad migration, a bad `DELETE`
 and a dropped table. It does not protect you from the disk, the machine, or the provider — and that
@@ -353,6 +354,25 @@ Three properties worth knowing:
 `MfarmBackupOffsiteUnconfirmed` fires — silence it deliberately, so the choice is visible to whoever
 inherits it.
 
+#### More than one bucket, and the files (ADR-0074, #393)
+
+`BACKUP_BUCKET` may name several buckets, separated by spaces. Each gets every upload and its own size
+check, and the receipt waits for all of them: put the second one in another project or account,
+because a copy that shares the project shares its fate (#320).
+
+`BACKUP_FILES` (default `appstore=/data/appstore artifacts=/data/artifacts`, both volumes mounted
+read-only into the sidecar) is copied after the dumps with `gcloud storage rsync`, to
+`<target>/files/<name>/`. Incremental: each content-addressed file crosses once. It never deletes
+remotely, and the newest file is found at its size before `.files-receipt` is written
+(`mfarm_backup_files_offsite_age_seconds`, `MfarmFilesNotOffsite`). The two receipts are separate on
+purpose, so a broken file copy never makes a healthy database backup look stale. `BACKUP_FILES=none`
+opts out, out loud. The bucket's lifecycle rule applies to files too; a file it expired that the farm
+still holds is copied again.
+
+**A deploy does not pick this up.** `mfarm-deploy.sh` recreates only the API, so after changing
+`BACKUP_BUCKET`, `BACKUP_FILES` or this compose file, run `docker compose -f
+deploy/docker-compose.prod.yml --env-file deploy/.env up -d backup-offsite`.
+
 ## Restoring
 
 Never into the live database on the first attempt.
@@ -387,6 +407,11 @@ row count, a content checksum, that RLS and `FORCE` survived, that the policy su
 role's grants survived.
 
 Nothing is stubbed. A change that breaks recovery breaks this.
+
+With `DRILL_FILES=gs://<bucket>/files` it also downloads a sample of the copied uploads and evidence
+and checks each file's sha256 against its own name (both stores are content-addressed), and with
+`DRILL_ESCROW=1` it restores the secrets from escrow into a scratch directory and compares them with
+`deploy/secrets/`. `docs/RUNBOOK.md` "Disaster recovery" has the whole procedure.
 
 Run it on a schedule, not once — the failure this catches is the one where backups have been quietly
 producing unusable archives for six weeks. It never touches the farm's own database; everything
@@ -517,12 +542,9 @@ Stated rather than implied, because each of these looks covered from the dashboa
 - **No worker-side metrics.** cvd instance health, adb responsiveness and Appium wedging are
   invisible except through their effect on device state — and a wedged-but-alive Appium answers
   `/status` 200 forever (known issue 2).
-- **The app library's blobs are not backed up.** `mfarm_appstore` holds every uploaded APK and the
-  6-hourly sidecar dumps Postgres only. That is deliberate — hundreds of megabytes of build
-  artifacts would trade a small, fast, verifiable backup for a large slow one — but it means losing
-  that volume loses every upload, and the `app_builds` rows survive pointing at bytes that are gone.
-  The first symptom is `install failed: Blob … is missing from the app store`. Uploads are
-  reproducible from CI, which is why this is a gap and not a defect; re-upload rather than hunt.
+- ~~The app library's blobs are not backed up.~~ Since #393 (ADR-0074) `backup-offsite` copies the
+  app store and the artifact store incrementally, beside the dumps rather than inside them. Until the
+  sidecar is recreated on the box (above), the farm still runs the old definition.
 - Grafana's own database is a named volume that nothing backs up. Everything in it is provisioned
   from files in this repo, which is why that is acceptable — do not hand-edit dashboards in the UI
   and expect them to survive.

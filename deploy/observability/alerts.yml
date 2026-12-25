@@ -458,6 +458,35 @@ groups:
             for the two IAM commands it needs — or BACKUP_BUCKET is deliberately `none`, in which
             case silence this alert explicitly so the choice is visible to whoever inherits it.
 
+      - alert: MfarmFilesNotOffsite
+        # #393. The uploaded builds and the sessions' evidence live on docker volumes on the control
+        # plane's one disk. backup-offsite copies them every 15m with its own receipt, so a broken file
+        # copy is this alert and never MfarmBackupNotOffsite. Warning, not critical: the database is
+        # the farm, and builds can be uploaded again from CI. Two hours is eight missed runs.
+        expr: mfarm_backup_files_offsite_age_seconds > 7200
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Uploaded builds and session evidence have not been confirmed off this machine for {{ $value | humanizeDuration }}'
+          description: >-
+            The database backups are a separate check (MfarmBackupNotOffsite). This says the app store
+            and the artifact store have not reached the bucket, so losing this disk would leave rows
+            pointing at files that are gone. Check `docker compose -f deploy/docker-compose.prod.yml
+            logs backup-offsite` for the `copying ... failed` line.
+
+      - alert: MfarmFilesOffsiteUnconfirmed
+        # -1: no `.files-receipt` was ever written. Also what BACKUP_FILES=none produces, on purpose,
+        # for the reason MfarmBackupOffsiteUnconfirmed gives.
+        expr: mfarm_backup_files_offsite_age_seconds == -1
+        for: 2h
+        labels: { severity: warning }
+        annotations:
+          summary: Uploaded builds and session evidence have never been confirmed off this machine
+          description: >-
+            There is no `.files-receipt` in BACKUP_DIR. Either the file copy has never succeeded (see
+            the backup-offsite log, and check the app store and artifact volumes are mounted into
+            it), or BACKUP_FILES is deliberately `none`; then silence this alert explicitly.
+
       - alert: MfarmLiveViewHasNoAgent
         # PER HOST, since D84. A device host with no tunnel is the farm's NORMAL state when it is off
         # between sessions (it is 95% of the bill), so "no tunnel" alone would fire every day. A host

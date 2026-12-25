@@ -411,6 +411,16 @@ describe('offsite backup confirmation', () => {
     assert.equal(sample(await collect(), 'mfarm_backup_offsite_age_seconds'), -1);
   });
 
+  test('the files have their own receipt and their own gauge (#393)', async () => {
+    process.env.BACKUP_DIR = dir;
+    await rm(join(dir, '.files-receipt'), { force: true });
+    assert.equal(sample(await collect(), 'mfarm_backup_files_offsite_age_seconds'), -1,
+      'the dump receipt must not vouch for the files');
+    await writeFile(join(dir, '.files-receipt'), '{"files":["appstore"]}');
+    const age = sample(await collect(), 'mfarm_backup_files_offsite_age_seconds')!;
+    assert.ok(age >= 0 && age < 60, `expected a fresh age, got ${age}`);
+  });
+
   test('offsite confirmation is independent of whether any dump is on disk', async () => {
     // Read before the dump listing on purpose. An empty directory says nothing about the bucket,
     // and letting one imply the other would make two separate incidents page as one.

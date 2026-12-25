@@ -819,6 +819,17 @@ const backupOffsiteAge = g(
 );
 
 /**
+ * Seconds since the app store's uploads and the sessions' evidence were last confirmed off this
+ * machine (#393). `deploy/backup-offsite.sh` writes `.files-receipt` only after every `BACKUP_FILES`
+ * directory reached every target and a recent file in each was found there at its size. -1 when
+ * there is no such evidence, including `BACKUP_FILES=none`, for the reason given above.
+ */
+const backupFilesOffsiteAge = g(
+  'mfarm_backup_files_offsite_age_seconds',
+  'Seconds since the uploaded builds and session evidence were confirmed in off-box storage. -1 when there is no such confirmation.',
+);
+
+/**
  * The auto-deployer's evidence, read from disk — S7, ADR-0030.
  *
  * WHY THE API MEASURES THIS AT ALL. `deploy/auto-deploy.sh` is a systemd timer on the same box, and
@@ -933,6 +944,7 @@ export async function collectBackups(): Promise<void> {
   backupAge.set({}, b.ageSeconds);
   backupCount.set({}, b.count);
   backupOffsiteAge.set({}, b.offsiteAgeSeconds);
+  backupFilesOffsiteAge.set({}, b.filesOffsiteAgeSeconds);
 }
 
 /**

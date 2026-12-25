@@ -505,6 +505,9 @@ gcloud compute snapshots list --project "$PROJECT" --filter='sourceDisk~mfarm-cp
 
 It also appears under **Infrastructure → Cloud** in the console within a minute.
 
+For a **daily** snapshot rather than one, run `deploy/snapshot-schedule.sh` once (ADR-0074; see
+"Disaster recovery" below). It creates the schedule and attaches it, and `--check` proves it later.
+
 ### 4. The control plane cannot be deleted by accident
 
 ```bash
@@ -514,6 +517,61 @@ gcloud compute instances update mfarm-cp --project "$PROJECT" --zone "$ZONE" --d
 gcloud compute instances describe mfarm-cp --project "$PROJECT" --zone "$ZONE" \
   --format='value(deletionProtection)'
 ```
+
+## Disaster recovery: what leaves the machine, and how it comes back (ADR-0074, #393)
+
+Four copies, each checked by something that runs. Set up once (the commands are the owner's; the
+fix-all hand-over has them), then proved by the drill.
+
+| What | Where | How often | What proves it |
+|---|---|---|---|
+| Postgres dumps | every `BACKUP_BUCKET` target | 6 h (copied within 15 min) | `.offsite-receipt` → `MfarmBackupNotOffsite`; `DRILL_BUCKET=` drill |
+| Uploads and evidence (`mfarm_appstore`, `mfarm_artifacts`) | `<target>/files/appstore`, `<target>/files/artifacts` | 15 min, incremental | `.files-receipt` → `MfarmFilesNotOffsite`; `DRILL_FILES=` drill |
+| `deploy/secrets/*` (the signing key opens the AI vault) | Secret Manager, `mfarm-escrow-*`, optionally another project | on every change (re-run the script) | `deploy/escrow-secrets.sh --check`; `DRILL_ESCROW=1` drill |
+| The whole `mfarm-cp` disk | snapshots, multi-region `asia`, 14 days | daily 21:30 UTC | `deploy/snapshot-schedule.sh --check`; `gcloud compute snapshots list` |
+
+Only the second bucket and an `ESCROW_PROJECT` survive losing the project (#320, #394). The
+snapshots and the first bucket are the fast path, not the survival path.
+
+### Set up (once)
+
+1. A second bucket outside the project: add it to `BACKUP_BUCKET` in `deploy/.env`, space-separated
+   after the first, and give `mfarm-cp`'s service account `storage.objectCreator` and
+   `storage.objectViewer` on it.
+2. Recreate the sidecar so it reads the new settings and mounts: `docker compose -f
+   deploy/docker-compose.prod.yml --env-file deploy/.env up -d backup-offsite`. A deploy restarts
+   only the API, so nothing else does this.
+3. On `mfarm-cp`, from the checkout: `deploy/escrow-secrets.sh` (needs the Secret Manager API and
+   `roles/secretmanager.admin` for whoever runs it; `ESCROW_PROJECT=<other project>` to put it
+   elsewhere). Run it again after any secret changes.
+4. From any machine with gcloud: `deploy/snapshot-schedule.sh`.
+
+### Prove it (monthly, and after any change to the above)
+
+On `mfarm-cp`, from the checkout:
+
+```bash
+DRILL_BUCKET=gs://<the OTHER bucket> DRILL_FILES=gs://<the OTHER bucket>/files DRILL_ESCROW=1 \
+  PG_CONTAINER=mfarm-postgres-1 ./deploy/restore-drill.sh
+deploy/snapshot-schedule.sh --check
+```
+
+`DRILL PASSED … N files intact, secrets restored from escrow and identical` is the answer. Write the
+date and the time it took into HANDOFF.
+
+### Bring it back
+
+- **The disk died, the project is fine:** create a disk from the newest `mfarm-cp-daily` snapshot,
+  boot a VM on it with the same name, zone and address. Everything comes back at once.
+- **The project is gone:** rebuild with `deploy/project-up.sh` in the new project, then
+  - secrets: `deploy/escrow-secrets.sh --restore deploy/secrets` (with `ESCROW_PROJECT` naming
+    where they were escrowed) before the first start, so the new farm signs with the old key and
+    the AI vault opens;
+  - database: download the newest pair from the outside bucket into `deploy/backups/` and restore
+    it as "Restoring" in `deploy/README.md` says;
+  - files: `gcloud storage rsync --recursive gs://<bucket>/files/appstore
+    /var/lib/docker/volumes/mfarm_appstore/_data`, and the same for `artifacts`, before the API
+    starts.
 
 ## Turn on AI runs (any model provider)
 
@@ -1357,6 +1415,13 @@ rule has no entry here, or an entry names a rule that no longer exists. Commands
   backup-offsite has never succeeded (its log, and `deploy/README.md` for its two IAM commands), or
   `BACKUP_BUCKET` is `none` on purpose. In that case silence this alert explicitly, so the choice is
   visible.
+- **`MfarmFilesNotOffsite`**: the uploaded builds and the sessions' evidence have not reached the
+  bucket for two hours (#393). The database backups are checked separately. Run `docker compose -f
+  deploy/docker-compose.prod.yml logs backup-offsite` and find the `copying ... failed` line. A
+  missing `storage.objects.list` or `get` on a new target bucket is the usual cause.
+- **`MfarmFilesOffsiteUnconfirmed`**: no file copy has ever succeeded. Check that the `appstore` and
+  `artifacts` volumes are mounted into `backup-offsite`, or that `BACKUP_FILES` is `none` on purpose,
+  and then silence this alert explicitly.
 - **`MfarmLiveViewHasNoAgent`**: a device host has READY devices but no agent tunnel, so every live
   view on it is dead. It is judged per host, and an enrolled laptop never counts (D84); the
   Infrastructure page marks the host tunnel-down. On the device host run `journalctl -u mfarm-worker -n50 | grep tunnel`, and check
