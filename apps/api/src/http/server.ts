@@ -10,6 +10,9 @@ import { sessionRoutes } from './routes/sessions.ts';
 import { authRoutes } from './routes/auth.ts';
 import { pairingRoutes, type PairingRoutesOptions } from './routes/pairing.ts';
 import { accountRoutes } from './routes/account.ts';
+import { selfServeRoutes } from './routes/self-serve.ts';
+import { mailerFromEnv, type Mailer } from '../mailer.ts';
+import type { SelfServe } from '../accounts.ts';
 import { artifactRoutes } from './routes/artifacts.ts';
 import { uiRoutes, UI_PATHS } from './routes/ui.ts';
 import { deviceRoutes } from './routes/devices.ts';
@@ -81,6 +84,8 @@ declare module 'fastify' {
     aiGate: () => { slots: ModelSlot[]; injected: boolean };
     /** Whether to mark the session cookie `Secure`. See ServerOptions.secureCookies. */
     secureCookies: boolean;
+    /** Sign-up, reset and mail (ADR-0076): what is on, and the mailer if any. */
+    selfServe: SelfServe;
   }
 }
 
@@ -98,6 +103,9 @@ const PUBLIC_PATHS = new Set([
   // ADR-0073's second step: its credential is the challenge `/auth/login` returned, which only a right
   // password mints, and it is rate limited like the first step.
   '/v1/auth/mfa',
+  // ADR-0076: sign-up, the address check, and password reset are for people with no session. Each
+  // has its own per-IP budget, and each answers 404 when the farm has not turned it on.
+  '/v1/auth/options', '/v1/auth/signup', '/v1/auth/verify', '/v1/auth/password/forgot', '/v1/auth/password/reset',
   /**
    * ADR-0014. An agent asking to be paired HAS NO CREDENTIAL YET — obtaining one is the entire
    * point — so these two cannot be authenticated, exactly like `/v1/workers/register` above.
@@ -327,6 +335,15 @@ export interface ServerOptions {
   /** Per-IP sign-in attempts per minute. Tests raise it; see `routes/auth.ts` for the default. */
   loginRateLimitMax?: number;
   /**
+   * Self-serve accounts (ADR-0076). Each falls back to config: `MFARM_SIGNUP`, the mailer built from
+   * `SMTP_URL` and `MAIL_FROM`, and `MFARM_PUBLIC_URL`. Tests inject a `FakeMailer`.
+   */
+  signup?: 'off' | 'invite' | 'open';
+  mailer?: Mailer | null;
+  publicUrl?: string | null;
+  /** Per-IP requests per ten minutes on each self-serve route. Tests raise it. */
+  selfServeRateLimitMax?: number;
+  /**
    * Run `reap()` on this interval. 0 (the default) leaves it off, which is right for tests — the
    * reaper is fleet-wide, so a suite that shares a database with another one would collect its
    * sessions.
@@ -412,6 +429,15 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
   });
 
   app.decorate('signingKey', loadSigningKey());
+  {
+    const cfg = loadConfig();
+    app.decorate('selfServe', {
+      signup: opts.signup ?? cfg.signupMode,
+      mailer: opts.mailer !== undefined ? opts.mailer : (cfg.mailConfigured ? mailerFromEnv() : null),
+      publicUrl: opts.publicUrl !== undefined ? opts.publicUrl : cfg.publicUrl,
+      log: { warn: (o: object, msg: string) => app.log.warn(o, msg) },
+    } satisfies SelfServe);
+  }
   app.decorate('aiConfigured', () => aiConfigured({ model: opts.aiModel }));
   app.decorate('aiGate', () => ({ slots: opts.aiModel ? [] : configuredSlots(), injected: Boolean(opts.aiModel) }));
 
@@ -746,6 +772,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
   await app.register(uiRoutes);
   await app.register(authRoutes, { prefix: '/v1', loginRateLimitMax: opts.loginRateLimitMax });
   await app.register(accountRoutes, { prefix: '/v1' });
+  await app.register(selfServeRoutes, { prefix: '/v1', selfServe: app.selfServe, rateLimitMax: opts.selfServeRateLimitMax });
   // ADR-0014. Two of its four routes are UNAUTHENTICATED, which is safe for the reason written out
   // in that file: the code they hand out grants nothing until an authenticated admin approves it.
   await app.register(pairingRoutes, { prefix: '/v1', ...(opts.pairing ?? {}) });

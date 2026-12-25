@@ -1043,3 +1043,13 @@
 .si-reach.bad { background: rgba(224, 80, 95, .09); border-color: rgba(224, 80, 95, .26) }
 .si-reach.bad .si-reach-dot { background: var(--bad-dot); animation: none }
 .si-reach.bad .si-reach-text { color: var(--bad-text) }
+
+/* ADR-0076: the self-serve links under the form, shown only when the farm turns them on. */
+.si-account { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px }
+.si-account[hidden] { display: none }
+.si-linkbtn {
+  background: none; border: 0; padding: 0; cursor: pointer;
+  font: 500 12px/1.4 var(--f-ui); color: #A898E0; text-decoration: underline; text-underline-offset: 2px;
+}
+.si-linkbtn:hover { color: #C4B8F0 }
+.si-linkbtn[hidden] { display: none }

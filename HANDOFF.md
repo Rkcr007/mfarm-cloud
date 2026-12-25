@@ -6837,3 +6837,28 @@ when the feature is broken. See issues 37 and 38.
       No Alertmanager e-mail receiver (SMTP credentials on the box, the address in a public repo).
     - Tests: `outside-watch.test.mjs` (7, a fake gcloud), a promtool test for the watchdog.
     - Nothing is watched yet: the uptime check, the heartbeat and Slack are the owner's steps.
+
+224. **SELF-SERVE SIGN-UP AND PASSWORD RESET, OFF UNLESS TURNED ON (ADR-0076).** 2026-12-25. Migration 097.
+    - Mailer: `src/mailer.ts`. SMTP on `node:net`/`node:tls` (implicit TLS, or STARTTLS before
+      AUTH), no dependency, built from `SMTP_URL`, `MAIL_FROM` and `MFARM_PUBLIC_URL`; nothing
+      without them. Tests use `FakeMailer` and a loopback SMTP server.
+    - Reset: `POST /v1/auth/password/forgot` (always 202, same body) mails a 30-minute single-use
+      link to an account that is not a fleet operator's; `POST /v1/auth/password/reset` sets the
+      password, bumps `credential_epoch` and spends the person's other reset links.
+    - Sign-up: `MFARM_SIGNUP=off|invite|open`, default `off`. `POST /v1/auth/signup` makes a person
+      and an org they own (one device at a time, AI budget 0). `open` needs mail, and the account
+      cannot sign in until `POST /v1/auth/verify` takes the mailed link (a right password before that
+      gets 403 `email_unverified` and the link again). A taken address gets the same answer and a
+      notice in its inbox. `invite`: an operator mints `POST /v1/infra/signup-invites`, and the
+      account is confirmed at once.
+    - Tokens are in the URL fragment (`#reset=`, `#verify=`, `#invite=`), stored as SHA-256 in
+      `account_tokens` (deny-all to the tenant pool), and removed from the address bar by the console.
+      `users.email_verified_at` defaults to now(), so every existing and admin-made account is confirmed.
+    - Limits: each public route has a per-IP budget (5 per 10 minutes); three mails per address an hour,
+      counted in the database.
+    - Sign-in page: "Forgot password?" and "Create an account" are drawn only when
+      `GET /v1/auth/options` says they work; one hidden block under the form is the whole landing change.
+    - Audit: `password.reset_requested`, `password.reset`, `account.signed_up`, `account.email_verified`.
+    - Production is unchanged: nothing is set there. The variables are in the RUNBOOK and in the
+      owner's hand-over.
+    - Tests: `self-serve.test.ts` (12), `mailer.test.ts` (9), four console tests.

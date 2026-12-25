@@ -105,10 +105,20 @@ export interface MfaPending {
   expiresAt: Date;
 }
 
-export async function login(email: string, password: string, orgSlug?: string): Promise<UserSession | MfaPending | null> {
+/**
+ * A right password for a self-serve account whose address is not confirmed yet (ADR-0076): no session,
+ * and the route sends the confirmation link again.
+ */
+export interface Unverified {
+  unverified: true;
+  userId: string;
+  email: string;
+}
+
+export async function login(email: string, password: string, orgSlug?: string): Promise<UserSession | MfaPending | Unverified | null> {
   return withSystem(async (c) => {
     const { rows } = await c.query(
-      `SELECT u.id, u.password_hash, u.credential_epoch, m.org_id, m.role, o.slug
+      `SELECT u.id, u.email, u.password_hash, u.credential_epoch, u.email_verified_at, m.org_id, m.role, o.slug
          FROM users u
          JOIN memberships m ON m.user_id = u.id
          JOIN orgs o ON o.id = m.org_id
@@ -139,6 +149,9 @@ export async function login(email: string, password: string, orgSlug?: string): 
       const rehashed = await hashPassword(password);
       await c.query('UPDATE users SET password_hash = $1 WHERE id = $2', [rehashed, row.id]);
     }
+
+    // The password was right, for an address nobody has confirmed yet: nothing until they do.
+    if (!row.email_verified_at) return { unverified: true as const, userId: row.id, email: row.email };
 
     // The password was right. With two-step sign-in on, that buys a challenge, not a session.
     const mfa = await c.query('SELECT 1 FROM user_mfa WHERE user_id = $1 AND enabled_at IS NOT NULL', [row.id]);

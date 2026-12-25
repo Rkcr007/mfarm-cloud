@@ -1,4 +1,5 @@
 import { sweepSecurityEvents } from './audit.ts';
+import { sweepAccountTokens } from './accounts.ts';
 import type { PoolClient } from 'pg';
 import { withTenant, withSystem } from './db.ts';
 import { appStore } from './appstore.ts';
@@ -443,6 +444,8 @@ export async function reap(): Promise<{
      * time like the command trace. The owner pool is the only role that can DELETE there.
      */
     const auditExpired = await sweepSecurityEvents(c, loadConfig().auditRetentionDays);
+    // ADR-0076: sign-up, reset and invitation links a day past their expiry.
+    await sweepAccountTokens(c);
 
     return {
       expired: Number(e.rows[0].n),
