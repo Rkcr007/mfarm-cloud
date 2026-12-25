@@ -6625,3 +6625,21 @@ when the feature is broken. See issues 37 and 38.
       - The two lab devices are different sizes (720×1348 and 1080×2340). Each is self-consistent.
     - Next: the owner accepts or changes ADR-0069, then build it on the API's upgrade chain. Agree
       `roadie:tree.get` with VibiumDev before calling it stable.
+
+212. **AN ORG ADMIN CAN NO LONGER SET ANOTHER ORG'S PASSWORDS (D127).** 2026-12-25.
+    - `POST /v1/account/members` was one upsert on `users` by email, so a password typed into Team → Add
+      someone replaced the farm-wide password of whoever owned that address, in any org.
+    - Now, in one transaction with the person's row locked:
+      - a new address needs a password; an existing person is added without one and keeps their own;
+      - a password for an existing person is a reset, allowed only when the caller's org is their only
+        org, they are not a fleet operator, and an admin is not acting on an owner (409
+        `password_not_yours` / 403 otherwise);
+      - only an owner grants, changes or removes `owner`; the last owner cannot be demoted;
+      - removing a member bumps the farm-wide credential epoch only when no other org is left;
+      - with no org named, sign-in lands in the org the person last signed in to.
+    - Console: the Add someone dialog says to empty the password for an existing account, and the toast
+      reads `passwordSet` rather than `created`.
+    - Audit of the same shape elsewhere: every definer function the app pool can execute takes `p_org`
+      (or a host); API key and enrollment revokes are scoped by org; device forget checks visibility
+      through RLS first. Nothing else found.
+    - Tests: eight in `account.test.ts`; seven fail on the old route. A live attempt was not run.

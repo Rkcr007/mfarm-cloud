@@ -56,12 +56,12 @@ function parseWhen(raw: string | undefined): Date | null {
  * wrong for handing out credentials. Reads below stay open to any member: seeing who your
  * colleagues are is not a privilege, and hiding it would only push people back to SSH.
  */
-function requireOrgAdmin(req: FastifyRequest): { userId: string; orgId: string } {
+function requireOrgAdmin(req: FastifyRequest): { userId: string; orgId: string; role: 'owner' | 'admin' } {
   const { userId, orgId, role } = requireUser(req);
   if (role !== 'owner' && role !== 'admin') {
     throw forbidden('Only an owner or admin can change team members or API keys.');
   }
-  return { userId, orgId };
+  return { userId, orgId, role };
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -314,59 +314,136 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
-   * POST /v1/account/members — add a person, or reset one's password.
+   * POST /v1/account/members — add a person, change a member's role, or reset a password.
    *
    * NOT an invite: there is no mail transport on this farm and inventing one to send a link would be
    * a second system to keep alive for a two-device box. The password is generated or supplied here
    * and shown to the admin ONCE, which is the same shape `farm-up.sh` already uses for the seeded
    * console account. Say so in the UI rather than implying an email is on its way.
+   *
+   * ------------------------------------------------ A PASSWORD IS THE PERSON'S, NOT THE ORG'S (D127)
+   *
+   * `users.password_hash` is ONE value per person across the whole farm; a membership is per org.
+   * This route used to be a single `INSERT ... ON CONFLICT (lower(email)) DO UPDATE SET
+   * password_hash = ...`, so an admin of one org who typed the address of somebody in ANOTHER org
+   * replaced that person's farm-wide password. The org scope on the membership insert below was real,
+   * and it was the wrong half: the write that mattered was to `users`, which has no org at all.
+   *
+   * So the rules, decided inside one transaction with the person's row locked:
+   *
+   *   a new address            -- a password is required; the person and the membership are made.
+   *   an existing person       -- added (or their role changed) WITHOUT a password, and they keep
+   *                               their own. The password is optional for exactly this case.
+   *   a password for an existing person is a RESET, and it is only this org's to make when this org
+   *                               is the ONLY org they belong to, they are not a fleet operator (a
+   *                               farm-wide authority no org grants), and the caller outranks or
+   *                               equals them (an admin does not reset an owner). Otherwise 409.
+   *
+   * And the role rules the old upsert never had: only an owner grants or takes away `owner`, and
+   * the last owner cannot be demoted, for the same reason the DELETE below refuses to remove them.
    */
   app.post('/account/members', async (req, reply) => {
-    const { orgId } = requireOrgAdmin(req);
+    const { orgId, role: callerRole } = requireOrgAdmin(req);
     const body = (req.body ?? {}) as { email?: unknown; password?: unknown; role?: unknown };
 
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     if (!EMAIL_RE.test(email)) throw badRequest('A valid email address is required.');
 
-    const role = typeof body.role === 'string' ? body.role : 'member';
+    const roleGiven = typeof body.role === 'string';
+    const role = roleGiven ? body.role as string : 'member';
     if (role !== 'owner' && role !== 'admin' && role !== 'member') {
       throw badRequest("role must be one of 'owner', 'admin' or 'member'.");
     }
 
+    // Absent, null and "" all mean "no password": the console sends an empty field for "keep theirs".
     const password = typeof body.password === 'string' ? body.password : '';
-    if (password.length < MIN_PASSWORD_LENGTH) {
+    if (password !== '' && password.length < MIN_PASSWORD_LENGTH) {
       throw badRequest(`password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
     }
+    // Hashed before the transaction: scrypt is ~100 ms and the row lock below should not wait on it.
+    const digest = password ? await hashPassword(password) : null;
 
-    const digest = await hashPassword(password);
+    if (role === 'owner' && callerRole !== 'owner') {
+      throw forbidden('Only an owner can make someone an owner.');
+    }
 
-    // `withSystem`, so the org scope below is the whole of the authorization — see the file header.
+    // `withSystem`, so the scope in every statement below is the whole of the authorization.
     const result = await withSystem(async (c) => {
-      // Bump `credential_epoch` on a password change so every browser session minted under the old
-      // one stops authenticating at its next request. This is the same trick `upsertUser` uses, and
-      // it is what makes "reset a password" a real revocation rather than a cosmetic one.
-      const u = await c.query<{ id: string; created: boolean }>(
-        `INSERT INTO users (email, password_hash)
-         VALUES (lower($1), $2)
-         ON CONFLICT (lower(email)) DO UPDATE
-           SET password_hash = EXCLUDED.password_hash,
-               credential_epoch = users.credential_epoch + 1
-         RETURNING id, (xmax = 0) AS created`,
-        [email, digest],
-      );
-      const userId = u.rows[0].id;
+      const found = await c.query<{ id: string; operator: boolean }>(
+        'SELECT id, operator FROM users WHERE lower(email) = lower($1) FOR UPDATE', [email]);
+
+      if (found.rows.length === 0) {
+        if (!digest) {
+          throw badRequest(`Nobody on this farm has that address yet, so they need a password (at least ${MIN_PASSWORD_LENGTH} characters).`);
+        }
+        // ON CONFLICT DO NOTHING covers the race where the same address is created between the
+        // SELECT and here; that case reads as "exists" and is retried by the person, not overwritten.
+        const made = await c.query<{ id: string }>(
+          `INSERT INTO users (email, password_hash) VALUES (lower($1), $2)
+           ON CONFLICT (lower(email)) DO NOTHING RETURNING id`, [email, digest]);
+        if (made.rows.length === 0) {
+          throw conflict('member_changed', 'That address was created a moment ago by someone else. Try again.');
+        }
+        const userId = made.rows[0].id;
+        await c.query('INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, userId, role]);
+        return { userId, created: true, role, passwordSet: true, added: true };
+      }
+
+      const user = found.rows[0];
+      const ms = await c.query<{ org_id: string; role: string }>(
+        'SELECT org_id, role FROM memberships WHERE user_id = $1', [user.id]);
+      const here = ms.rows.find((m) => m.org_id === orgId) ?? null;
+      const elsewhere = ms.rows.some((m) => m.org_id !== orgId);
+
+      if (digest) {
+        if (elsewhere || user.operator) {
+          throw conflict('password_not_yours',
+            'This person has an account that is not only this organisation\'s, so their password is theirs to change. '
+            + 'Leave the password empty to add them with the one they already have.');
+        }
+        if (here?.role === 'owner' && callerRole !== 'owner') {
+          throw forbidden('Only an owner can reset an owner\'s password.');
+        }
+      }
+
+      // Role changes on an existing member. An admin may not touch an owner, and the last owner stays.
+      let newRole = role;
+      if (here) {
+        if (!roleGiven) newRole = here.role;
+        if (here.role === 'owner' && newRole !== 'owner') {
+          if (callerRole !== 'owner') throw forbidden('Only an owner can change an owner\'s role.');
+          const owners = await c.query<{ n: string }>(
+            "SELECT count(*) AS n FROM memberships WHERE org_id = $1 AND role = 'owner'", [orgId]);
+          if (Number(owners.rows[0].n) <= 1) {
+            throw conflict('last_owner', 'This is the only owner. Promote someone else first.');
+          }
+        }
+      }
+
+      if (digest) {
+        // The epoch bump is what makes a reset a real revocation: every session minted under the old
+        // password stops authenticating at its next request. Safe to apply farm-wide only because
+        // the checks above proved this org is the only one the person belongs to.
+        await c.query(
+          'UPDATE users SET password_hash = $2, credential_epoch = credential_epoch + 1 WHERE id = $1',
+          [user.id, digest]);
+      }
       const m = await c.query<{ role: string }>(
         `INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, $3)
          ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role
          RETURNING role`,
-        [orgId, userId, role],
+        [orgId, user.id, newRole],
       );
-      return { userId, created: u.rows[0].created, role: m.rows[0].role };
+      return { userId: user.id, created: false, role: m.rows[0].role, passwordSet: Boolean(digest), added: !here };
     });
 
     return reply.code(result.created ? 201 : 200).send({
       member: { userId: result.userId, email, role: result.role },
       created: result.created,
+      // Said separately because "200, not created" used to mean "password reset" and no longer does:
+      // an existing person added from another org keeps their own password.
+      passwordSet: result.passwordSet,
+      added: result.added,
     });
   });
 
@@ -379,7 +456,7 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
    * expires, which for a seven-day cookie is not a revocation anyone should rely on.
    */
   app.delete<{ Params: { userId: string } }>('/account/members/:userId', async (req) => {
-    const { userId: actorId, orgId } = requireOrgAdmin(req);
+    const { userId: actorId, orgId, role: callerRole } = requireOrgAdmin(req);
     const target = req.params.userId;
 
     // Refusing self-removal is not paternalism: an admin who removes their own last admin
@@ -394,6 +471,9 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
         'SELECT role FROM memberships WHERE org_id = $1 AND user_id = $2', [orgId, target],
       );
       if (existing.rows.length === 0) throw notFound('Member');
+      if (existing.rows[0].role === 'owner' && callerRole !== 'owner') {
+        throw forbidden('Only an owner can remove an owner.');
+      }
 
       // An org with no owner cannot promote anyone, so this is a one-way door worth refusing at.
       if (existing.rows[0].role === 'owner') {
@@ -406,12 +486,18 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       }
 
       await c.query('DELETE FROM memberships WHERE org_id = $1 AND user_id = $2', [orgId, target]);
-      // Every session this person holds anywhere stops working. Broader than this org, and that is
-      // the safe direction to be wrong in for a revocation.
-      await c.query(
-        'UPDATE users SET credential_epoch = credential_epoch + 1 WHERE id = $1', [target],
-      );
+      // This org's sessions end here: deleted, and `authenticateSession` joins the membership, so
+      // one that slipped through would fail anyway.
+      //
+      // The farm-wide epoch bump is ONLY for a person with no other org left (D127). It used to run
+      // unconditionally, which let an admin who had added somebody from another org remove them
+      // again and sign them out of that other org too -- a revocation one org may make about itself,
+      // applied to an account it does not own.
       await c.query('DELETE FROM user_sessions WHERE user_id = $1 AND org_id = $2', [target, orgId]);
+      const rest = await c.query('SELECT 1 FROM memberships WHERE user_id = $1 LIMIT 1', [target]);
+      if (rest.rows.length === 0) {
+        await c.query('UPDATE users SET credential_epoch = credential_epoch + 1 WHERE id = $1', [target]);
+      }
       return { removed: true };
     });
   });
