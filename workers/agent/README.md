@@ -4,9 +4,24 @@ Runs on a device host. Registers with the control plane, serves the data plane t
 to, meters usage, and returns devices to the pool after a snapshot reset.
 
 ```bash
-npm test          # 115 tests, against a real control plane on a real port
-npm start         # requires the env below
+npm test          # against a real control plane on a real port
+npm start         # from a checkout; requires the env below
 ```
+
+### As a package
+
+`@mfarm/agent` is publishable (`npm pack` here builds it): `build.mjs` compiles the TypeScript and
+vendors the private `@mfarm/protocol` into `dist/`, and the package's one bin is `mfarm-agent`. On a
+machine with Node 22 or later and no checkout:
+
+```bash
+npx @mfarm/agent              # same environment variables as below
+npx @mfarm/agent --version
+```
+
+Until the first publish (the `@mfarm` owner's, with 2FA) that command 404s and the checkout is the
+way in. adb, Appium and scrcpy are not dependencies of the package: they are installed on the
+machine, as below.
 
 | Variable | Required | Notes |
 |---|---|---|

@@ -1,0 +1,23 @@
+{
+  // THE PUBLISH BUILD for `@mfarm/agent`, run by `build.mjs` (and so by `prepack`). Like the CLI's
+  // (apps/cli/tsconfig.build.json): the repo runs TypeScript on Node's type stripping, a published
+  // package carries plain JavaScript for a stranger's Node.
+  //
+  // It compiles `.build/src`, not `src`: `build.mjs` stages the agent's sources there with
+  // `@mfarm/protocol` copied in beside them, because that package is private raw TypeScript and a
+  // tarball importing it could not resolve.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": ".build/src",
+    "rewriteRelativeImportExtensions": true,
+    "declaration": false,
+    "sourceMap": true,
+    "inlineSources": true,
+    "removeComments": false
+  },
+  "include": [".build/src/**/*.ts"],
+  // Replaces the root's, which excludes `.build` so `npm run typecheck` never sees a staged copy.
+  "exclude": ["**/node_modules"]
+}

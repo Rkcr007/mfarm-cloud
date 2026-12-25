@@ -1456,7 +1456,16 @@ async function main(): Promise<void> {
   process.on('exit', () => { for (const s of supervisors) s.killSync(); });
 }
 
-main().catch((e: Error) => {
-  console.error('[agent] fatal:', e.message);
-  process.exit(1);
-});
+/**
+ * `mfarm-agent --version` answers and exits before anything starts: the published package's smoke
+ * test (CI's "The agent tarball installs and runs") needs one call that proves the bin, the compiled
+ * imports and `../package.json` all resolve, without a farm, a device or a token.
+ */
+if (process.argv.includes('--version')) {
+  console.log((await agentVersion()) ?? 'unknown');
+} else {
+  main().catch((e: Error) => {
+    console.error('[agent] fatal:', e.message);
+    process.exit(1);
+  });
+}

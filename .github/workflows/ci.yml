@@ -558,6 +558,69 @@ jobs:
           # Help must work without an API key. It is the first thing anyone runs.
           ./node_modules/.bin/mfarm --help > /dev/null
 
+  agent-package:
+    name: The agent tarball installs and runs
+    runs-on: ubuntu-latest
+    # Cold, uncached install, for the reason the CLI's `package` job gives: the point is the install a
+    # stranger gets. werift and ws make it slower than the CLI's, hence 20 minutes.
+    timeout-minutes: 20
+    # `@mfarm/agent` runs from source in this repo and imports `@mfarm/protocol`, a private package of
+    # raw TypeScript. `build.mjs` vendors that package into `dist/` and compiles; everything that can
+    # break between the source and the tarball (the bin path, a `.ts` specifier, a protocol import
+    # left in, `../package.json` resolving to the consumer's) is invisible to `npm test`.
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js ${{ matrix.node }}
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install the build toolchain
+        run: npm ci --ignore-scripts
+
+      - name: Build and pack
+        working-directory: workers/agent
+        run: npm pack --pack-destination "${RUNNER_TEMP}"
+
+      - name: Install it as a stranger would, and run it
+        run: |
+          set -euo pipefail
+          expected="$(node -p "require('${GITHUB_WORKSPACE}/workers/agent/package.json').version")"
+          tarball="$(ls "${RUNNER_TEMP}"/mfarm-agent-*.tgz)"
+
+          # Nothing private may be named in the tarball's manifest: a dependency on @mfarm/protocol
+          # would 404 for everyone outside this repo.
+          tar -xzOf "${tarball}" package/package.json | node -e '
+            const m = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const bad = Object.keys(m.dependencies ?? {}).filter((d) => d.startsWith("@mfarm/"));
+            if (m.private || bad.length) { console.error(`private: ${m.private}; workspace deps: ${bad}`); process.exit(1); }'
+
+          mkdir -p "${RUNNER_TEMP}/consumer"
+          cd "${RUNNER_TEMP}/consumer"
+          npm init -y > /dev/null
+          npm install "${tarball}"
+
+          # One call through the whole chain: the bin and its shebang, every compiled import including
+          # the vendored protocol, and `../package.json` resolving to the agent's own version.
+          got="$(./node_modules/.bin/mfarm-agent --version)"
+          echo "mfarm-agent --version -> ${got} (expected ${expected}) on node $(node --version)"
+          [ "${got}" = "${expected}" ] || {
+            echo "::error title=Wrong version::the installed agent reports '${got}', package.json says '${expected}'"
+            exit 1
+          }
+
+          # ESM links every static import before the first line runs, so --version has already loaded
+          # what index.ts imports. These two are loaded directly too, in case either becomes lazy.
+          node --input-type=module -e "await import('@mfarm/agent/dist/agent.js'); await import('@mfarm/agent/dist/devices/phone-stream.js')"
+
   published-cli:
     name: The version action.yml pins is really on npm
     runs-on: ubuntu-latest

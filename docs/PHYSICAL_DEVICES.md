@@ -148,6 +148,10 @@ APPIUM_ENABLED=1 \
 npm start -w @mfarm/agent
 ```
 
+From a checkout, as above. Once `@mfarm/agent` is on npm (it is publishable since 2026-12-25; the
+first publish needs the `@mfarm` owner's 2FA), the last line is `npx @mfarm/agent` instead, on any
+machine with Node 22 or later and no checkout. The environment is the same.
+
 `PHYSICAL_ENABLED` is **opt-in on purpose**. Discovery is only a read, but enrolling what it finds
 puts a handset somewhere other people's sessions can drive it — that should never happen because
 somebody started an agent with a phone plugged in for unrelated reasons.
