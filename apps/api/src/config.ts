@@ -186,6 +186,20 @@ export interface Config {
   auditRetentionDays: number;
 
   /**
+   * Self-serve accounts (ADR-0076). `off` (the default): only an admin adds people. `invite`: a
+   * person with an invitation a fleet operator made may create an account and an org. `open`:
+   * anybody may, and must confirm their address before they can sign in.
+   */
+  signupMode: 'off' | 'invite' | 'open';
+  /**
+   * Whether outgoing mail is configured (`SMTP_URL` and `MAIL_FROM`). The URL carries a password,
+   * so it is not on Config: `mailer.ts` reads it. Without mail, password reset is off.
+   */
+  mailConfigured: boolean;
+  /** The farm's own https address, for links in mail. Required with mail. */
+  publicUrl: string | null;
+
+  /**
    * Public base url of the data-plane route, or null when no live view is reachable.
    *
    * The worker's own `hosts.endpoint` is what a program on the network dials. This is what a
@@ -889,6 +903,47 @@ export function parseConfig(env: Env): Config {
     env.AUDIT_RETENTION_DAYS, 'AUDIT_RETENTION_DAYS', 400, 30, 3650, problems,
   );
 
+  // ADR-0076: self-serve sign-up and password reset, both off unless the operator turns them on.
+  const signupRaw = (env.MFARM_SIGNUP ?? 'off').trim().toLowerCase();
+  if (!['off', 'invite', 'open'].includes(signupRaw)) {
+    problems.push(`MFARM_SIGNUP must be one of off | invite | open, not ${JSON.stringify(signupRaw)}`);
+  }
+  const signupMode = (['off', 'invite', 'open'].includes(signupRaw) ? signupRaw : 'off') as 'off' | 'invite' | 'open';
+  const smtpUrl = env.SMTP_URL?.trim() || '';
+  const mailFrom = env.MAIL_FROM?.trim() || '';
+  const publicUrlRaw = env.MFARM_PUBLIC_URL?.trim() || '';
+  let publicUrl: string | null = null;
+  if (publicUrlRaw) {
+    try {
+      const u = new URL(publicUrlRaw);
+      if (u.protocol !== 'https:' && (isProduction || u.protocol !== 'http:')) {
+        problems.push(`MFARM_PUBLIC_URL="${publicUrlRaw}" must be an https:// address: it is the link in every reset mail.`);
+      } else publicUrl = publicUrlRaw.replace(/\/+$/, '');
+    } catch {
+      problems.push(`MFARM_PUBLIC_URL="${publicUrlRaw}" is not a url.`);
+    }
+  }
+  if (smtpUrl) {
+    try {
+      const u = new URL(smtpUrl);
+      if (u.protocol !== 'smtp:' && u.protocol !== 'smtps:') problems.push('SMTP_URL must start smtp:// or smtps://');
+      else if (isProduction && u.searchParams.get('starttls') === 'off') {
+        problems.push('SMTP_URL has ?starttls=off in production: the SMTP password and every reset link would cross the network in clear.');
+      }
+    } catch {
+      // Never echo it: it carries the SMTP password.
+      problems.push('SMTP_URL is not a url (smtp://user:pass@host:587 or smtps://user:pass@host:465).');
+    }
+    if (!mailFrom) problems.push('SMTP_URL is set without MAIL_FROM: a mail needs a sender.');
+    if (!publicUrlRaw) problems.push('SMTP_URL is set without MFARM_PUBLIC_URL: a reset mail needs a link to the farm.');
+  } else if (mailFrom) {
+    problems.push('MAIL_FROM is set without SMTP_URL: there is nothing to send it with.');
+  }
+  const mailConfigured = Boolean(smtpUrl && mailFrom && publicUrl);
+  if (signupMode === 'open' && !smtpUrl) {
+    problems.push('MFARM_SIGNUP=open needs mail (SMTP_URL): a new account must confirm its address before it can sign in.');
+  }
+
   // 512 MB. Comfortably past a large debug build with every ABI in it, and far short of a number
   // that lets one upload fill the disk the snapshots live on.
   const appMaxUploadBytes = intVar(
@@ -980,6 +1035,9 @@ export function parseConfig(env: Env): Config {
     videoRetentionHours,
     commandRetentionHours,
     auditRetentionDays,
+    signupMode,
+    mailConfigured,
+    publicUrl,
     dataPlanePublicBase,
     turnUrls,
     turnSecretSource: turnSecret ? 'environment' as const : 'none' as const,

@@ -9,6 +9,7 @@ import {
 } from '../../mfa.ts';
 import { withSystem } from '../../db.ts';
 import { origin, recordSecurityEvent } from '../../audit.ts';
+import { resendVerification } from '../../accounts.ts';
 
 /**
  * Sign-in for people.
@@ -101,6 +102,16 @@ export async function authRoutes(
       return reply.code(401).send({
         error: { code: 'invalid_credentials', message: 'That email and password do not match an account.' },
       });
+    }
+
+    /**
+     * A SELF-SERVE ACCOUNT WHOSE ADDRESS IS NOT CONFIRMED (ADR-0076). The password was right, so this
+     * tells the person nothing they did not know; the link goes out again (within the hourly limit).
+     */
+    if ('unverified' in session) {
+      await resendVerification(app.selfServe, session.userId);
+      return reply.code(403).send({ error: { code: 'email_unverified',
+        message: `Confirm your address first: we have sent a link to ${session.email}. Open it, then sign in.` } });
     }
 
     /**

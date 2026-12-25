@@ -18289,6 +18289,136 @@ $('signout').addEventListener('click', async () => {
   showSignin();
 });
 
+/* ---------------------------------------------------------------- self-serve accounts (ADR-0076)
+ *
+ * Forgot password and Create an account, under the sign-in form, and the three links a mail can
+ * carry: `#reset=`, `#verify=` and `#invite=`. Each is drawn only when the farm turns it on: `GET
+ * /v1/auth/options` is public, and an API that does not know it offers nothing. The token travels in
+ * the FRAGMENT, so no server or proxy logs it, and it is taken out of the address bar and the
+ * history the moment the page reads it.
+ */
+
+state.signinOptions = { signup: 'off', passwordReset: false };
+
+/** Read a mailed link off the address once, and remove it from the address bar and history. */
+export function takeAccountLink(hash = location.hash) {
+  const m = /^#(reset|verify|invite)=([A-Za-z0-9_-]{20,100})$/.exec(hash || '');
+  if (!m) return null;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch { /* still works */ }
+  return { kind: m[1], token: m[2] };
+}
+
+export async function loadSigninOptions() {
+  try {
+    const o = await api('/v1/auth/options');
+    if (o && typeof o === 'object') state.signinOptions = { signup: o.signup || 'off', passwordReset: Boolean(o.passwordReset) };
+  } catch { /* an API without self-serve: nothing is offered */ }
+  paintSigninOptions();
+}
+
+export function paintSigninOptions() {
+  const o = state.signinOptions;
+  $('si-forgot').hidden = !o.passwordReset;
+  // `invite` has no button: the invitation's own link opens the form.
+  $('si-signup').hidden = o.signup !== 'open';
+  $('si-account').hidden = $('si-forgot').hidden && $('si-signup').hidden;
+}
+
+function accountField(label, input, hint) {
+  return h('label', { class: 'stack tight' },
+    h('span', { class: 'micro', text: label }), input,
+    hint ? h('span', { class: 'caption', text: hint }) : null);
+}
+
+/** Back to the sign-in form with the address filled in, and a word about what just happened. */
+function backToSignin(email, title, message) {
+  closeOverlays();
+  if (email) $('email').value = email;
+  openSigninOverlay('signin');
+  if (title) toast(title, message || '', 'ok');
+}
+
+export function forgotPasswordDialog() {
+  openSigninOverlay(null);
+  const email = h('input', { class: 'input', id: 'forgot-email', type: 'email', autocomplete: 'username', value: $('email').value.trim() });
+  formDialog({
+    title: 'Reset your password',
+    lead: 'If this address has an account, we will mail it a link to choose a new password. The link works once, for 30 minutes.',
+    fields: [accountField('Email', email)],
+    submit: 'Send the link',
+    onSubmit: async () => {
+      if (!email.value.trim()) throw new Error('Enter your email address.');
+      const out = await api('/v1/auth/password/forgot', { method: 'POST', body: { email: email.value.trim() } });
+      backToSignin(email.value.trim(), 'Check your email', out?.message);
+    },
+  });
+}
+
+export function resetPasswordDialog(token) {
+  openSigninOverlay(null);
+  const pw = h('input', { class: 'input', id: 'reset-password', type: 'password', autocomplete: 'new-password', minlength: '12' });
+  const again = h('input', { class: 'input', id: 'reset-again', type: 'password', autocomplete: 'new-password' });
+  formDialog({
+    title: 'Choose a new password',
+    lead: 'Every place you are signed in will be signed out. Two-step sign-in, if it is on, stays on.',
+    fields: [accountField('New password', pw, 'At least 12 characters.'), accountField('Again', again)],
+    submit: 'Set the password',
+    onSubmit: async () => {
+      if (pw.value.length < 12) throw new Error('Use at least 12 characters.');
+      if (pw.value !== again.value) throw new Error('The two passwords are not the same.');
+      await api('/v1/auth/password/reset', { method: 'POST', body: { token, password: pw.value } });
+      backToSignin('', 'Password changed', 'Sign in with the new one.');
+    },
+  });
+}
+
+export function signupDialog(invite) {
+  openSigninOverlay(null);
+  const email = h('input', { class: 'input', id: 'signup-email', type: 'email', autocomplete: 'username' });
+  const pw = h('input', { class: 'input', id: 'signup-password', type: 'password', autocomplete: 'new-password', minlength: '12' });
+  const org = h('input', { class: 'input', id: 'signup-org', maxlength: '80', placeholder: 'e.g. Acme QA' });
+  formDialog({
+    title: 'Create an account',
+    lead: invite
+      ? 'Use the address the invitation was sent to. You get an organisation of your own, and you own it.'
+      : 'You get an organisation of your own, and you own it. We mail you a link to confirm the address before you can sign in.',
+    fields: [
+      accountField('Email', email),
+      accountField('Password', pw, 'At least 12 characters.'),
+      accountField('Organisation', org, 'Your team or company. You can invite people to it later.'),
+    ],
+    submit: 'Create the account',
+    onSubmit: async () => {
+      if (!email.value.trim()) throw new Error('Enter your email address.');
+      if (pw.value.length < 12) throw new Error('Use a password of at least 12 characters.');
+      if (!org.value.trim()) throw new Error('Name your organisation.');
+      const out = await api('/v1/auth/signup', { method: 'POST', body: {
+        email: email.value.trim(), password: pw.value, orgName: org.value.trim(), ...(invite ? { invite } : {}) } });
+      backToSignin(email.value.trim(), out?.verified ? 'Your account is ready' : 'Check your email', out?.message);
+    },
+  });
+}
+
+/** A link from a mail, opened on a signed-out page. */
+export async function openAccountLink(link) {
+  if (!link) return;
+  // The landing page's own invitation would open the sign-in form over this one.
+  cancelSigninInvite();
+  if (link.kind === 'reset') resetPasswordDialog(link.token);
+  else if (link.kind === 'invite') signupDialog(link.token);
+  else if (link.kind === 'verify') {
+    try {
+      const out = await api('/v1/auth/verify', { method: 'POST', body: { token: link.token } });
+      backToSignin('', 'Address confirmed', out?.message || 'Sign in.');
+    } catch (e) {
+      showSignin(e.message);
+    }
+  }
+}
+
+$('si-forgot').addEventListener('click', () => forgotPasswordDialog());
+$('si-signup').addEventListener('click', () => signupDialog(null));
+
 /*
  * THE CI HUB URL IS NO LONGER ON THIS PAGE, and nothing is lost with it. The design has no slot for
  * it, and the console shows the same url in three places behind the sign-in — which is where it is
@@ -18570,4 +18700,9 @@ function renderSigninDiagram() {
 renderSigninDiagram();
 
 checkReach();
-boot().catch(() => showSignin());
+loadSigninOptions();
+{
+  // Taken before boot, so a mailed token is off the address bar however boot ends.
+  const accountLink = takeAccountLink();
+  boot().catch(() => { showSignin(); openAccountLink(accountLink); });
+}

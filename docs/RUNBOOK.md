@@ -1024,6 +1024,26 @@ measured on is recorded beside it. A model change keeps the hash and is judged b
 Until a model key is set (#397), the baseline holds the hash and no score. The first measured score
 is always recorded.
 
+## Self-serve sign-up and password reset (ADR-0076)
+
+Both are OFF until these are set in `deploy/.env` on the control plane:
+
+| Variable | Example | What it does |
+| --- | --- | --- |
+| `SMTP_URL` | `smtps://USER:PASS@smtp.example.com:465` | Turns mail on. `smtp://…:587` must offer STARTTLS. Percent-encode `@`, `:` and `/` in the password. |
+| `MAIL_FROM` | `MFARM <noreply@mfarm.app>` | The sender. The domain needs SPF and DKIM for the provider, or the mail lands in spam. |
+| `MFARM_PUBLIC_URL` | `https://farm.mfarm.app` | The base of every link in a mail. |
+| `MFARM_SIGNUP` | `off` (default), `invite`, `open` | `invite`: an operator invites by address. `open`: anybody, after confirming the address. `open` refuses to start without mail. |
+
+- With the three mail settings and `MFARM_SIGNUP=off`, only "Forgot password?" appears.
+- An operator invites with `POST /v1/infra/signup-invites {"email": "…"}`, signed in, with the CSRF
+  header. The response carries the link, which is also mailed.
+- A self-serve org starts with `max_concurrent = 1` and `ai_monthly_budget_inr = 0`. Raise them in
+  SQL for a customer who should have more.
+- A mail that fails to send is logged as `mail not sent` (`docker compose logs api | grep 'mail not sent'`).
+  It is not retried; the person asks again.
+- Fleet operators are never sent a reset link. Reset one with `create-user` on the control plane.
+
 ## Decide a risky action: the approval queue (ADR-0060)
 
 An agent run with an action policy (an MFarm Arc mission) classifies every action before it reaches

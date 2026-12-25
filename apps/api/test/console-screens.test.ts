@@ -6468,6 +6468,107 @@ describe('the infrastructure operations centre', () => {
     });
   });
 
+  /** ADR-0076: the self-serve links under the sign-in form, and the links a mail carries. */
+  describe('self-serve accounts on the sign-in page', () => {
+    const el = (id: string) => (globalThis as any).document.getElementById(id);
+    const TOKEN = 'A'.repeat(43);
+    function capture(answer: Record<string, unknown> = { ok: true }) {
+      const calls: Array<{ url: string; body: any }> = [];
+      const original = globalThis.fetch;
+      globalThis.fetch = (async (url: string, init: { body?: string } = {}) => {
+        calls.push({ url: String(url), body: init.body ? JSON.parse(init.body) : undefined });
+        return { ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: async () => answer, text: async () => JSON.stringify(answer) };
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      }) as any;
+      return { calls, restore: () => { globalThis.fetch = original; } };
+    }
+    /** An element the dialog built, by id: the shim's getElementById mints a new one for an unknown id. */
+    const inDialog = (id: string): any => {
+      const walk = (n: any): any => {
+        for (const c of n?.children ?? []) {
+          if (c?.id === id || c?.getAttribute?.('id') === id) return c;
+          const d = walk(c);
+          if (d) return d;
+        }
+        return null;
+      };
+      const found = walk(el('dialog'));
+      assert.ok(found, `no #${id} in the dialog`);
+      return found;
+    };
+    const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)); };
+
+    test('nothing is offered unless the farm turns it on, and an invitation-only farm draws no sign-up button', () => {
+      mod.state.signinOptions = { signup: 'off', passwordReset: false };
+      mod.paintSigninOptions();
+      assert.equal(el('si-account').hidden, true);
+      mod.state.signinOptions = { signup: 'open', passwordReset: true };
+      mod.paintSigninOptions();
+      assert.equal(el('si-account').hidden, false);
+      assert.equal(el('si-forgot').hidden, false);
+      assert.equal(el('si-signup').hidden, false);
+      mod.state.signinOptions = { signup: 'invite', passwordReset: false };
+      mod.paintSigninOptions();
+      assert.equal(el('si-signup').hidden, true);
+      assert.equal(el('si-account').hidden, true);
+    });
+
+    test('a mailed link is read once and taken off the address; a route is not a link', () => {
+      (globalThis as any).location.hash = `#reset=${TOKEN}`;
+      assert.deepEqual(mod.takeAccountLink(), { kind: 'reset', token: TOKEN });
+      assert.equal((globalThis as any).location.hash, '', 'the token stayed in the address bar');
+      assert.equal(mod.takeAccountLink('#/fleet'), null);
+      assert.equal(mod.takeAccountLink('#reset=short'), null);
+    });
+
+    test('a reset link opens the new-password form, which checks the two match and sends the token', async () => {
+      const { calls, restore } = capture();
+      try {
+        await mod.openAccountLink({ kind: 'reset', token: TOKEN });
+        const d = el('dialog');
+        assert.match(textOf(d), /Choose a new password/);
+        inDialog('reset-password').value = 'a-long-new-password';
+        inDialog('reset-again').value = 'something-else-entirely';
+        findByText(d, 'Set the password').click();
+        await tick();
+        assert.equal(calls.length, 0, 'two different passwords were sent');
+        assert.match(textOf(d), /not the same/);
+        inDialog('reset-again').value = 'a-long-new-password';
+        findByText(d, 'Set the password').click();
+        await tick();
+        assert.deepEqual(calls.map((c) => c.url), ['/v1/auth/password/reset']);
+        assert.deepEqual(calls[0]!.body, { token: TOKEN, password: 'a-long-new-password' });
+      } finally {
+        restore();
+        mod.closeOverlays();
+      }
+    });
+
+    test('Forgot password? sends the address, and an invitation link opens sign-up carrying it', async () => {
+      const { calls, restore } = capture({ ok: true, message: 'If that address has an account…' });
+      try {
+        mod.forgotPasswordDialog();
+        inDialog('forgot-email').value = 'priya@example.test';
+        findByText(el('dialog'), 'Send the link').click();
+        await tick();
+        assert.deepEqual(calls[0], { url: '/v1/auth/password/forgot', body: { email: 'priya@example.test' } });
+
+        await mod.openAccountLink({ kind: 'invite', token: TOKEN });
+        inDialog('signup-email').value = 'priya@example.test';
+        inDialog('signup-password').value = 'a-long-new-password';
+        inDialog('signup-org').value = 'Acme QA';
+        findByText(el('dialog'), 'Create the account').click();
+        await tick();
+        assert.equal(calls[1]!.url, '/v1/auth/signup');
+        assert.deepEqual(calls[1]!.body, { email: 'priya@example.test', password: 'a-long-new-password', orgName: 'Acme QA', invite: TOKEN });
+      } finally {
+        restore();
+        mod.closeOverlays();
+      }
+    });
+  });
+
   describe('the audit log page', () => {
     const el = (id: string) => (globalThis as any).document.getElementById(id);
     const seedAudit = () => {

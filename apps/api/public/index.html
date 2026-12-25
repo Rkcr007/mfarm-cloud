@@ -211,6 +211,12 @@
             <button class="si-submit" type="submit" id="signin-btn">Sign in</button>
           </form>
 
+          <!-- ADR-0076: drawn only when the farm turns them on (GET /v1/auth/options). -->
+          <div class="si-account" id="si-account" hidden>
+            <button type="button" class="si-linkbtn" id="si-forgot" hidden>Forgot password?</button>
+            <button type="button" class="si-linkbtn" id="si-signup" hidden>Create an account</button>
+          </div>
+
           <div class="si-sessions">You stay signed in for 7 days</div>
 
           <div class="si-modal-foot">
