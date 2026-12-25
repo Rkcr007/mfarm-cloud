@@ -173,6 +173,9 @@ function device(overrides: Record<string, unknown> = {}) {
     probe: ok,
     // The real default is 5 minutes. Nothing here needs to wait for a device that is never coming.
     bootTimeoutMs: 2_000,
+    // Never the machine's own sudo: a test host that can shape would declare it. The network tests
+    // below pass a fake that models `tc`.
+    sudoPath: '/usr/bin/false',
     ...overrides,
   } as ConstructorParameters<typeof CuttlefishDevice>[0]);
 }
@@ -1421,6 +1424,122 @@ ${opts.fail ? 'echo "Failed to send gps location data" >&2; exit 1' : 'exit 0'}
     await installUpdateLocation({ fail: true });
     await d.resetToSnapshot();
     assert.match((await d.locationLeft())!, /could not be put back/,
+      'the agent reads this after the reset and withholds the device (settingsAfterReset)');
+  });
+});
+
+/**
+ * ADR-0078: a network shape lives on the HOST's taps, so no guest reset removes it. These hold the
+ * reset to taking it off, and the device to reading the kernel back rather than trusting itself.
+ *
+ * The fake `sudo` is a small model of `tc` and `ip`: each tap's qdiscs are a file, `replace … root`
+ * writes a netem line, `add … ingress` an ingress line, `del` removes them, `show` prints the file.
+ */
+describe('a network shape is put on the host and taken off by every reset', () => {
+  const FAKE_SUDO = `#!/bin/sh
+printf 'sudo %s\\n' "$*" >> "$FAKE_LOG"
+[ "$1" = "-n" ] && shift
+st="$FAKE_DIR/net"
+mkdir -p "$st"
+[ -f "$FAKE_DIR/sudo.refuse" ] && { echo "sudo: a password is required" >&2; exit 1; }
+case "$1 $2" in
+  "ip link")
+    case "$3" in
+      show) [ -f "$FAKE_DIR/taps" ] && grep -qx "$5" "$FAKE_DIR/taps" && exit 0; echo "Device \"$5\" does not exist." >&2; exit 1 ;;
+      add) [ -f "$st/link.$4" ] && { echo "RTNETLINK answers: File exists" >&2; exit 2; }; : > "$st/link.$4" ;;
+      del) [ -f "$st/link.$4" ] || { echo "Cannot find device \"$4\"" >&2; exit 1; }; rm -f "$st/link.$4" ;;
+      set) : ;;
+    esac ;;
+  "tc qdisc")
+    dev="$5"; f="$st/q.$dev"; touch "$f"
+    [ -f "$FAKE_DIR/tc.stuck" ] && [ "$2 $3" = "qdisc del" ] && { echo "RTNETLINK answers: Operation not permitted" >&2; exit 2; }
+    case "$3" in
+      show) if [ -s "$f" ]; then cat "$f"; else echo "qdisc fq_codel 0: root refcnt 2 limit 10240p"; fi ;;
+      replace) grep -v " root" "$f" > "$f.t"; mv "$f.t" "$f"; shift 7; echo "qdisc netem 8001: root refcnt 2 $*" >> "$f" ;;
+      add) echo "qdisc ingress ffff: parent ffff:fff1" >> "$f" ;;
+      del) case "$6" in
+             root) grep -q " root" "$f" || { echo "Error: Cannot delete qdisc with handle of zero." >&2; exit 2; }; grep -v " root" "$f" > "$f.t"; mv "$f.t" "$f" ;;
+             ingress) grep -q "ingress" "$f" || { echo "Error: Invalid handle." >&2; exit 2; }; grep -v "ingress" "$f" > "$f.t"; mv "$f.t" "$f" ;;
+           esac ;;
+    esac ;;
+  "tc filter") : ;;
+esac
+exit 0
+`;
+  let sudo: string;
+  const shapeDevice = async (overrides: Record<string, unknown> = {}) => {
+    sudo = join(dir, 'fake-sudo');
+    await writeFile(sudo, FAKE_SUDO);
+    await chmod(sudo, 0o755);
+    await writeFile(join(dir, 'taps'), 'cvd-mtap-01\ncvd-etap-01\ncvd-wifiap-01\n');
+    await answer('cvd', 'fleet', JSON.stringify({
+      groups: [{ group_name: 'cvd_1', instances: [{ adb_serial: '0.0.0.0:6520', status: 'Running', instance_dir: join(dir, 'h', 'cuttlefish', 'instances', 'cvd-1') }] }],
+    }));
+    await answer('cvd', 'create', 'group:cvd_1|instance(s):1');
+    return device({ sudoPath: sudo, resetMode: 'powerwash', ...overrides });
+  };
+  const sudoCalls = async () => (await calls()).filter((c) => c.startsWith('sudo '));
+  const qdiscs = (tap: string) => readFile(join(dir, 'net', `q.${tap}`), 'utf8').catch(() => '');
+
+  test('declared only where passwordless tc works, and a leftover shape is taken off at start', async () => {
+    const refused = await shapeDevice();
+    await writeFile(join(dir, 'sudo.refuse'), '');
+    await refused.start();
+    assert.ok(!refused.info.capabilities.includes('network-shaping'), 'no sudo, no claim');
+    await rm(join(dir, 'sudo.refuse'));
+
+    // A crashed agent left 3G on the mobile tap.
+    await mkdir(join(dir, 'net'), { recursive: true });
+    await writeFile(join(dir, 'net', 'q.cvd-mtap-01'), 'qdisc netem 8001: root refcnt 2 delay 75ms rate 1600kbit\n');
+    const d = await shapeDevice();
+    await d.start();
+    assert.ok(d.info.capabilities.includes('network-shaping'));
+    assert.equal(await d.networkLeft(), null, 'the leftover is gone before anyone is offered the device');
+    assert.ok((await sudoCalls()).every((c) => /^sudo -n /.test(c)), 'never a sudo that could prompt');
+  });
+
+  test('3G shapes download on every tap and upload on its ifb, at half the round trip each way', async () => {
+    const d = await shapeDevice();
+    await d.start();
+    await d.setNetwork({ name: '3g', downKbps: 1600, upKbps: 750, latencyMs: 150, jitterMs: 20, lossPercent: 0 });
+    const all = await sudoCalls();
+    for (const tap of ['cvd-mtap-01', 'cvd-etap-01', 'cvd-wifiap-01']) {
+      const ifb = tap.replace('cvd-', 'ifb-');
+      assert.ok(all.includes(`sudo -n tc qdisc replace dev ${tap} root netem delay 75ms 10ms rate 1600kbit`), `download on ${tap}`);
+      assert.ok(all.includes(`sudo -n tc filter add dev ${tap} parent ffff: protocol all matchall action mirred egress redirect dev ${ifb}`));
+      assert.ok(all.includes(`sudo -n tc qdisc replace dev ${ifb} root netem delay 75ms 10ms rate 750kbit`), `upload via ${ifb}`);
+    }
+    assert.match((await d.networkLeft())!, /still shaped on cvd-mtap-01, cvd-etap-01, cvd-wifiap-01/,
+      'a shape in force is not a clean device');
+  });
+
+  test('offline drops everything both ways; none takes the shape off mid-session', async () => {
+    const d = await shapeDevice();
+    await d.start();
+    await d.setNetwork({ name: 'offline', downKbps: 0, upKbps: 0, latencyMs: 0, jitterMs: 0, lossPercent: 100 });
+    assert.match(await qdiscs('cvd-mtap-01'), /netem 8001: root refcnt 2 loss 100%/);
+    await d.setNetwork(null);
+    assert.equal(await d.networkLeft(), null);
+  });
+
+  test('a reset takes it off, and the device is clean only when the kernel says so', async () => {
+    const d = await shapeDevice();
+    await d.start();
+    await d.setNetwork({ name: 'lossy', downKbps: 4000, upKbps: 1000, latencyMs: 100, jitterMs: 40, lossPercent: 5 });
+    await d.resetToSnapshot();
+    assert.equal(await d.networkLeft(), null);
+    for (const tap of ['cvd-mtap-01', 'cvd-etap-01', 'cvd-wifiap-01']) {
+      assert.doesNotMatch(await qdiscs(tap), /netem|ingress/, `${tap} still shaped after the reset`);
+    }
+  });
+
+  test('a reset that could not take it off says so, and does not fail the reset itself', async () => {
+    const d = await shapeDevice();
+    await d.start();
+    await d.setNetwork({ name: '2g', downKbps: 250, upKbps: 50, latencyMs: 300, jitterMs: 50, lossPercent: 0 });
+    await writeFile(join(dir, 'tc.stuck'), '');
+    await d.resetToSnapshot();
+    assert.match((await d.networkLeft())!, /still shaped on cvd-mtap-01/,
       'the agent reads this after the reset and withholds the device (settingsAfterReset)');
   });
 });

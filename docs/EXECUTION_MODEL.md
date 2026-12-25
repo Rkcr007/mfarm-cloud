@@ -560,6 +560,20 @@ gets a `gps` test provider, which an app checking `isMock()` can detect. Only a 
 Every reset puts the default back and reads it back. A device that still has a session's location
 after two resets is quarantined, the same as for a font (ADR-0064 §5).
 
+### 4.12 What network the device is on — BUILT (2026-12-25, ADR-0078)
+
+A session can throttle a virtual device's network. The presets are `none`, `offline`, `2g`, `3g`,
+`4g` and `lossy`; custom values are `down=`, `up=`, `latency=`, `jitter=` and `loss=`. The doors are
+the same as for a location:
+- `mfarm:deviceSettings: { network: "3g" }`;
+- `POST /v1/sessions/:id/device-settings`;
+- `mfarm session network`;
+- the cockpit's Device conditions card.
+
+The shape is applied on the host's taps with `tc netem`, plus an `ifb` for upload. The app sees a
+slow network, while adb, WebDriver and the live view are not slowed. Every reset removes the shape
+and reads the kernel back. Phones cannot be shaped.
+
 ## 5. Other capabilities worth having
 
 | capability | why |

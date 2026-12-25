@@ -3,7 +3,8 @@ import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Capability, DeviceLocation, DeviceSettings } from '@mfarm/protocol';
+import type { Capability, DeviceLocation, DeviceSettings, NetworkProfile } from '@mfarm/protocol';
+import { applyShape, canShape, clearShape, presentTaps, shapeLeft, type PrivExec } from '../netshape.ts';
 
 /**
  * Where a Cuttlefish guest is before anyone sets it: the fix its GNSS proxy reports at boot, read
@@ -55,6 +56,11 @@ const ORPHAN_EVIDENCE_MS = 2 * 60 * 1000;
 export interface CuttlefishOptions {
   localId: string;
   instanceNum: number;
+  /**
+   * The `sudo` that runs `tc` and `ip` for network shaping (ADR-0078), always with `-n`. Tests point
+   * it at a fake; a host without passwordless sudo simply does not declare `network-shaping`.
+   */
+  sudoPath?: string;
   /** Holds both the host tools (`bin/`) and the device images. cvd needs it named explicitly. */
   imageDir: string;
   /**
@@ -427,6 +433,7 @@ export class CuttlefishDevice implements DeviceControl {
     await this.refreshRecordingCapability();
     await this.refreshProxyCapability();
     await this.refreshLocationCapability();
+    await this.refreshNetworkCapability();
 
     // In powerwash mode there is nothing to take and nothing to be stale: the reset is a first-boot
     // restore, so the whole snapshot apparatus below is skipped rather than kept warm for a path
@@ -820,6 +827,8 @@ export class CuttlefishDevice implements DeviceControl {
     // HOST-SIDE STATE OUTLIVES THE GUEST (ADR-0077). The GNSS proxy is a host process and a
     // powerwash does not restart it, so the last session's location would still be the next one's.
     await this.restoreLocation();
+    // The same for a network shape (ADR-0078): it is on the host's taps, which no guest reset touches.
+    await this.clearNetwork();
   }
 
   /**
@@ -1111,6 +1120,47 @@ export class CuttlefishDevice implements DeviceControl {
     return this.locationState === 'default'
       ? null
       : 'its location could not be put back to the default, so the last session\'s may still be in force';
+  }
+
+  /* ------------------------------------------------------------------ network (ADR-0078) */
+
+  /** This device's host interfaces, found at start. Empty means it cannot be shaped. */
+  private taps: string[] = [];
+
+  private priv: PrivExec = (args) => run(this.opts.sudoPath ?? 'sudo', ['-n', ...args], process.cwd(), 15_000);
+
+  /**
+   * Declared only when this host can actually shape this device's taps, which is found by trying:
+   * a host without passwordless `tc`, or without the `ifb` module, says nothing it cannot do. Any
+   * shape a crashed agent left is taken off here, before the device is offered to anyone.
+   */
+  private async refreshNetworkCapability(): Promise<void> {
+    const taps = await presentTaps(this.priv, this.opts.instanceNum).catch(() => []);
+    const ok = await canShape(this.priv, taps);
+    this.taps = ok ? taps : [];
+    const listed = this.info.capabilities.includes('network-shaping');
+    if (ok && !listed) this.info.capabilities = [...this.info.capabilities, 'network-shaping'];
+    if (!ok && listed) this.info.capabilities = this.info.capabilities.filter((c) => c !== 'network-shaping');
+    if (ok) await this.clearNetwork();
+  }
+
+  async setNetwork(profile: NetworkProfile | null): Promise<void> {
+    if (!this.taps.length) throw new Error(`${this.info.localId}: this host cannot shape the device's network`);
+    if (!profile || profile.name === 'none') await clearShape(this.priv, this.taps);
+    else await applyShape(this.priv, this.taps, profile);
+  }
+
+  /** Never throws: a reset must finish, and `networkLeft` is what says whether this worked. */
+  private async clearNetwork(): Promise<void> {
+    if (!this.taps.length) return;
+    await clearShape(this.priv, this.taps).catch((e: unknown) => {
+      console.warn(`[cuttlefish] ${this.info.localId}: could not take the network shape off: ${(e as Error).message}`);
+    });
+  }
+
+  async networkLeft(): Promise<string | null> {
+    if (!this.taps.length) return null;
+    return shapeLeft(this.priv, this.taps);
   }
 
   /** One `adb shell` command, argv only (ADR-0064 §5's settings). */

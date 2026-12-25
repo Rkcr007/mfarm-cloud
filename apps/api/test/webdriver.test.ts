@@ -1635,6 +1635,29 @@ describe('mfarm:appId', () => {
       assert.equal(await deviceState(dev), 'READY');
     });
 
+    test('a network alone needs only `network-shaping`, and is shaped before the session starts (ADR-0078)', async () => {
+      await clearFleet();
+      const [dev] = await seedDevices(1);
+      await withSystem((c) => c.query(
+        `UPDATE devices SET capabilities = capabilities || '["network-shaping"]'::jsonb WHERE id = $1`, [dev]));
+      const { reply, offered } = await serve(androidCaps({ 'mfarm:deviceSettings': { network: 'lossy' } }));
+      assert.equal(reply.statusCode, 200, reply.body);
+      assert.deepEqual(offered.map((a) => a.kind), ['settings']);
+      assert.equal((offered[0]!.settings as { network: { name: string } }).network.name, 'lossy');
+    });
+
+    test('a network on a fleet that cannot shape one is no capacity, by its name', async () => {
+      await clearFleet();
+      const [dev] = await seedDevices(1, { deviceSettings: true });
+      const r = await app.inject({
+        method: 'POST', url: '/wd/hub/session', headers: auth(keyA),
+        payload: androidCaps({ 'mfarm:deviceSettings': { network: '2g' } }),
+      });
+      assert.equal(r.json().value['mfarm:code'], 'no_capacity');
+      assert.match(r.json().value.message, /whose network the host can shape/);
+      assert.equal(await deviceState(dev), 'READY');
+    });
+
     test('refused before a device is taken: an unknown setting, a language with no app, iOS', async () => {
       await clearFleet();
       const [dev] = await seedDevices(1, { appInstall: true, deviceSettings: true });

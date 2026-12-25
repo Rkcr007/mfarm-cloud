@@ -974,6 +974,48 @@ describe('a location set mid-session', () => {
   });
 });
 
+/** ADR-0078: a network shape set mid-session, through the same route and the same action. */
+describe('a network shape set mid-session', () => {
+  const set = (sessionId: string, payload: unknown) => app.inject({
+    method: 'POST', url: `/v1/sessions/${sessionId}/device-settings`, headers: auth(keyA), payload: payload as object,
+  });
+
+  test('a preset reaches the worker as the numbers it stands for', async () => {
+    await clearFleet();
+    const shaper = await seedDevice(hostA, ['screen-stream', 'snapshot-reset', 'app-install', 'network-shaping']);
+    const { sessionId } = await liveSession(keyA, shaper);
+    const res = await set(sessionId, { network: '3g' });
+    assert.equal(res.statusCode, 202, res.body);
+    assert.match(res.json().message, /network 3G \(1\.6 Mbps down, 750 kbps up, 150 ms\).*undone when the session ends/);
+    const beat = await app.inject({ method: 'POST', url: '/v1/workers/heartbeat', headers: auth(workerA) });
+    const offered = (beat.json().actions as Array<Record<string, unknown>>).filter((a) => a.kind === 'settings');
+    assert.deepEqual(offered[0]!.settings, {
+      network: { name: '3g', downKbps: 1600, upKbps: 750, latencyMs: 150, jitterMs: 20, lossPercent: 0 },
+    });
+    await withSystem(async (c) => {
+      await c.query('DELETE FROM app_actions WHERE device_id = $1', [shaper]);
+      await c.query('DELETE FROM sessions WHERE device_id = $1', [shaper]);
+      await c.query('DELETE FROM devices WHERE id = $1', [shaper]);
+    });
+  });
+
+  test('a device whose host cannot shape it is refused by that name', async () => {
+    await clearFleet();
+    const { sessionId } = await liveSession(keyA, deviceA);
+    const res = await set(sessionId, { network: 'offline' });
+    assert.equal(res.statusCode, 409, res.body);
+    assert.match(res.json().error.message, /cannot have its network shaped: it does not declare `network-shaping`/);
+  });
+
+  test('an unknown preset is a 400 that lists the real ones', async () => {
+    await clearFleet();
+    const { sessionId } = await liveSession(keyA, deviceA);
+    const res = await set(sessionId, { network: '5g' });
+    assert.equal(res.statusCode, 400);
+    assert.match(res.json().error.message, /none, offline, 2g, 3g, 4g, lossy/);
+  });
+});
+
 /**
  * AN APP HAS A NAME, NOT A PACKAGE ID.
  *

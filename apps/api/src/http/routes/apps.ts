@@ -449,7 +449,7 @@ export async function appRoutes(app: FastifyInstance) {
   );
 
   /**
-   * SET THE DEVICE UP MID-SESSION (ADR-0077): a location today, network conditions next. The same
+   * SET THE DEVICE UP MID-SESSION (ADR-0077, ADR-0078): a location, and the network it is on. The same
    * `settings` action `mfarm:deviceSettings` queues before a WebDriver session, so the worker's
    * apply, read-back and undo-at-release are the ones already proven for personas (ADR-0064 §5).
    *
@@ -479,10 +479,14 @@ export async function appRoutes(app: FastifyInstance) {
       }
       const missing = settingsCapabilities(settings).filter((cap) => !(pre[0]!.capabilities ?? []).includes(cap));
       if (missing.length) {
-        throw conflict('capability_missing', missing.includes('location') && missing.length === 1
+        const only = missing.length === 1 ? missing[0] : null;
+        throw conflict('capability_missing', only === 'location'
           ? 'The device on this session cannot take a location: it does not declare `location`.'
-          : `The device on this session does not declare ${missing.map((m) => `\`${m}\``).join(' and ')}, `
-            + 'so its reset is not proven to undo these settings.');
+          : only === 'network-shaping'
+            ? 'The device on this session cannot have its network shaped: it does not declare `network-shaping`. '
+              + 'Only a virtual device whose host can run `tc` can.'
+            : `The device on this session does not declare ${missing.map((m) => `\`${m}\``).join(' and ')}, `
+              + 'so its reset is not proven to undo these settings.');
       }
       const row = await requestAppAction(c, { sessionId, kind: 'settings', settings });
       if (!row) throw conflict('session_not_live', `Session ${sessionId} stopped holding a device.`);

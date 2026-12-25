@@ -256,7 +256,7 @@ export const state = {
   /** Screenshots taken this session. Data urls, in memory only — nothing persists them yet. */
   shots: [],
   /** The Device conditions card's fields (ADR-0077), reset when the session changes. */
-  conditions: { sessionId: null, lat: '', lng: '', busy: false },
+  conditions: { sessionId: null, lat: '', lng: '', busy: false, network: '3g', netBusy: false },
   /**
    * The ORGANISATION screens. Loaded on demand rather than with the fleet: this changes when a
    * person changes it, not every five seconds, and polling it would spend requests on nothing.
@@ -8515,7 +8515,7 @@ function inspectorIdle(live, caps = []) {
 function conditionsCard(sess, live, caps) {
   if (!live || sess.state === 'QUEUED') return null;
   const f = state.conditions;
-  if (f.sessionId !== sess.id) Object.assign(f, { sessionId: sess.id, lat: '', lng: '', busy: false });
+  if (f.sessionId !== sess.id) Object.assign(f, { sessionId: sess.id, lat: '', lng: '', busy: false, network: '3g', netBusy: false });
   const field = (key, label, placeholder) => h('label', { class: 'stack tight' },
     h('span', { class: 'caption', text: label }),
     h('input', {
@@ -8534,7 +8534,43 @@ function conditionsCard(sess, live, caps) {
             : 'A mock location: an app that checks for one can tell. Removed when the session ends.' }),
         ]
       : h('p', { class: 'help', text: 'This device does not declare the location capability, so it cannot be moved.' }),
+    // ADR-0078: shaped on the host, so the app sees a slow network and adb, Appium and this live
+    // view do not. Only a virtual device whose host can run `tc` declares it.
+    caps.includes('network-shaping')
+      ? [
+          h('div', { class: 'row tight mt-md' },
+            h('label', { class: 'stack tight' },
+              h('span', { class: 'caption', text: 'Network' }),
+              h('select', {
+                class: 'field', 'aria-label': 'Network', onchange: (e) => { f.network = e.target.value; },
+              }, NETWORK_CHOICES.map(([value, label]) => h('option', { value, selected: f.network === value, text: label })))),
+            btn(f.netBusy ? 'Applying…' : 'Apply network', 'primary', () => void setNetworkFromCard(sess), { disabled: f.netBusy })),
+          h('p', { class: 'caption mt-sm', text: 'Shapes only the app’s traffic: this live view, adb and WebDriver are not slowed. Removed when the session ends.' }),
+        ]
+      : h('p', { class: 'help mt-sm', text: 'This device’s host cannot shape its network, so throttling is not offered.' }),
   );
+}
+
+/** The presets, in words a tester uses. The numbers behind them are the protocol's (NETWORK_PRESETS). */
+const NETWORK_CHOICES = [
+  ['none', 'Full speed (no shaping)'],
+  ['4g', '4G — 12 Mbps, 60 ms'],
+  ['3g', '3G — 1.6 Mbps, 150 ms'],
+  ['2g', '2G — 250 kbps, 300 ms'],
+  ['lossy', 'Lossy — 4 Mbps, 100 ms, 5% loss'],
+  ['offline', 'Offline'],
+];
+
+async function setNetworkFromCard(sess) {
+  const f = state.conditions;
+  f.netBusy = true;
+  render();
+  try {
+    await sendDeviceSettings(sess, { network: f.network }, 'Network');
+  } finally {
+    f.netBusy = false;
+    render();
+  }
 }
 
 async function setLocationFromCard(sess) {

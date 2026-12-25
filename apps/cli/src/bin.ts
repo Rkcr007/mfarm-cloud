@@ -46,6 +46,8 @@ USAGE
   mfarm session get <id> [options]             inspect one session
   mfarm session rm <id> [options]              force-release a session
   mfarm session location <id> <lat>,<lng>[,<alt>]  move the session's device (undone at release)
+  mfarm session network <id> <preset>|down=…,up=…,latency=…,loss=…
+                                               shape its network: none, offline, 2g, 3g, 4g, lossy
   mfarm app upload <file.apk>                  add a build to your organisation's library
   mfarm app list [--package <name>]            list builds
   mfarm app install <app-id> --session <id>    install a build onto the device that session holds
@@ -389,11 +391,36 @@ async function devicesCommand(flags: Flags): Promise<number> {
 
 async function sessionCommand(flags: Flags, rest: string[]): Promise<number> {
   const [sub, id] = rest;
-  if (sub !== 'get' && sub !== 'rm' && sub !== 'location') {
-    throw new UsageError('Usage: mfarm session get <id> | mfarm session rm <id> | mfarm session location <id> <lat>,<lng>[,<alt>]');
+  if (sub !== 'get' && sub !== 'rm' && sub !== 'location' && sub !== 'network') {
+    throw new UsageError('Usage: mfarm session get <id> | mfarm session rm <id> | mfarm session location <id> <lat>,<lng>[,<alt>] | mfarm session network <id> <preset>');
   }
   if (!id) throw new UsageError(`mfarm session ${sub} needs a session id.`);
   const g = globals(flags);
+
+  if (sub === 'network') {
+    // A preset by name, or numbers as key=value pairs in ONE argument — the server owns the ranges
+    // and the preset table, so this only reshapes what was typed (ADR-0078).
+    const what = rest[2];
+    if (!what) throw new UsageError('mfarm session network needs a preset (none, offline, 2g, 3g, 4g, lossy) or down=<kbps>,up=<kbps>[,latency=<ms>][,jitter=<ms>][,loss=<%>]');
+    let network: unknown = what;
+    if (what.includes('=')) {
+      const keys: Record<string, string> = { down: 'downKbps', up: 'upKbps', latency: 'latencyMs', jitter: 'jitterMs', loss: 'lossPercent' };
+      const o: Record<string, number> = {};
+      for (const pair of what.split(',')) {
+        const [k, v] = pair.split('=').map((x) => x.trim());
+        if (!k || !(k in keys) || v === undefined || v === '' || !Number.isFinite(Number(v))) {
+          throw new UsageError(`mfarm session network: "${pair}" is not one of down=, up=, latency=, jitter=, loss= with a number`);
+        }
+        o[keys[k]!] = Number(v);
+      }
+      network = o;
+    }
+    const { action, message } = await client(g).setDeviceSettings(id, { network });
+    if (g.json) process.stdout.write(`${JSON.stringify({ action, message })}\n`);
+    else process.stdout.write(`${action.id}\n`);
+    if (!g.quiet && !g.json) process.stderr.write(`mfarm: ${message}\n`);
+    return 0;
+  }
 
   if (sub === 'location') {
     // ONE ARGUMENT, COMMA-SEPARATED: `-0.1276` as its own word reads as an option to the parser,

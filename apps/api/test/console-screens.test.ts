@@ -9744,6 +9744,33 @@ describe('#345: the console says only what is true', () => {
       }
     });
 
+    test('Apply network posts the chosen preset; a device that cannot be shaped offers no control (ADR-0078)', async () => {
+      const real = (globalThis as any).fetch;
+      const posts: Array<{ url: string; body: unknown }> = [];
+      (globalThis as any).fetch = async (url: string, init: any = {}) => {
+        if (init.method === 'POST') posts.push({ url, body: JSON.parse(init.body) });
+        return {
+          ok: true, status: 202,
+          text: async () => JSON.stringify(init.method === 'POST'
+            ? { action: { id: 'act-net', kind: 'settings', sessionId: 'sess-1', state: 'DONE' }, message: 'Queued: network offline.' }
+            : /app-actions/.test(url) ? { actions: [] } : {}),
+        };
+      };
+      try {
+        assert.ok(!findByText(cockpitWith([]), 'Apply network'));
+        assert.match(textOf(cockpitWith([])), /cannot shape its network/);
+        cockpitWith(['network-shaping']);
+        mod.state.conditions.network = 'offline';
+        findByText(mod.SCREENS.cockpit(), 'Apply network').click();
+        await settle();
+        assert.equal(posts.length, 1);
+        assert.match(posts[0]!.url, /\/v1\/sessions\/sess-1\/device-settings$/);
+        assert.deepEqual(posts[0]!.body, { network: 'offline' });
+      } finally {
+        (globalThis as any).fetch = real;
+      }
+    });
+
     test('a field that is not a number is refused before anything is sent', async () => {
       const real = (globalThis as any).fetch;
       let posted = 0;

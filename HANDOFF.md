@@ -6913,3 +6913,38 @@ when the feature is broken. See issues 37 and 38.
       A probe app listening on `gps` logged `fix lat=12.9716 lng=77.594597 alt=920.0 mock=false
       provider=gps` within a second. The reset's restore then moved it to `37.422001, -122.084061,
       1.6`. Not yet driven through the API on the farm: that needs an API key (owner step).
+
+228. **A SESSION CAN THROTTLE A VIRTUAL DEVICE'S NETWORK.** 2026-12-25. ADR-0078. No migration.
+    - `DeviceSettings.network` is a preset (`none`, `offline`, `2g`, `3g`, `4g`, `lossy`) expanded into
+      numbers at the edge (`NETWORK_PRESETS`, `parseNetworkProfile`), or custom numbers: `downKbps`,
+      `upKbps`, `latencyMs` (round trip), `jitterMs`, `lossPercent`.
+    - `workers/agent/src/netshape.ts` shapes on the host, every command `sudo -n`:
+      - download: `netem` on each of the instance's taps (`cvd-mtap`, `cvd-etap`, `cvd-wifiap`);
+      - upload: the tap's ingress redirected to an `ifb` device and shaped there;
+      - half the round trip and jitter go each way.
+    - New capability `network-shaping`. It is declared only after a probe on the host works (the taps
+      exist, passwordless `tc`, an `ifb` can be made) and any leftover shape is removed. A phone never
+      declares it.
+    - Every reset removes the shape, and `networkLeft` reads `tc qdisc show` back. It joins the agent's
+      post-reset proof; a second failure quarantines the device.
+    - Doors:
+      - `mfarm:deviceSettings: { network }`;
+      - `POST /v1/sessions/:id/device-settings`;
+      - `mfarm session network <id> <preset>|down=…,up=…`;
+      - the Device conditions card's **Apply network**.
+    - Tests:
+      - netshape (6, pure);
+      - cuttlefish (5, against a fake `tc` that keeps qdisc state, including a leftover shape at start
+        and a reset that could not remove it);
+      - agent (3);
+      - apps route (3);
+      - hub (2);
+      - CLI (2);
+      - console (1).
+    - **Watched on the lab, 2026-12-25**, running this `netshape.ts` against cf-2's real taps:
+      - probe: `canShape true`;
+      - 3G: RTT from the guest went from 1.1 ms to 158.8 ms, and a 3 MB download timed on the host
+        took 15.7 s (1.53 Mbps against 1.6 configured);
+      - offline: 100% loss, with adb still answering;
+      - clear: RTT back to 1.1 ms, `fq_codel` on the tap and no `ifb` left.
+      Not yet driven through the API on the farm: that needs an API key (owner step).

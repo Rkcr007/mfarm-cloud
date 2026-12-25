@@ -2519,3 +2519,54 @@ describe('a location is proven undone by the reset', () => {
     await agent.shutdown();
   });
 });
+
+/** ADR-0078: a network shape is held to the same proof — undone by the reset, or quarantined. */
+class ShapingDevice extends FakeDevice {
+  shapes: Array<unknown> = [];
+  netLeft: Array<string | null> = [];
+  async setNetwork(p: unknown) { this.shapes.push(p); this.calls.push('network'); }
+  async networkLeft() { this.calls.push('network-read-back'); return this.netLeft.shift() ?? null; }
+}
+
+describe('a network shape is proven undone by the reset', () => {
+  type Act = (b: DeviceBackend, r: Record<string, unknown>) => Promise<void>;
+  const perform = (agent: Agent): Act => (agent as unknown as { performAction: Act }).performAction.bind(agent);
+  const THREE_G = { name: '3g', downKbps: 1600, upKbps: 750, latencyMs: 150, jitterMs: 20, lossPercent: 0 };
+
+  test('a shape reaches the device; `none` reaches it as "take it off"', async () => {
+    const control = new ShapingDevice('net-1');
+    const b: DeviceBackend & { control: ShapingDevice } = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `net1-${randomUUID().slice(0, 8)}`);
+    await perform(agent)(b, { kind: 'settings', settings: { network: THREE_G } });
+    await perform(agent)(b, { kind: 'settings', settings: { network: { ...THREE_G, name: 'none' } } });
+    assert.deepEqual(control.shapes, [THREE_G, null]);
+    assert.deepEqual(control.calls, ['network', 'network']);
+  });
+
+  test('a device that cannot prove a shape undone refuses to take one', async () => {
+    const control = new FakeDevice('net-2');
+    const b: DeviceBackend = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `net2-${randomUUID().slice(0, 8)}`);
+    await assert.rejects(() => perform(agent)(b, { kind: 'settings', settings: { network: THREE_G } }),
+      /cannot have its network shaped: its reset is not proven to undo it/);
+  });
+
+  test('a shape that survives two resets quarantines the device and says where', async () => {
+    const control = new ShapingDevice('net-3');
+    const b: DeviceBackend & { control: ShapingDevice } = { control, media: fakeBackend().media };
+    control.netLeft = ['its network is still shaped on cvd-mtap-01', 'its network is still shaped on cvd-mtap-01'];
+    const agent = makeAgent([b], `net3-${randomUUID().slice(0, 8)}`);
+    const registered = await agent.start();
+    const deviceId = await withSystem(async (c) => (await c.query(
+      `INSERT INTO devices (host_id, region, platform, tier, model, os_version, state, fence, local_id)
+       VALUES ($1,$2,'android','cuttlefish','fake','15','CLEANING',1,$3) RETURNING id`,
+      [registered.hostId, REGION, `net-dev-${randomUUID().slice(0, 8)}`])).rows[0].id as string);
+    await agent.resetAndRelease(b, deviceId, 1);
+    assert.deepEqual(control.calls, ['reset', 'network-read-back', 'reset', 'network-read-back']);
+    const d = await withSystem(async (c) =>
+      (await c.query('SELECT state::text, quarantine_reason FROM devices WHERE id = $1', [deviceId])).rows[0]);
+    assert.equal(d.state, 'QUARANTINED');
+    assert.match(d.quarantine_reason, /still shaped on cvd-mtap-01/);
+    await agent.shutdown();
+  });
+});

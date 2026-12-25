@@ -347,6 +347,11 @@ The limits are the platform's:
 - Google's fused provider may blend in Wi-Fi and cell fixes;
 - altitude cannot be set from the shell.
 
+**A phone's network cannot be throttled (ADR-0078).** Shaping runs on the host's side of a virtual
+device's interfaces, and a phone's Wi-Fi or cellular link never crosses the host. A phone does not
+declare `network-shaping`, so the API refuses a shape on one by that name. Throttle at the network
+the phone is on (a shaped Wi-Fi access point) if you need it.
+
 ## 6a. Play Protect will refuse your APK, and what to do about it
 
 On a stock Android phone **every `adb install` is refused**. Play Protect vets APKs pushed over USB

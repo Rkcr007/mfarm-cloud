@@ -66,6 +66,8 @@ export const CAPABILITIES = [
   'location',            // the worker can set where the device believes it is AND undo it at
                          // release (ADR-0077): a Cuttlefish device through its host's GNSS proxy, a
                          // phone through a test location provider it was seen to accept.
+  'network-shaping',     // the worker can shape the device's network on the host (ADR-0078) AND
+                         // prove the shaping gone at reset: Cuttlefish with passwordless `tc`.
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -1136,6 +1138,84 @@ export interface DeviceSettings {
    * proxy on the host; a phone through a test location provider. Undone at release on both.
    */
   location?: DeviceLocation;
+  /**
+   * The network the device is on (ADR-0078): a preset or numbers, shaped on the HOST side of the
+   * device's own interfaces, so the guest cannot tell it from a slow network. Cleared at release.
+   */
+  network?: NetworkProfile;
+}
+
+/**
+ * A network as the worker applies it. Always fully specified: a preset is expanded here, at the
+ * edge, so the worker, the session record and the console all read the same numbers.
+ *
+ * `latencyMs` is ROUND TRIP added (half each way), the way Chrome DevTools and every competitor
+ * state it. `none` removes shaping mid-session; a release removes it whatever was set.
+ */
+export interface NetworkProfile {
+  name: NetworkPresetName | 'custom';
+  downKbps: number;
+  upKbps: number;
+  latencyMs: number;
+  jitterMs: number;
+  lossPercent: number;
+}
+
+export type NetworkPresetName = 'none' | 'offline' | '2g' | '3g' | '4g' | 'lossy';
+
+/**
+ * The presets. 2G and 3G are Chrome DevTools' "2G" and "Fast 3G"; 4G is a typical LTE cell, not a
+ * good one; `lossy` is usable bandwidth on a bad link — the case retries and timeouts are written for.
+ */
+export const NETWORK_PRESETS: Record<NetworkPresetName, NetworkProfile> = {
+  none:    { name: 'none',    downKbps: 0,     upKbps: 0,    latencyMs: 0,   jitterMs: 0,  lossPercent: 0 },
+  offline: { name: 'offline', downKbps: 0,     upKbps: 0,    latencyMs: 0,   jitterMs: 0,  lossPercent: 100 },
+  '2g':    { name: '2g',      downKbps: 250,   upKbps: 50,   latencyMs: 300, jitterMs: 50, lossPercent: 0 },
+  '3g':    { name: '3g',      downKbps: 1600,  upKbps: 750,  latencyMs: 150, jitterMs: 20, lossPercent: 0 },
+  '4g':    { name: '4g',      downKbps: 12000, upKbps: 4000, latencyMs: 60,  jitterMs: 10, lossPercent: 0 },
+  lossy:   { name: 'lossy',   downKbps: 4000,  upKbps: 1000, latencyMs: 100, jitterMs: 40, lossPercent: 5 },
+};
+
+/**
+ * `"3g"`, `{ preset: "3g" }`, or numbers: `{ downKbps, upKbps, latencyMs?, jitterMs?, lossPercent? }`.
+ * A 0 rate on a custom profile means unshaped in that direction, not stopped: "stopped" is `offline`.
+ */
+export function parseNetworkProfile(v: unknown): { network: NetworkProfile } | { error: string } {
+  const names = Object.keys(NETWORK_PRESETS).join(', ');
+  const preset = typeof v === 'string' ? v
+    : v && typeof v === 'object' && !Array.isArray(v) && 'preset' in v ? (v as { preset: unknown }).preset : undefined;
+  if (preset !== undefined) {
+    if (typeof v === 'object' && Object.keys(v as object).length !== 1) return { error: 'network.preset takes no other fields' };
+    if (typeof preset !== 'string' || !(preset.toLowerCase() in NETWORK_PRESETS)) return { error: `network preset must be one of ${names}` };
+    return { network: { ...NETWORK_PRESETS[preset.toLowerCase() as NetworkPresetName] } };
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { error: `network must be a preset (${names}) or { downKbps, upKbps, latencyMs?, jitterMs?, lossPercent? }` };
+  const o = v as Record<string, unknown>;
+  const fields = ['downKbps', 'upKbps', 'latencyMs', 'jitterMs', 'lossPercent'];
+  const extra = Object.keys(o).filter((k) => !fields.includes(k));
+  if (extra.length) return { error: `network has unknown field ${extra.map((k) => JSON.stringify(k)).join(', ')}` };
+  const num = (x: unknown, lo: number, hi: number) => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+  if (!num(o.downKbps, 0, 1_000_000)) return { error: 'network.downKbps must be kilobits a second from 0 to 1000000' };
+  if (!num(o.upKbps, 0, 1_000_000)) return { error: 'network.upKbps must be kilobits a second from 0 to 1000000' };
+  if (o.latencyMs !== undefined && !num(o.latencyMs, 0, 10_000)) return { error: 'network.latencyMs must be milliseconds from 0 to 10000' };
+  if (o.jitterMs !== undefined && !num(o.jitterMs, 0, 5_000)) return { error: 'network.jitterMs must be milliseconds from 0 to 5000' };
+  if (o.lossPercent !== undefined && !num(o.lossPercent, 0, 100)) return { error: 'network.lossPercent must be a percentage from 0 to 100' };
+  return { network: {
+    name: 'custom',
+    downKbps: Math.round(o.downKbps as number), upKbps: Math.round(o.upKbps as number),
+    latencyMs: Math.round((o.latencyMs as number | undefined) ?? 0), jitterMs: Math.round((o.jitterMs as number | undefined) ?? 0),
+    lossPercent: Math.round(((o.lossPercent as number | undefined) ?? 0) * 10) / 10,
+  } };
+}
+
+/** A network in words. */
+export function describeNetwork(n: NetworkProfile): string {
+  if (n.name === 'none') return 'network unshaped';
+  if (n.name === 'offline') return 'network offline';
+  const rate = (k: number) => (k === 0 ? 'unlimited' : k >= 1000 ? `${Math.round(k / 100) / 10} Mbps` : `${k} kbps`);
+  const bits = [`${rate(n.downKbps)} down`, `${rate(n.upKbps)} up`, `${n.latencyMs} ms`];
+  if (n.lossPercent) bits.push(`${n.lossPercent}% loss`);
+  return `network ${n.name === 'custom' ? '' : `${n.name.toUpperCase()} `}(${bits.join(', ')})`;
 }
 
 export interface DeviceLocation {
@@ -1164,7 +1244,7 @@ export function parseDeviceLocation(v: unknown): { location: DeviceLocation } | 
 }
 
 const LOCALE_RE = /^[a-z]{2,3}(-[A-Z][a-z]{3})?(-(?:[A-Z]{2}|\d{3}))?$/;
-const SETTING_KEYS = new Set(['fontScale', 'theme', 'highContrast', 'locale', 'screen', 'location']);
+const SETTING_KEYS = new Set(['fontScale', 'theme', 'highContrast', 'locale', 'screen', 'location', 'network']);
 
 /**
  * Settings as asked for, or why they cannot be. Strict, because a setting the worker silently
@@ -1206,19 +1286,26 @@ export function parseDeviceSettings(v: unknown): { settings: DeviceSettings } | 
     if ('error' in loc) return { error: loc.error };
     out.location = loc.location;
   }
+  if (o.network !== undefined) {
+    const net = parseNetworkProfile(o.network);
+    if ('error' in net) return { error: net.error };
+    out.network = net.network;
+  }
   if (!Object.keys(out).length) return { error: 'names no setting' };
   return { settings: out };
 }
 
 /**
  * The capabilities a device must declare to take these settings (ADR-0077). A location alone needs
- * only `location`, which a phone can have; anything else needs `device-settings`, which it cannot.
+ * only `location`, which a phone can have; a network needs `network-shaping` (ADR-0078); anything
+ * else needs `device-settings`, which a phone cannot have.
  */
 export function settingsCapabilities(s: DeviceSettings): Capability[] {
-  const { location, ...rest } = s;
+  const { location, network, ...rest } = s;
   return [
     ...(Object.keys(rest).length ? ['device-settings' as const] : []),
     ...(location ? ['location' as const] : []),
+    ...(network ? ['network-shaping' as const] : []),
   ];
 }
 
@@ -1231,6 +1318,7 @@ export function describeDeviceSettings(s: DeviceSettings): string {
   if (s.locale) parts.push(`app language ${s.locale}`);
   if (s.screen) parts.push(`screen ${s.screen.width}\u00d7${s.screen.height} at ${s.screen.density} dpi`);
   if (s.location) parts.push(`location ${s.location.latitude}, ${s.location.longitude}`);
+  if (s.network) parts.push(describeNetwork(s.network));
   return parts.join(', ');
 }
 

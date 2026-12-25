@@ -1,4 +1,4 @@
-import type { Capability, DeviceLocation, DeviceSettings, FailureReason } from '@mfarm/protocol';
+import type { Capability, DeviceLocation, DeviceSettings, FailureReason, NetworkProfile } from '@mfarm/protocol';
 
 /**
  * The device abstraction — v2 decision 4, and deliberately NOT the v1 `DeviceAdapter`.
@@ -350,6 +350,15 @@ export interface DeviceControl {
 
   /** After a reset: a sentence if a session's location may still be in force, else null. */
   locationLeft?(): Promise<string | null>;
+
+  /**
+   * Shape the device's network on the host (ADR-0078), or remove the shaping with null (or a
+   * profile named `none`). Declared as `network-shaping` only alongside `networkLeft`.
+   */
+  setNetwork?(profile: NetworkProfile | null): Promise<void>;
+
+  /** After a reset: a sentence if a session's network shaping is still on the host, else null. */
+  networkLeft?(): Promise<string | null>;
 
   /**
    * The address on THIS host that THIS device can reach it on — where `DeviceProxy` must listen.

@@ -1242,14 +1242,16 @@ export class Agent {
    */
   private async settingsAfterReset(backend: DeviceBackend): Promise<string | null> {
     const control = backend.control;
-    if (!control.settingsLeft && !control.locationLeft) return null;
+    if (!control.settingsLeft && !control.locationLeft && !control.networkLeft) return null;
     const name = control.info.localId;
     const apps = [...(this.localeApps.get(name) ?? [])];
-    // ADR-0077: a location set by a session is part of what a reset must be seen to undo.
+    // ADR-0077, ADR-0078: a location or a network shape set by a session is part of what a reset
+    // must be seen to undo.
     const leftNow = async () => {
       const parts = [
         control.settingsLeft ? await control.settingsLeft(apps) : null,
         control.locationLeft ? await control.locationLeft() : null,
+        control.networkLeft ? await control.networkLeft() : null,
       ].filter(Boolean);
       return parts.length ? parts.join('; ') : null;
     };
@@ -1632,12 +1634,13 @@ export class Agent {
     };
 
     // A recovered device is held to the same proof as a released one (ADR-0064 §5).
-    if (control.settingsLeft || control.locationLeft) {
+    if (control.settingsLeft || control.locationLeft || control.networkLeft) {
       let left: string | null;
       try {
         const parts = [
           control.settingsLeft ? await control.settingsLeft([...(this.localeApps.get(name) ?? [])]) : null,
           control.locationLeft ? await control.locationLeft() : null,
+          control.networkLeft ? await control.networkLeft() : null,
         ].filter(Boolean);
         left = parts.length ? parts.join('; ') : null;
       } catch (e) {
@@ -1769,7 +1772,14 @@ export class Agent {
       if (!r.settings) throw new Error('the control plane offered device settings with nothing to set');
       // A location rides the same action and its own pair of methods (ADR-0077): a phone can take
       // one without being able to take a font, so the two are checked apart.
-      const { location, ...rest } = r.settings;
+      const { location, network, ...rest } = r.settings;
+      // The network the same way (ADR-0078): shaped on the host, removed by every reset.
+      if (network) {
+        if (!control.setNetwork || !control.networkLeft) {
+          throw new Error(`${control.info.localId} cannot have its network shaped: its reset is not proven to undo it.`);
+        }
+        await control.setNetwork(network.name === 'none' ? null : network);
+      }
       if (location) {
         if (!control.setLocation || !control.locationLeft) {
           throw new Error(`${control.info.localId} cannot take a location: its reset is not proven to undo one.`);
