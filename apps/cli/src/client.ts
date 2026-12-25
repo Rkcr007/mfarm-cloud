@@ -38,6 +38,11 @@ export interface SessionSummary {
    * wrong number is what makes people stop trusting a queue.
    */
   queue?: { position: number; ahead: number; estimatedStartAt?: string | null };
+  /**
+   * When every device host in the region is stopped (ADR-0081): whether the farm is starting one,
+   * and the sentence to show. Absent while a host is up, and from an older control plane.
+   */
+  hostStart?: { state: 'starting' | 'not-starting'; hostname?: string; etaMinutes?: number; message: string };
 }
 
 export interface DataPlaneCoordinates {

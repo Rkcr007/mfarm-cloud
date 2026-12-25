@@ -36,12 +36,22 @@ function queueSentence(q: QueueStanding): string {
     + `${mins === 1 ? '' : 's'} at the latest; the session will start automatically.`;
 }
 
+/** ADR-0081: what a queued caller is told about a stopped farm. `state` is what the farm is doing. */
+function hostStartJson(plan: AutoStartPlan, message: string) {
+  return {
+    state: plan.kind === 'refused' ? 'not-starting' : 'starting',
+    ...(plan.kind === 'start' || plan.kind === 'starting' ? { hostname: plan.hostname, etaMinutes: autoStartEtaMinutes() } : {}),
+    message,
+  };
+}
+
 /** 1st, 2nd, 3rd, 4th. The 11-13 exception is why this is not `['st','nd','rd'][n-1]`. */
 function nth(n: number): string {
   if (n % 100 >= 11 && n % 100 <= 13) return 'th';
   return { 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] ?? 'th';
 }
 import { openUserAttempt } from '../../attempts.ts';
+import { actOnPlan, autoStartEtaMinutes, autoStartSentence, planAutoStart, type AutoStartPlan } from '../../infra/autoStart.ts';
 import { mintSessionToken, DEFAULT_TTL_SECONDS } from '../../tokens.ts';
 import { mintIce, type IceBlock } from '../../turn.ts';
 import { loadConfig } from '../../config.ts';
@@ -275,6 +285,19 @@ export async function sessionRoutes(app: FastifyInstance) {
         return null;
       });
 
+      /**
+       * A COLD FARM STARTS A HOST FOR THIS SESSION (ADR-0081). When every device host in the region
+       * is stopped (the idle stop's doing, usually), the queue would otherwise wait for an operator.
+       * The start is not awaited: the provider can take half a minute to accept it, and the caller
+       * already has its answer. Best-effort like the standing above.
+       */
+      const plan = await planAutoStart(req.body.region).catch(() => null);
+      if (plan) {
+        void actOnPlan(req.body.region, plan,
+          `session ${alloc.sessionId} was queued for ${req.body.region} and no device host there was running`);
+      }
+      const hostNote = plan ? autoStartSentence(plan) : null;
+
       payload = {
         // `queue` INSIDE the session, matching `GET /v1/sessions/:id`. A field that lives beside
         // the session on one endpoint and inside it on the other is a client bug waiting to be
@@ -282,10 +305,11 @@ export async function sessionRoutes(app: FastifyInstance) {
         session: {
           id: alloc.sessionId, state: 'QUEUED', deviceId: null,
           ...(standing ? { queue: queueJson(standing) } : {}),
+          ...(plan && hostNote ? { hostStart: hostStartJson(plan, hostNote) } : {}),
         },
-        message: standing
+        message: hostNote ?? (standing
           ? queueSentence(standing)
-          : 'No device is free right now. The session is queued and will start automatically.',
+          : 'No device is free right now. The session is queued and will start automatically.'),
       };
     } else {
       const host = await hostForDevice(alloc.deviceId!);
@@ -560,6 +584,9 @@ export async function sessionRoutes(app: FastifyInstance) {
     const standing = row.state === 'QUEUED'
       ? await queueStanding(orgId, req.params.id).catch(() => null)
       : null;
+    // ADR-0081: whether the farm is starting a host for this queue. Read only; the sweep acts.
+    const plan = row.state === 'QUEUED' ? await planAutoStart(row.region).catch(() => null) : null;
+    const hostNote = plan ? autoStartSentence(plan) : null;
 
     return {
       session: {
@@ -567,6 +594,7 @@ export async function sessionRoutes(app: FastifyInstance) {
         /** The test, from `mfarm:name` or the `mfarm-name` hook. Null when the suite never said. */
         name: row.name ?? null,
         ...(standing ? { queue: queueJson(standing) } : {}),
+        ...(plan && hostNote ? { hostStart: hostStartJson(plan, hostNote) } : {}),
         fence: row.fence === null ? null : Number(row.fence),
         region: row.region, createdAt: row.created_at, startedAt: row.started_at,
         expiresAt: row.expires_at, endedAt: row.ended_at, endReason: row.end_reason,

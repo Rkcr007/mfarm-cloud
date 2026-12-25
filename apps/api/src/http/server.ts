@@ -25,6 +25,7 @@ import { infraRoutes } from './routes/infra.ts';
 import { reconcileOperations } from '../infra/reconcile.ts';
 import { reconcileSnapshots } from '../infra/snapshots.ts';
 import { sweepIdleHosts } from '../infra/idleStop.ts';
+import { sweepQueuedDemand } from '../infra/autoStart.ts';
 import { resultRoutes } from './routes/results.ts';
 import { shareRoutes, sharePageRoutes } from './routes/shares.ts';
 import { tunnelRoutes } from './routes/tunnels.ts';
@@ -886,6 +887,9 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
       // the same reason: a provider that will not answer must not hold up the two above.
       void sweepIdleHosts()
         .catch((err: Error) => app.log.warn({ err }, 'could not sweep idle hosts'));
+      // And the other half: a queued session in a region with no host up starts one (ADR-0081).
+      void sweepQueuedDemand()
+        .catch((err: Error) => app.log.warn({ err }, 'could not start a host for a queued session'));
     }, opts.reaperIntervalMs);
     reconciler.unref?.();
     app.addHook('onClose', async () => clearInterval(reconciler));

@@ -362,6 +362,10 @@ on any handset, so a shared phone declares `instrumentation`, and the test APK i
 the same ledger as the app, so a release removes both. The agent does not probe a laptop for the
 Maestro CLI yet, so a phone does not declare `maestro`.
 
+**A laptop is never switched on for you (ADR-0081).** When a session queues behind stopped fleet
+hosts, the farm starts one of its own machines. An enrolled host, such as the laptop a phone is
+plugged into, is never started: the farm cannot switch it on, and it is not the farm's to switch.
+
 ## 6a. Play Protect will refuse your APK, and what to do about it
 
 On a stock Android phone **every `adb install` is refused**. Play Protect vets APKs pushed over USB
