@@ -37,7 +37,7 @@ describe('the test hang guard', () => {
     assert.equal(r.error, undefined, 'the run must end by itself, not by our 30 s timeout');
     assert.notEqual(r.status, 0, 'a passing test that leaves a server up is a failed file');
     assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started} ms`);
-    assert.match(r.stdout + r.stderr, /hang-guard #374\].*TCPServerWrap/);
+    assert.match(r.stdout + r.stderr, /hang-guard \\?#374\].*TCPServerWrap/, "the TAP reporter escapes the # outside a terminal");
   });
 
   test('a file that holds nothing passes, and is not held by the guard\'s own timer', () => {
