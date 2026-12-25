@@ -8,7 +8,7 @@
   ],
   "scripts": {
     "test": "npm run test --workspaces --if-present && npm run test:deploy",
-    "test:deploy": "node --test deploy/*.test.mjs",
+    "test:deploy": "node --test --import ./scripts/test-hang-guard.mjs deploy/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "backup:drill": "./deploy/restore-drill.sh"
   },
