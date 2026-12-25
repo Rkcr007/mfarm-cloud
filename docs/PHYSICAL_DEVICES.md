@@ -357,6 +357,11 @@ install the capture CA as a system CA, and a retail phone gives none. A user-ins
 trusted by an app that targets Android 7 or later unless the app opts in. A phone does not declare
 `network-capture`, so the API refuses a capture on one by that name.
 
+**A phone runs Espresso; Maestro needs the CLI on the laptop (ADR-0080).** `am instrument` works
+on any handset, so a shared phone declares `instrumentation`, and the test APK is installed through
+the same ledger as the app, so a release removes both. The agent does not probe a laptop for the
+Maestro CLI yet, so a phone does not declare `maestro`.
+
 ## 6a. Play Protect will refuse your APK, and what to do about it
 
 On a stock Android phone **every `adb install` is refused**. Play Protect vets APKs pushed over USB

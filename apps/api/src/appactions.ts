@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import type { AppActionKind, DeviceSettings } from '@mfarm/protocol';
+import type { AppActionKind, DeviceSettings, NativeTestParams } from '@mfarm/protocol';
 import { withTenant } from './db.ts';
 import { abiVerdict, fleetAbiCheck, type AbiVerdict, type DeviceAbiFacts, type FleetAbiCheck } from './apk.ts';
 
@@ -72,6 +72,8 @@ export interface AppActionRow {
   error: string | null;
   requested_at: Date;
   finished_at: Date | null;
+  /** ADR-0080: what a native test run reported, `{passed, failed, skipped}`; null for every other kind. */
+  result?: { passed: number; failed: number; skipped: number } | null;
 }
 
 /**
@@ -84,7 +86,7 @@ export interface AppActionRow {
  */
 export async function requestAppAction(
   c: PoolClient,
-  opts: { sessionId: string; appId?: string | null; kind: AppActionKind; settings?: DeviceSettings },
+  opts: { sessionId: string; appId?: string | null; kind: AppActionKind; settings?: DeviceSettings; params?: NativeTestParams },
 ): Promise<AppActionRow | null> {
   const { rows } = await c.query<AppActionRow>(
     // LEFT JOIN plus an explicit guard, rather than the comma join this used to be. `screenshot`
@@ -93,8 +95,8 @@ export async function requestAppAction(
     // must stay distinguishable. The guard is what keeps the second one returning zero rows
     // instead of quietly inserting a NULL app_id that the CHECK would then reject with a
     // constraint error nobody can act on.
-    `INSERT INTO app_actions (org_id, app_id, session_id, device_id, fence, kind, settings)
-     SELECT s.org_id, a.id, s.id, s.device_id, s.fence, $4, $5::jsonb
+    `INSERT INTO app_actions (org_id, app_id, session_id, device_id, fence, kind, settings, params)
+     SELECT s.org_id, a.id, s.id, s.device_id, s.fence, $4, $5::jsonb, $6::jsonb
        FROM sessions s
        LEFT JOIN app_builds a ON a.id = $2::uuid
       WHERE s.id = $1
@@ -103,7 +105,7 @@ export async function requestAppAction(
         AND s.device_id IS NOT NULL AND s.fence IS NOT NULL
      RETURNING *`,
     [opts.sessionId, opts.appId ?? null, LIVE_SESSION_STATES, opts.kind,
-      opts.settings ? JSON.stringify(opts.settings) : null],
+      opts.settings ? JSON.stringify(opts.settings) : null, opts.params ? JSON.stringify(opts.params) : null],
   );
   return rows[0] ?? null;
 }

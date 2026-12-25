@@ -51,6 +51,14 @@ const ACCEPTED_NEW_CHECKS: string[] = [
   'app_actions.app_actions_settings_with_kind',
 
   /**
+   * Migration 099, native test runs (ADR-0080). The 077 shape again: constrains `kind IN
+   * ('instrument', 'maestro')` to rows WITH `params`, a column 099 adds (nullable, no default). The
+   * previous release never writes either kind and never names the column, so every row it writes
+   * is (false) = (false), which the CHECK allows. The two rewritten CHECKs only widen.
+   */
+  'app_actions.app_actions_params_with_kind',
+
+  /**
    * Migration 061, the monthly AI budget (ADR-0043). Exactly the 046 shape below: it constrains
    * ONLY `ai_monthly_budget_inr`, a column 061 itself adds to `orgs`, NOT NULL DEFAULT 2000. The
    * previous release never names the column, so every row it writes takes 2000, which is >= 0.

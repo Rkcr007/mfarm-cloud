@@ -1648,3 +1648,48 @@ exec "$FAKE_DIR/orig/cvd" "$@"
     assert.equal(await d.takeHar(), null);
   });
 });
+
+describe('native test runners on a Cuttlefish device (ADR-0080)', () => {
+  const FAKE_MAESTRO = `#!/bin/sh
+printf 'maestro %s\\n' "$*" >> "$FAKE_LOG"
+[ "$1" = "--version" ] && { echo "1.39.13"; exit 0; }
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done
+printf '<testsuite><testcase name="login" classname="login" time="2.0"><failure>Element not found</failure></testcase></testsuite>' > "$out"
+exit 1
+`;
+  const withMaestro = async () => {
+    const m = join(dir, 'maestro');
+    await writeFile(m, FAKE_MAESTRO);
+    await chmod(m, 0o755);
+    return m;
+  };
+
+  test('instrumentation is declared; Maestro only where the host has the CLI', async () => {
+    const plain = device();
+    await plain.start();
+    assert.ok(plain.info.capabilities.includes('instrumentation'));
+    assert.ok(!plain.info.capabilities.includes('maestro'), 'no Maestro CLI, no claim');
+    const m = device({ maestroPath: await withMaestro() });
+    await m.start();
+    assert.ok(m.info.capabilities.includes('maestro'));
+  });
+
+  test('am instrument gets the argv it was given, on this device, and its output comes back as it is', async () => {
+    const d = device();
+    await d.start();
+    await answer('adb', 'shell', 'INSTRUMENTATION_CODE: -1');
+    const out = await d.instrument('com.acme.test', 'androidx.test.runner.AndroidJUnitRunner',
+      (r) => ['-w', '-r', '-e', 'numShards', '2', '-e', 'shardIndex', '0', `com.acme.test/${r}`], 5_000);
+    assert.equal(out.trim(), 'INSTRUMENTATION_CODE: -1');
+    assert.ok((await calls()).some((c) => c.endsWith('shell am instrument -w -r -e numShards 2 -e shardIndex 0 com.acme.test/androidx.test.runner.AndroidJUnitRunner')));
+  });
+
+  test('a failing Maestro flow still returns its report: the exit code decides nothing', async () => {
+    const d = device({ maestroPath: await withMaestro() });
+    await d.start();
+    const xml = await d.runMaestroFlow('appId: com.acme\n---\n- tapOn: Pay\n', 5_000);
+    assert.match(xml, /<failure>Element not found<\/failure>/);
+    assert.ok((await calls()).some((c) => /^maestro --device \S+ test \S+flow\.yaml --format junit --output \S+report\.xml$/.test(c)));
+  });
+});

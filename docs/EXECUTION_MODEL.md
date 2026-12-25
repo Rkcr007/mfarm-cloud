@@ -594,6 +594,19 @@ connection, and the HAR records that refusal by host. A capture cannot share the
 with `mfarm:tunnel` yet. Every reset removes the proxy and the CA and reads both back. Phones
 cannot capture.
 
+### 4.14 Native runners: Espresso and Maestro — BUILT (2026-12-25, ADR-0080)
+
+A suite that is not WebDriver runs on the farm itself:
+- `mfarm espresso --app <apk> --test <apk> [--shards N]` installs both and runs `am instrument`, one
+  shard per device;
+- `mfarm maestro <flow.yaml>` runs one flow from the device's host with the Maestro CLI.
+
+Both are one app action per device (`instrument`, `maestro`), queued through
+`POST /v1/sessions/:id/native-tests`. The worker parses the runner's output itself, and every test
+becomes an ordinary result on the session, so it counts in runs and flake history and a failure
+asks for its evidence. Every virtual device and phone that can install apps declares
+`instrumentation`. Only a host with the Maestro CLI declares `maestro`. See docs/ci.md.
+
 ## 5. Other capabilities worth having
 
 | capability | why |

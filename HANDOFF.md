@@ -6985,3 +6985,44 @@ when the feature is broken. See issues 37 and 38.
       - before the scrub step, the echoed secrets were in the response text; that is what added it.
       Not yet driven through the API on the farm (needs an API key, owner step), and the reset
       removing the mount was not watched.
+
+230. **NATIVE RUNNERS: ESPRESSO AND MAESTRO RUN ON THE FARM.** 2026-12-25. ADR-0080. Migration 099.
+    - `POST /v1/sessions/:id/native-tests` queues an app action:
+      - `instrument`: the test APK, with optional `numShards`/`shardIndex`, `classes` and `runner`;
+      - `maestro`: one flow as YAML.
+      `params` rides on the action. The blob route now also lets an `instrument` action read its test
+      APK.
+    - The worker:
+      - installs the test APK, reads the runner from `pm list instrumentation`, and runs
+        `am instrument -w -r`;
+      - or runs the host's `maestro --device <serial> test … --format junit`;
+      - parses the output with `parseInstrumentation` / `parseJUnitXml` (`@mfarm/protocol`) and
+        sends the tests on the action's outcome.
+    - The API writes each test through `recordTestResult`, so a native test counts in runs and flake
+      history, and a failure asks for its evidence. The action keeps `{passed, failed, skipped}` in
+      `result`.
+    - Capabilities:
+      - `instrumentation`: Cuttlefish and shared phones;
+      - `maestro`: a Cuttlefish host whose `maestro --version` answers (`MAESTRO_PATH`).
+    - CLI:
+      - `mfarm espresso --app --test [--shards N] [--class] [--runner] [--junit]`;
+      - `mfarm maestro flow.yaml [--app] [--junit]`;
+      - one device per shard, one merged JUnit file, every device released;
+      - exit 0/1/75/130.
+    - docs/ci.md has a section. The GitHub Action's inputs are unchanged (it wraps `mfarm run`).
+    - Tests:
+      - parsers (7);
+      - agent (3);
+      - cuttlefish (3, a fake Maestro that exits 1 with a good report);
+      - API (2);
+      - CLI (2).
+    - **Watched on the lab, 2026-12-25** on cf-2, with the agent's `instrumentOn` and the parser:
+      - a probe test APK speaking AndroidJUnitRunner's protocol against `dev.mfarm.netprobe`;
+      - shard 0/2 gave two passes;
+      - shard 1/2 gave a failure with its stack, and a skip;
+      - unsharded gave all four.
+      - A runner that is not installed first parsed as a failed test named `?#?`: Android 17 prints a
+        status block with no test in it. The parser was fixed and re-run on the lab before this
+        shipped.
+      Maestro was not run on hardware: the lab has no Maestro CLI (owner step). Nothing was driven
+      through the farm's API (it needs a key).

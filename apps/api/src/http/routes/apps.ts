@@ -7,7 +7,7 @@ import { loadConfig } from '../../config.ts';
 import { appStore, BlobTooLargeError } from '../../appstore.ts';
 import { ApkParseError, readApkMetadata } from '../../apk.ts';
 import type { AppActionKind, CaptureKind } from '@mfarm/protocol';
-import { CAPTURE_KINDS, describeDeviceSettings, parseDeviceSettings, settingsCapabilities } from '@mfarm/protocol';
+import { CAPTURE_KINDS, describeDeviceSettings, parseDeviceSettings, parseNativeTestRequest, settingsCapabilities } from '@mfarm/protocol';
 
 /** The verbs that produce evidence rather than acting on an app. One list, in the protocol. */
 function isCaptureKind(k: AppActionKind): k is CaptureKind {
@@ -87,6 +87,8 @@ function actionJson(r: ActionRow) {
     error: r.error,
     requestedAt: r.requested_at,
     finishedAt: r.finished_at,
+    // ADR-0080: a native test run's counts. The tests themselves are the session's results.
+    ...(r.result ? { result: r.result } : {}),
   };
 }
 
@@ -295,7 +297,8 @@ export async function appRoutes(app: FastifyInstance) {
              JOIN devices d    ON d.id = i.device_id
              JOIN app_builds a ON a.id = i.app_id
             WHERE i.id = $1 AND i.app_id = $2 AND d.host_id = $3
-              AND i.state = 'PENDING' AND i.kind = 'install'`,
+              -- ADR-0080: an instrumentation run installs its test APK, so it may read that build too.
+              AND i.state = 'PENDING' AND i.kind IN ('install', 'instrument')`,
           [actionId, req.params.id, hostId],
         );
         return rows[0];
@@ -506,6 +509,61 @@ export async function appRoutes(app: FastifyInstance) {
   });
 
   /** Every app action requested against one session, newest first. */
+  /**
+   * RUN NATIVE TESTS ON THE SESSION'S DEVICE (ADR-0080): Espresso through `am instrument`, or one
+   * Maestro flow from the device's host. Queued as an app action like an install; the worker runs
+   * it, parses what the runner said, and every test becomes a result on this session, in the run
+   * the session belongs to. Poll the action; read the tests at `GET /v1/sessions/:id/results`.
+   *
+   * Espresso: the app under test is installed first, the ordinary way (`app-actions`, `install`).
+   * The TEST APK is `testAppId`, installed by this action itself. Sharding is the runner's own
+   * (`numShards`/`shardIndex`); the CLI spreads shards across sessions.
+   */
+  app.post<{ Params: { id: string }; Body: unknown }>('/sessions/:id/native-tests', async (req, reply) => {
+    const { orgId } = requireTenant(req);
+    const sessionId = req.params.id;
+    let parsed;
+    try {
+      parsed = parseNativeTestRequest(req.body);
+    } catch (e) {
+      throw badRequest((e as Error).message);
+    }
+    const { testAppId, ...params } = parsed as typeof parsed & { testAppId?: string };
+    const kind: AppActionKind = params.framework === 'espresso' ? 'instrument' : 'maestro';
+    const needs = params.framework === 'espresso' ? 'instrumentation' : 'maestro';
+    const row = await withTenant(orgId, async (c) => {
+      const { rows: pre } = await c.query<{ state: string; device_id: string | null; capable: boolean | null }>(
+        `SELECT s.state::text AS state, s.device_id, (d.capabilities ? $2) AS capable
+           FROM sessions s LEFT JOIN devices d ON d.id = s.device_id
+          WHERE s.id = $1`,
+        [sessionId, needs],
+      );
+      if (!pre[0]) throw notFound('Session');
+      if (!LIVE_SESSION_STATES.includes(pre[0].state) || !pre[0].device_id) {
+        throw conflict('session_not_live', `Session ${sessionId} is ${pre[0].state} and holds no device. Native tests need a live session.`);
+      }
+      if (pre[0].capable !== true) {
+        throw conflict('capability_missing', needs === 'maestro'
+          ? 'The device on this session cannot run a Maestro flow: its host does not declare `maestro` (the Maestro CLI is not installed there).'
+          : 'The device on this session cannot run instrumentation tests: it does not declare `instrumentation`.');
+      }
+      if (testAppId) {
+        const v = await installAbiVerdict(c, testAppId, pre[0].device_id);
+        if (v.verdict === 'refuse') throw conflict(v.code, v.reason);
+      }
+      const action = await requestAppAction(c, { sessionId, appId: testAppId ?? null, kind, params });
+      if (!action) throw notFound('App');
+      return action;
+    });
+    return reply.code(202).send({
+      action: actionJson(row),
+      message: params.framework === 'espresso'
+        ? `Queued: Espresso${params.numShards ? ` shard ${params.shardIndex! + 1} of ${params.numShards}` : ''}. `
+          + 'The worker installs the test APK and runs it; each test becomes a result on this session.'
+        : 'Queued: a Maestro flow. The worker runs it from the device\'s host; the flow becomes a result on this session.',
+    });
+  });
+
   app.get<{ Params: { id: string } }>('/sessions/:id/app-actions', async (req) => {
     const { orgId } = requireTenant(req);
     const rows = await withTenant(orgId, async (c) => {

@@ -372,6 +372,8 @@ async function chooseBackends(): Promise<DeviceBackend[]> {
         // silently slowed down.
         resetMode: process.env.CF_RESET_MODE === 'powerwash' ? 'powerwash' : 'snapshot',
         gpuMode: process.env.GPU_MODE === 'none' ? 'none' : 'guest_swiftshader',
+        // ADR-0080: the Maestro CLI, when it is not on the worker's PATH (it installs to ~/.maestro/bin).
+        ...(process.env.MAESTRO_PATH ? { maestroPath: process.env.MAESTRO_PATH } : {}),
       }),
     )];
   }

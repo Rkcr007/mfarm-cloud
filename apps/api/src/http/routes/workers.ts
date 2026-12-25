@@ -5,7 +5,8 @@ import { loadConfig } from '../../config.ts';
 import { generateWorkerToken, sha256, safeEqualHex } from '../../auth.ts';
 import { stopGraceMs } from '../../infra/stopGrace.ts';
 import { redeemEnrollment, markRedeemed } from '../../enrollment.ts';
-import { negotiate, deviceAutomationEndpoint, classifyReason, TUNNEL_CAPABILITY, type AppActionKind, type DeviceSettings, type WorkerRegistration } from '@mfarm/protocol';
+import { negotiate, deviceAutomationEndpoint, classifyReason, TUNNEL_CAPABILITY, type AppActionKind, type DeviceSettings, type WorkerRegistration, type NativeTestParams, type NativeTestResult, NATIVE_TEST_LIMITS } from '@mfarm/protocol';
+import { recordTestResult } from './results.ts';
 import { finishRecovery, quarantineLeakedReset, resetComplete, sessionAttach } from '../../allocator.ts';
 import { ingest, type MeterKind } from '../../metering.ts';
 import { recordInfraRetry } from '../../attempts.ts';
@@ -808,7 +809,7 @@ export async function workerRoutes(app: FastifyInstance) {
         // LEFT JOIN on the build, because `screenshot` names none. As an inner join this silently
         // returned nothing for every screenshot action — the row would stay PENDING, be re-offered
         // on every beat, and be swept as an orphan when the session ended, with no error anywhere.
-        `SELECT i.id, i.kind, i.device_id, i.app_id, i.session_id, i.fence, i.context, i.settings,
+        `SELECT i.id, i.kind, i.device_id, i.app_id, i.session_id, i.fence, i.context, i.settings, i.params,
                 a.sha256, a.size_bytes, a.package_name
            FROM app_actions i
            JOIN devices d         ON d.id = i.device_id
@@ -898,6 +899,8 @@ export async function workerRoutes(app: FastifyInstance) {
           ...(i.package_name ? { packageName: i.package_name as string } : {}),
           // `settings` only (ADR-0064 §5, migration 077). Omitted for every other kind.
           ...(i.settings ? { settings: i.settings as DeviceSettings } : {}),
+          // `instrument` and `maestro` only (ADR-0080, migration 099): what to run.
+          ...(i.params ? { params: i.params as NativeTestParams } : {}),
           fence: Number(i.fence),
           /**
            * Why this action was requested (migration 040), handed to the worker so it can be
@@ -955,7 +958,7 @@ export async function workerRoutes(app: FastifyInstance) {
        */
       recoveries?: Array<{ deviceId: string; fence: number; ok: boolean; reason?: string;
                            health?: Record<string, unknown> }>;
-      actions?: Array<{ actionId: string; ok: boolean; error?: string }>;
+      actions?: Array<{ actionId: string; ok: boolean; error?: string; tests?: unknown }>;
       // A data-plane client attached to this session. The worker is the only party that observes
       // it — the grant is verified offline, so nothing else on the network knows a viewer arrived.
       attaches?: Array<{ sessionId: string; fence: number }>;
@@ -1215,21 +1218,53 @@ export async function workerRoutes(app: FastifyInstance) {
 
     const actionResults = [];
     for (const r of actions) {
-      const accepted = await withSystem(async (c) => {
-        const res = await c.query(
+      // ADR-0080: a native run's tests, checked for shape here; anything malformed is dropped by name.
+      const tests = nativeTestsFrom(r.tests);
+      const counts = tests ? {
+        passed: tests.filter((t) => t.status === 'passed').length,
+        failed: tests.filter((t) => t.status === 'failed').length,
+        skipped: tests.filter((t) => t.status === 'skipped').length,
+      } : null;
+      const done = await withSystem(async (c) => {
+        const res = await c.query<{ org_id: string; session_id: string; kind: string }>(
           `UPDATE app_actions i
               SET state = CASE WHEN $3 THEN 'DONE'::app_action_state ELSE 'FAILED' END,
                   error = CASE WHEN $3 THEN NULL ELSE $4 END,
+                  result = CASE WHEN i.kind IN ('instrument', 'maestro') THEN $5::jsonb ELSE NULL END,
                   finished_at = now()
              FROM devices d
             WHERE d.id = i.device_id
               AND d.host_id = $1
               AND i.id = $2
-              AND i.state = 'PENDING'`,
-          [hostId, r.actionId, r.ok === true, (r.error ?? 'The worker reported a failure with no detail.').slice(0, 2000)],
+              AND i.state = 'PENDING'
+           RETURNING i.org_id, i.session_id, i.kind`,
+          [hostId, r.actionId, r.ok === true, (r.error ?? 'The worker reported a failure with no detail.').slice(0, 2000),
+           counts ? JSON.stringify(counts) : null],
         );
-        return (res.rowCount ?? 0) > 0;
+        return res.rows[0] ?? null;
       });
+      const accepted = done !== null;
+      /**
+       * THE TESTS BECOME RESULTS ON THE ACTION'S SESSION, through the same writer as a suite's own
+       * report (`recordTestResult`), so a failed Espresso test asks for its evidence and counts in
+       * the run and the flake history exactly as a WebDriver one does. The org and the session come
+       * from the action row this host just finished, never from the body (architecture rule 4).
+       * Only on the first acceptance: a re-sent outcome matches no PENDING row and writes nothing.
+       */
+      if (done && tests && (done.kind === 'instrument' || done.kind === 'maestro')) {
+        for (const t of tests) {
+          try {
+            await recordTestResult({
+              orgId: done.org_id, sessionId: done.session_id, status: t.status, name: t.name,
+              ...(t.failure ? { failure: t.failure } : {}),
+              ...(t.durationMs !== undefined ? { durationMs: t.durationMs } : {}),
+            }, req.log);
+          } catch (e) {
+            req.log.warn({ hostId, actionId: r.actionId, test: t.name, err: (e as Error).message },
+              'a native test result was not recorded');
+          }
+        }
+      }
       appActions.inc({ outcome: accepted ? (r.ok ? 'done' : 'failed') : 'ignored' });
       actionResults.push({ actionId: r.actionId, accepted });
     }
@@ -1247,4 +1282,25 @@ export async function workerRoutes(app: FastifyInstance) {
       incidents: incidentResults,
     };
   });
+}
+
+/**
+ * A worker's native test list (ADR-0080), checked for shape. The agent is a program we ship, so a
+ * malformed entry is a version skew, not an attack, and it is dropped rather than failing the batch.
+ */
+function nativeTestsFrom(raw: unknown): NativeTestResult[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: NativeTestResult[] = [];
+  for (const t of raw.slice(0, NATIVE_TEST_LIMITS.maxResults)) {
+    if (!t || typeof t !== 'object') continue;
+    const { name, status, failure, durationMs } = t as Record<string, unknown>;
+    if (typeof name !== 'string' || !name.trim()) continue;
+    if (status !== 'passed' && status !== 'failed' && status !== 'skipped') continue;
+    out.push({
+      name: name.trim().slice(0, 500), status,
+      ...(typeof failure === 'string' && status === 'failed' ? { failure } : {}),
+      ...(typeof durationMs === 'number' && Number.isInteger(durationMs) && durationMs >= 0 ? { durationMs } : {}),
+    });
+  }
+  return out;
 }

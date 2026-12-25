@@ -1,3 +1,4 @@
+import { instrumentOn } from '../native-runner.ts';
 import { spawn, execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -349,6 +350,8 @@ export class PhysicalDevice implements DeviceControl {
         // session gets clean applications when it does not.
         (opts.resetMode ?? 'install-scoped') === 'full-sweep' ? 'session-reset' : 'install-reset',
         'app-install', 'logcat', 'screenshot', 'ui-hierarchy',
+        // ADR-0080. The test APK goes through `installApp`, so the ledger removes it at release.
+        'instrumentation',
         // Only with the machinery behind it — see `liveVideo`.
         ...(opts.liveVideo ? ['screen-stream'] : []),
       ] as Capability[],
@@ -919,6 +922,10 @@ export class PhysicalDevice implements DeviceControl {
   get unmetPrerequisites(): PhonePrerequisite[] | undefined { return this.unmet; }
 
   /** See the Cuttlefish backend for why `monkey`, and why its output must be read on success. */
+  async instrument(testPackage: string, runner: string | undefined, args: (runner: string) => string[], timeoutMs: number): Promise<string> {
+    return instrumentOn(ADB, this.serial, testPackage, runner, args, timeoutMs);
+  }
+
   async launchApp(packageName: string): Promise<void> {
     const out = await this.adb([
       'shell', 'monkey', '-p', packageName, '-c', 'android.intent.category.LAUNCHER', '1',
