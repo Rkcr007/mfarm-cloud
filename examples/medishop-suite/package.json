@@ -8,6 +8,6 @@
     "test": "node --test --test-concurrency=1 specs/*.spec.js"
   },
   "dependencies": {
-    "webdriverio": "^9.0.0"
+    "webdriverio": "^10.2.0"
   }
 }
