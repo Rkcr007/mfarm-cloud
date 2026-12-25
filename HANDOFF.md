@@ -6862,3 +6862,11 @@ when the feature is broken. See issues 37 and 38.
     - Production is unchanged: nothing is set there. The variables are in the RUNBOOK and in the
       owner's hand-over.
     - Tests: `self-serve.test.ts` (12), `mailer.test.ts` (9), four console tests.
+
+225. **DOCS-ACCURACY PASS AFTER THE OPS STREAM.** 2026-12-25. Docs only.
+    - STATUS: tests 3186 (api 2337, cli 97, agent 540, deploy 212) from CI's log on `cf143b1`; 381
+      merged PRs. Migrations, ADRs and defects were already right.
+    - STATUS §8: Espresso, UIAutomator and Maestro do not run on the farm as of today; when a runner
+      lands, `mfarm --help` and `docs/ci.md` say so. README: "a farm device", not "a real device".
+    - Checked and true: README, START_HERE and `docs/ci.md` say Android only, two Cuttlefish plus
+      shared phones, and `farm.mfarm.app`.

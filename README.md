@@ -62,4 +62,4 @@ npm test                    # the whole suite, against a real PostgreSQL 16, no 
 ```
 
 Against a live farm, `deploy/verify-runs.mjs` drives every execution-model capability end to end on
-a real device; `deploy/verify-queue.mjs` fills the farm and proves the queue actually queues.
+a farm device; `deploy/verify-queue.mjs` fills the farm and proves the queue actually queues.
