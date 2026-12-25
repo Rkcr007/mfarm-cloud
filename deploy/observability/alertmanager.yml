@@ -27,6 +27,17 @@ route:
   receiver: default
 
   routes:
+    # THE DEAD-MAN'S SWITCH (#391). MfarmWatchdog fires for ever, on purpose, and goes ONLY here: a
+    # webhook to an outside heartbeat service (healthchecks.io or any "ping me or I e-mail you"
+    # check). The outside service is what notices SILENCE: Prometheus down, Alertmanager down, the
+    # whole of `mfarm-cp` down. Nothing on this box can report its own death. First, and with no
+    # `continue`, so the heartbeat never reaches Slack.
+    - matchers: [alertname="MfarmWatchdog"]
+      receiver: deadman
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 5m
+
     # Critical is the only severity worth waking someone for; warnings can wait for the next repeat
     # cycle and are grouped more loosely.
     - matchers: [severity="critical"]
@@ -48,6 +59,14 @@ inhibit_rules:
     equal: ['farm']
 
 receivers:
+  # The heartbeat's URL is read from a file for the reason the Slack one is: a ping URL is a
+  # credential (anyone holding it can keep a dead farm looking alive). An EMPTY file sends nothing,
+  # and the outside check then reports the farm down, which is the honest failure.
+  - name: deadman
+    webhook_configs:
+      - url_file: /run/secrets/deadman_url
+        send_resolved: false
+
   - name: default
     slack_configs:
       # The channel comes from the webhook itself — an incoming-webhook URL is bound to one channel

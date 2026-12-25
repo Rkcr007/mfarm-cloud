@@ -360,6 +360,10 @@ jobs:
             -v "$PWD/ci-secrets:/run/secrets" \
             -w /work --entrypoint promtool \
             prom/prometheus:v2.55.1 check config deploy/observability/prometheus.yml
+          # Alertmanager's routing, with the image compose runs. A typo here is a dead-man's switch or
+          # a Slack route that silently does not exist (#391).
+          docker run --rm -v "$PWD:/work" -w /work --entrypoint amtool \
+            prom/alertmanager:v0.27.0 check-config deploy/observability/alertmanager.yml
 
       # `check rules` above proves the file PARSES. It evaluates nothing, so a rule watching
       # `mfarm_backup_age_second` — singular, a typo — passes it and then never fires, and a farm

@@ -14,6 +14,21 @@ groups:
   # ------------------------------------------------------------------ is anything there at all
   - name: mfarm-availability
     rules:
+      - alert: MfarmWatchdog
+        # ALWAYS FIRING, ON PURPOSE (#391). The dead-man's switch: alertmanager.yml routes it, and
+        # only it, to a webhook on an outside heartbeat service, every 5 minutes. When the pings stop
+        # (Prometheus, Alertmanager or the whole machine gone) the OUTSIDE service tells a person.
+        # Nothing on this box can report its own death; this is the one alert whose absence is the
+        # signal. Never silence it.
+        expr: vector(1)
+        labels: { severity: heartbeat }
+        annotations:
+          summary: The alerting pipeline is alive (this alert always fires)
+          description: >-
+            Routed only to the dead-man receiver. If the outside heartbeat check says the pings have
+            stopped, Prometheus, Alertmanager or mfarm-cp is down; see docs/RUNBOOK.md, "Watched from
+            outside".
+
       - alert: MfarmControlPlaneDown
         expr: up{job="mfarm-api"} == 0
         for: 2m

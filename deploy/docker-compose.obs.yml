@@ -67,6 +67,9 @@ services:
       # box. `farm-up.sh` creates it empty if absent so the stack still starts — an empty file means
       # notifications fail in the log rather than the container refusing to run.
       - slack_webhook_url
+      # The outside heartbeat's ping URL, read by `url_file` for the MfarmWatchdog route (#391).
+      # `farm-up.sh` creates it empty if absent, like the Slack one.
+      - deadman_url
     ports:
       - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
     logging:
@@ -119,6 +122,8 @@ secrets:
     file: ./secrets/grafana_admin_password
   slack_webhook_url:
     file: ./secrets/slack_webhook_url
+  deadman_url:
+    file: ./secrets/deadman_url
 
 volumes:
   promdata:

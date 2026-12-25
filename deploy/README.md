@@ -137,6 +137,17 @@ sudo chmod 640 deploy/secrets/slack_webhook_url
 # and watch for it in the channel. If nothing arrives:
 #   docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.obs.yml logs alertmanager
 
+# THE DEAD-MAN'S SWITCH (#391). `MfarmWatchdog` always fires and goes only to the URL in this file,
+# every 5 minutes. A free heartbeat check outside Google (healthchecks.io: period 5 min, grace 10)
+# e-mails you when the pings STOP, which is the one failure this stack cannot report about itself.
+# The file is created empty by farm-up.sh; docker compose refuses to start Alertmanager if it is
+# missing altogether. docs/RUNBOOK.md, "Watched from outside".
+printf '%s' 'https://hc-ping.com/<uuid>' > deploy/secrets/deadman_url
+sudo chown 65534:"$(id -g)" deploy/secrets/deadman_url
+sudo chmod 640 deploy/secrets/deadman_url
+# And the public /health, probed by Google from outside: ALERT_EMAIL=<address> deploy/outside-watch.sh
+# (run from a workstation with gcloud; the address lives only in Cloud Monitoring).
+
 # Both files declare `name: mfarm`, so the second one joins the same project and network. Drop the
 # obs file to run the farm without Prometheus and Grafana.
 docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.obs.yml \
