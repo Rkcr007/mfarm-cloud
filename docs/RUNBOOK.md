@@ -1314,11 +1314,67 @@ reaper has stopped; check the API container's log for `[reaper]` lines (ADR-0024
 means it was made private again: make it public, or `docker login ghcr.io -u rkcr007` with a
 `read:packages` token.
 
+## Watched from outside (#391)
+
+Prometheus and Alertmanager run on `mfarm-cp`, the machine they watch. When it dies, or Docker
+stops, or the obs stack was never restarted after a reboot, they go quiet together, and quiet
+looks exactly like healthy. Three things close that, and each one is the owner's to switch on
+once, because each lives outside the repository:
+
+| Layer | What it notices | Where it lives | Set up by |
+|---|---|---|---|
+| **Uptime check** on `https://farm.mfarm.app/health` | the console, `/v1` and `/wd/hub` are unreachable from the internet: the box, Caddy, the API, the address or the certificate | Cloud Monitoring, probed from several regions every minute; e-mail when more than one region fails for 5 minutes | `ALERT_EMAIL=<address> deploy/outside-watch.sh` |
+| **Dead-man's switch** (`MfarmWatchdog`) | the alerting pipeline itself has stopped: Prometheus, Alertmanager or the box | an always-firing rule routed to a heartbeat service outside Google that e-mails when the pings stop | the ping URL in `deploy/secrets/deadman_url` |
+| **Slack** | every other alert in `alerts.yml` | the incoming webhook in `deploy/secrets/slack_webhook_url` | the owner, in Slack (D119) |
+
+**The uptime check.** `deploy/outside-watch.sh` creates an e-mail notification channel, an uptime
+check named `mfarm-public-health` (HTTPS, path `/health`, the body must contain `"status":"ok"`, so
+a proxy's error page served with 200 still fails) and an alert policy joining them. It finds each
+by name first, so a second run changes nothing; `--check` changes nothing and exits 1 unless all
+three exist. The address comes from `ALERT_EMAIL` at run time and is stored only in the channel;
+it is never written into this repository. The channel needs `gcloud beta` (`gcloud components
+install beta`). Uptime checks are free at this volume.
+
+**The dead-man's switch.** `MfarmWatchdog` (`expr: vector(1)`) fires for as long as Prometheus
+evaluates rules. Alertmanager's first route sends it, and only it, to the webhook URL read from
+`/run/secrets/deadman_url`, re-sent every 5 minutes. Create a check on a heartbeat service
+(healthchecks.io's free plan is enough: period 5 minutes, grace 10, its e-mail integration on),
+then on `mfarm-cp`:
+
+```bash
+printf '%s' 'https://hc-ping.com/<uuid>' > ~/mfarm/deploy/secrets/deadman_url
+sudo chown 65534:"$(id -g)" ~/mfarm/deploy/secrets/deadman_url
+sudo chmod 640 ~/mfarm/deploy/secrets/deadman_url
+cd ~/mfarm && docker compose -f deploy/docker-compose.prod.yml -f deploy/docker-compose.obs.yml --env-file deploy/.env up -d alertmanager prometheus
+```
+
+Within five minutes the heartbeat service shows its first ping. The file must exist before that
+`up`: Compose refuses a missing secret file. An EMPTY file is accepted and every ping fails in
+Alertmanager's log, so the outside check reports the farm down: the failure is loud, which is the
+point. Never silence `MfarmWatchdog`; silencing it is the same as unplugging the alarm.
+
+**Slack.** In Slack: create an app (api.slack.com/apps, "From scratch"), turn on Incoming
+Webhooks, add one to the channel the alerts should land in (the channel is fixed by the webhook,
+not by `alertmanager.yml`), and copy the URL. Write it to `deploy/secrets/slack_webhook_url` with
+the same `chown 65534` and `chmod 640` as above, restart `alertmanager`, and send the test alert in
+`deploy/README.md`. Until then, this section's two layers are the only ones that reach a person.
+
+**Why there is no Alertmanager e-mail receiver.** It would need an SMTP account and a password on
+the box, and the recipient address in `alertmanager.yml`, which is in a public repository. The
+uptime check already e-mails without either, from outside the machine that might be down.
+
+**Test all three** after setting them up: on `mfarm-cp`, `sudo systemctl stop caddy` for six
+minutes, then `sudo systemctl start caddy`, and an e-mail arrives from Cloud Monitoring;
+`docker stop mfarm-alertmanager-1` for fifteen minutes, then `docker start` it, and an e-mail arrives from the heartbeat service; the Slack
+test alert is in `deploy/README.md`. Both stops take the console or the alerts down for that long:
+do it when nobody is running a suite.
+
 ## Alerts and what to do
 
 Prometheus evaluates `deploy/observability/alerts.yml`, and each rule's description is the first
 thing to read. **On `mfarm-cloud` these fire but reach nobody yet:** the stack was started on 2026-12-23, and
-Alertmanager has no receiver until the Slack webhook is installed (D119). Until then, read them in
+Alertmanager has no receiver until the Slack webhook is installed (D119). "Watched from outside"
+above is how the farm's own death reaches a person once its owner steps are done. Until then, read them in
 Alertmanager (`127.0.0.1:9093` on `mfarm-cp`, through an IAP tunnel) rather than waiting to be told. Stop the lab from the console, not with `gcloud`: a
 stop the control plane is not told about is a silent host and pages (ADR-0063). This section adds the first thing to do. `deploy/alerts-runbook.test.mjs` fails when a
 rule has no entry here, or an entry names a rule that no longer exists. Commands for logs are under
@@ -1326,6 +1382,9 @@ rule has no entry here, or an entry names a rule that no longer exists. Commands
 
 **Is anything there at all**
 
+- **`MfarmWatchdog`**: always firing, by design: the dead-man's switch (#391). It reaches only the
+  outside heartbeat check, never Slack. Never silence it. If the heartbeat service says the pings
+  stopped, see "Watched from outside": Prometheus, Alertmanager or `mfarm-cp` is down.
 - **`MfarmControlPlaneDown`** (critical): the API's metrics listener has not answered for two
   minutes. Every other alert is unknown, not clear. Check `curl -s https://farm.mfarm.app/health`, then
   the API's log. A container that died on a new image: deploy the last good sha by hand ("Deploying

@@ -6824,3 +6824,16 @@ when the feature is broken. See issues 37 and 38.
     - Tests: `backup-offsite` 13 → 22, `escrow-secrets` 8, `snapshot-schedule` 6, a metrics test.
     - Nothing changes on the farm until the owner runs the hand-over steps: the deploy restarts only
       the API, so the sidecar keeps its old definition until it is recreated.
+
+223. **THE FARM IS WATCHED FROM OUTSIDE ITSELF.** 2026-12-25. ADR-0075, #391 (the repo half), D119's other half.
+    - `deploy/outside-watch.sh`: an e-mail notification channel (address from `ALERT_EMAIL`, never in
+      the repo, never printed), an uptime check `mfarm-public-health` on `https://farm.mfarm.app/health`
+      (HTTPS, body must contain `"status":"ok"`), and a policy that fires when more than one region
+      fails for 5 minutes. Each is found by name before it is created; `--check` writes nothing.
+    - `MfarmWatchdog` (`vector(1)`) always fires; Alertmanager's first route sends it alone, every
+      5 minutes, to the URL in `/run/secrets/deadman_url`. `farm-up.sh` creates the file empty.
+    - CI's promtool job also runs `amtool check-config` on `alertmanager.yml`.
+    - RUNBOOK "Watched from outside": the three layers, each switch-on, and an outage test for each.
+      No Alertmanager e-mail receiver (SMTP credentials on the box, the address in a public repo).
+    - Tests: `outside-watch.test.mjs` (7, a fake gcloud), a promtool test for the watchdog.
+    - Nothing is watched yet: the uptime check, the heartbeat and Slack are the owner's steps.

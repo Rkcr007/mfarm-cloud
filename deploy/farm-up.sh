@@ -269,6 +269,15 @@ fi
 sudo chown "$ALERTMANAGER_UID:$(id -g)" "$SECRETS_DIR/slack_webhook_url"
 sudo chmod 640 "$SECRETS_DIR/slack_webhook_url"
 
+# The dead-man's switch (#391): the outside heartbeat's ping URL. Created empty for the same reason.
+# Empty means no heartbeat leaves, so the outside check (once it exists) reports the farm down.
+if [ ! -f "$SECRETS_DIR/deadman_url" ]; then
+  : > "$SECRETS_DIR/deadman_url"
+  warn "no dead-man heartbeat configured — nothing outside this box will notice it dying (docs/RUNBOOK.md)."
+fi
+sudo chown "$ALERTMANAGER_UID:$(id -g)" "$SECRETS_DIR/deadman_url"
+sudo chmod 640 "$SECRETS_DIR/deadman_url"
+
 say "Control plane"
 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d
 

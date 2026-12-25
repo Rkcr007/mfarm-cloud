@@ -29,6 +29,24 @@ tests:
   # threshold below could be off by an order of magnitude and the tests would still pass — they
   # would just be asserting that a rule fires for a farm that is fine.
   # -------------------------------------------------------------------------------------------
+  # -------------------------------------------------------------------------------------------
+  # THE DEAD-MAN'S SWITCH (#391) fires with no input at all, at once, for ever. A rule edit that made
+  # it conditional would turn the outside heartbeat into a check that the farm is broken.
+  # -------------------------------------------------------------------------------------------
+  - interval: 1m
+    name: the watchdog always fires, with nothing to measure
+    input_series: []
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: MfarmWatchdog
+        exp_alerts:
+          - exp_labels:
+              severity: heartbeat
+            exp_annotations:
+              summary: The alerting pipeline is alive (this alert always fires)
+              description: >-
+                Routed only to the dead-man receiver. If the outside heartbeat check says the pings have stopped, Prometheus, Alertmanager or mfarm-cp is down; see docs/RUNBOOK.md, "Watched from outside".
+
   - interval: 1m
     name: a healthy farm pages nobody
     input_series:
