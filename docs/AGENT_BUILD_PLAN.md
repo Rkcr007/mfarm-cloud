@@ -222,7 +222,7 @@ what exists and what is wanted, and it is why step 3 is a milestone rather than 
 
 | # | Step | Status |
 |---|---|---|
-| 1 | Get the code | **no artifact exists** — `@mfarm/agent` is `private: true`, no `bin`, no build; Release publishes only the API image |
+| 1 | Get the code | **publishable since 2026-12-25, not yet published**: `@mfarm/agent` has a `mfarm-agent` bin and a build that vendors `@mfarm/protocol` (CI installs the tarball and runs it); the first `npm publish` is the owner's (2FA). Until then, from a checkout |
 | 2 | Install Node ≥ 22.6 | manual |
 | 3 | `npm install` at the repo root | manual |
 | 4 | Install adb | 26 MB, manual |

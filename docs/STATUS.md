@@ -202,7 +202,7 @@ Several of them are closed, and their numbers are referenced elsewhere, so they 
 | 3 | Publish `@mfarm/cli` 0.2.1, which adds `mfarm mcp` (0.2.0) and the live default farm (D131). npm still serves 0.1.0 (checked 2026-12-25), while the console prints commands only 0.2.0 and later have (D102). Then pin `action.yml` to it | The owner's npm 2FA code (#392) |
 | 4 | The Slack webhook for alerts. Checked 2026-12-23: the file on `mfarm-cp` is empty, so Alertmanager delivers nothing, `MfarmHostIdleAndBilling` included (D119) | The owner's webhook URL, then a test alert (#391) |
 | 5 | ~~Stop the lab's old coturn~~ **Moot 2026-12-04:** that machine was in the closed project. The rebuilt farm's relay is on `mfarm-cp` from the start | — |
-| 6 | `SM-S918B` back in the fleet (§4.3) | `npx @mfarm/agent` on its machine |
+| 6 | `SM-S918B` back in the fleet (§4.3) | `npx @mfarm/agent` on its machine, after the owner publishes `@mfarm/agent` (2FA); from a checkout until then |
 | 7 | ~~Reboot `mfarm-cp` for a pending kernel~~ **Moot 2026-12-04:** that machine was in the closed project; the rebuilt one was installed fresh | — |
 | 8 | Per-service restart from the console (Caddy, coturn, Appium, cvd) | A new agent job kind; SSH until then |
 | 9 | `https://` through the customer tunnel; tunnel and proxy on handsets (§4.7) | Building, when a customer needs it |
@@ -243,7 +243,8 @@ itself wrong on its first attempt and is now D28.
 ### 3. The handset is out of the fleet, and one command puts it back
 
 `SM-S918B` is quarantined behind a machine that last beat on 2026-08-29. `npx @mfarm/agent` on that
-machine re-registers it with its panel and its capabilities. **Physical hardware — cannot be done
+machine (once the package is published: it is publishable since 2026-12-25, and the first publish
+is the owner's; until then `npm start -w @mfarm/agent` from a checkout) re-registers it with its panel and its capabilities. **Physical hardware — cannot be done
 from the repo.**
 
 ### 4. Single-instance only — and the blocker is NOT the rate limiter

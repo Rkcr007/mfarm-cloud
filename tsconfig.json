@@ -32,5 +32,5 @@
   // with its own DOM lib, its own JSX settings and its own tsconfig — and it is deleted, so this
   // config now genuinely covers everything it is pointed at. The console at `/` is plain browser
   // JavaScript with no types to check; `apps/api/test/console-screens.test.ts` is what exercises it.
-  "exclude": ["**/node_modules"]
+  "exclude": ["**/node_modules", "**/.build"]
 }

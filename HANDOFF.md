@@ -6710,3 +6710,18 @@ when the feature is broken. See issues 37 and 38.
       log, DEFECTS, the design exploration) keep the name they had.
     - Test: `--help` names `https://farm.mfarm.app` and no `mfarm.dev`; putting the old default back
       fails it.
+
+217. **`@mfarm/agent` IS PUBLISHABLE; THE FIRST PUBLISH IS THE OWNER'S.** 2026-12-25.
+    - It was `private: true`, with no bin and no build, so `npx @mfarm/agent` (STATUS §4 row 6,
+      PHYSICAL_DEVICES) answered E404.
+    - `workers/agent/build.mjs` (the `prepack`): stages `src/` with `packages/protocol/src/` copied
+      beside it, rewrites the 12 `@mfarm/protocol` imports to relative ones, compiles with
+      `tsconfig.build.json` into `dist/`, puts `#!/usr/bin/env node` on `dist/index.js` (the
+      `mfarm-agent` bin), and fails if any emitted file still names the protocol package or a `.ts`.
+      `@mfarm/protocol` moved to devDependencies; werift and ws stay real dependencies.
+    - `mfarm-agent --version` answers before anything starts, which is what the new CI job ("The
+      agent tarball installs and runs", Node 22 and 24) calls after a cold install of the tarball.
+    - Not a replacement for ADR-0009's single binary: npm is the channel that needs no new
+      infrastructure, for people who already have Node.
+    - Owner: `npm publish` from `workers/agent` with the `@mfarm` 2FA code; the commands are in the
+      fix-all hand-over.

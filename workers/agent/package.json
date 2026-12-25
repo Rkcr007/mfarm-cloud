@@ -1,22 +1,54 @@
 {
   "name": "@mfarm/agent",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
+  "description": "Share the Android devices on this machine with an MFARM farm: phones over adb, or Cuttlefish on a Linux host with KVM.",
+  "license": "MIT",
+  "keywords": [
+    "appium",
+    "webdriver",
+    "android",
+    "adb",
+    "device-farm",
+    "mobile-testing",
+    "cuttlefish"
+  ],
+  "homepage": "https://github.com/Rkcr007/mfarm-cloud/tree/main/workers/agent#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rkcr007/mfarm-cloud.git",
+    "directory": "workers/agent"
+  },
+  "bugs": {
+    "url": "https://github.com/Rkcr007/mfarm-cloud/issues"
+  },
   "engines": {
-    "node": ">=22.6"
+    "node": ">=22"
+  },
+  "bin": {
+    "mfarm-agent": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "start": "node --experimental-strip-types src/index.ts",
-    "test": "node --test --test-concurrency=1 --experimental-strip-types test/*.test.ts"
+    "test": "node --test --test-concurrency=1 --experimental-strip-types test/*.test.ts",
+    "build": "node build.mjs",
+    "prepack": "node build.mjs"
   },
   "dependencies": {
-    "@mfarm/protocol": "*",
     "werift": "0.24.4",
     "ws": "^8.23.1"
   },
   "devDependencies": {
     "@mfarm/api": "*",
+    "@mfarm/protocol": "*",
     "fastify": "^5.12.7",
     "pg": "^8.13.1"
   }
