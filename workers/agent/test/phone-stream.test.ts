@@ -6,7 +6,7 @@
  * phone peer fed by a scripted capture. What it cannot stand in for is a browser's decoder and a real
  * phone's encoder; those are the hardware run.
  */
-import { test, describe, after } from 'node:test';
+import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { RTCPeerConnection, RTCRtpCodecParameters, consentResponseTimeoutMs, RtcpRrPacket, RtcpReceiverInfo } from 'werift';
 import type { RTCRtpSender } from 'werift';
@@ -90,22 +90,9 @@ const boundUdp = () => (process as any)._getActiveHandles().filter((h: any) => {
   try { return Boolean(typeof h.address === 'function' && h.address()?.port); } catch { return false; }
 }).length;
 
-/**
- * #374: once in CI this file's last test passed and its process never exited, for sixteen minutes,
- * and nothing said why. If it is still alive ten seconds after its last test, say what holds it. The
- * timer is unref'd, so it cannot be the thing that keeps the process alive.
- */
-after(() => {
-  setTimeout(() => {
-    const handles = (process as any)._getActiveHandles().map((h: any) => {
-      let where = '';
-      try { if (typeof h.address === 'function') where = JSON.stringify(h.address()); } catch { /* closing */ }
-      return `${h?.constructor?.name ?? typeof h}${where ? ` ${where}` : ''}`;
-    });
-    console.error(`[#374] phone-stream.test.ts is still alive 10 s after its last test. Held by: ${
-      JSON.stringify(process.getActiveResourcesInfo())}; handles: ${handles.join(', ')}`);
-  }, 10_000).unref();
-});
+// #374: once in CI this file's last test passed and its process never exited, for sixteen minutes,
+// and nothing said why. `scripts/test-hang-guard.mjs`, loaded into every test file, now fails a file
+// that outlives its last test by a minute and prints what holds it.
 
 function fakeControl() {
   const calls: unknown[][] = [];
@@ -373,7 +360,7 @@ describe('a viewer negotiates, receives the screen and sends a touch', () => {
     // Torn down even when an assertion fails: left open, both peers' sockets keep the process alive
     // and the run hangs with the failure unreported.
     let drain: ReturnType<typeof setInterval> | undefined;
-    t.after(() => { clearInterval(drain); peer.close(); void browser.close(); });
+    t.after(async () => { clearInterval(drain); peer.close(); await browser.close(); });
     const inputChannel = browser.createDataChannel('input-channel');
     const received: number[] = [];
     const packets: Array<{ type: number; ts: number; marker: boolean }> = [];

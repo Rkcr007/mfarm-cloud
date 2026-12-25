@@ -6773,3 +6773,18 @@ when the feature is broken. See issues 37 and 38.
       the secret is sealed in the vault. Rotating `SESSION_SIGNING_KEY` invalidates every
       authenticator (recovery codes still work).
     - Tests: `mfa.test.ts` and five console tests.
+
+220. **A TEST FILE THAT OUTLIVES ITS TESTS FAILS IN A MINUTE, AND SAYS WHY (#374).** 2026-12-25.
+    - On 2026-12-21 `phone-stream.test.ts` passed its last test and its process lived until CI's
+      20-minute limit cancelled the job, so `main` lost a Release. `node --test` waits for a file's
+      process with no bound.
+    - `scripts/test-hang-guard.mjs` is loaded with `--import` by every workspace's `test` script and
+      by `test:deploy`. It registers a root `after` hook: a minute after the file's last test and
+      teardown, a process still alive prints `process.getActiveResourcesInfo()` and its handles, and
+      exits 1. The file goes red with the leak named, instead of the job hanging.
+    - Not `--test-force-exit`: that would pass a leaked socket silently, and the issue's worry is a
+      socket a closed phone stream leaves on the agent, which is a product leak.
+    - `MFARM_TEST_HANG_GUARD_MS` changes the grace; `0` turns it off for a filtered local run.
+    - phone-stream's last un-awaited viewer close is awaited; its own 10 s print-only watchdog is gone.
+    - Tests: `deploy/test-hang-guard.test.mjs` runs a leaking and a clean file. Dropping the exit or
+      the `unref` fails it.

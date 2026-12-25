@@ -38,7 +38,7 @@
   },
   "scripts": {
     "start": "node --experimental-strip-types src/index.ts",
-    "test": "node --test --test-concurrency=1 --experimental-strip-types test/*.test.ts",
+    "test": "node --test --test-concurrency=1 --experimental-strip-types --import ../../scripts/test-hang-guard.mjs test/*.test.ts",
     "build": "node build.mjs",
     "prepack": "node build.mjs"
   },

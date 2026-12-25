@@ -38,6 +38,6 @@
   "scripts": {
     "build": "node build.mjs",
     "prepack": "node build.mjs",
-    "test": "node --test --experimental-strip-types test/*.test.ts"
+    "test": "node --test --experimental-strip-types --import ../../scripts/test-hang-guard.mjs test/*.test.ts"
   }
 }
