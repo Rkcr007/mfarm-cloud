@@ -183,6 +183,17 @@
               </div>
             </div>
 
+            <!-- ADR-0073: the second step, shown only after a right password for a person with two-step
+                 sign-in on. A recovery code goes in the same box. -->
+            <div class="si-fields" id="mfa-step" hidden>
+              <div class="si-field">
+                <span class="si-field-tag" aria-hidden="true">CODE</span>
+                <label class="si-sr" for="mfa-code">Code from your authenticator app, or a recovery code</label>
+                <input class="si-input" id="mfa-code" name="mfa-code" type="text" inputmode="numeric"
+                       autocomplete="one-time-code" placeholder="6-digit code or recovery code" spellcheck="false">
+              </div>
+            </div>
+
             <!-- Every error lands here, never in a toast: a toast for "your password is wrong"
                  appears away from the field that is wrong and leaves while you are still reading. -->
             <div class="si-error" id="signin-error" role="alert" hidden>

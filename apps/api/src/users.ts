@@ -2,6 +2,7 @@ import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { sha256 } from './auth.ts';
 import { withSystem } from './db.ts';
+import { createChallenge } from './mfa.ts';
 
 const scrypt = promisify(scryptCb) as (
   password: string, salt: Buffer, keylen: number, opts: { N: number; r: number; p: number; maxmem: number },
@@ -92,7 +93,19 @@ export interface UserSession {
  * user still costs a scrypt verification against a dummy digest, so "no such account" and "wrong
  * password" do not differ in timing either.
  */
-export async function login(email: string, password: string, orgSlug?: string): Promise<UserSession | null> {
+/**
+ * A right password for a person with two-step sign-in on (ADR-0073): no session yet, a challenge the
+ * second step redeems instead.
+ */
+export interface MfaPending {
+  mfa: true;
+  userId: string;
+  orgId: string;
+  challenge: string;
+  expiresAt: Date;
+}
+
+export async function login(email: string, password: string, orgSlug?: string): Promise<UserSession | MfaPending | null> {
   return withSystem(async (c) => {
     const { rows } = await c.query(
       `SELECT u.id, u.password_hash, u.credential_epoch, m.org_id, m.role, o.slug
@@ -127,7 +140,28 @@ export async function login(email: string, password: string, orgSlug?: string): 
       await c.query('UPDATE users SET password_hash = $1 WHERE id = $2', [rehashed, row.id]);
     }
 
+    // The password was right. With two-step sign-in on, that buys a challenge, not a session.
+    const mfa = await c.query('SELECT 1 FROM user_mfa WHERE user_id = $1 AND enabled_at IS NOT NULL', [row.id]);
+    if (mfa.rowCount) {
+      const ch = await createChallenge(c, row.id, row.org_id);
+      return { mfa: true as const, userId: row.id, orgId: row.org_id, ...ch };
+    }
+
     return mintSession(c, row.id, row.org_id, row.credential_epoch);
+  });
+}
+
+/**
+ * Mint the session a finished second step earns. The membership is read again here, not trusted from
+ * the challenge: a person removed from the org in the five minutes between the two steps gets nothing.
+ */
+export async function mintSessionAfterMfa(userId: string, orgId: string): Promise<UserSession | null> {
+  return withSystem(async (c) => {
+    const { rows } = await c.query(
+      `SELECT u.credential_epoch FROM users u JOIN memberships m ON m.user_id = u.id AND m.org_id = $2
+        WHERE u.id = $1`, [userId, orgId]);
+    if (!rows.length) return null;
+    return mintSession(c, userId, orgId, rows[0].credential_epoch);
   });
 }
 
@@ -169,6 +203,11 @@ export interface SessionPrincipal {
    * passwords, applied to the one capability that can power-cycle a machine.
    */
   operator: boolean;
+  /**
+   * The org requires two-step sign-in and this person has not turned it on (ADR-0073). The session
+   * authenticates, so they can turn it on, and nothing else: `server.ts` refuses every other route.
+   */
+  mfaEnrollmentRequired: boolean;
 }
 
 /**
@@ -184,10 +223,13 @@ export async function authenticateSession(token: string | undefined): Promise<Se
   if (!token?.startsWith('mus_')) return null;
   return withSystem(async (c) => {
     const { rows } = await c.query(
-      `SELECT s.id, s.user_id, s.org_id, s.csrf, s.epoch, m.role, u.credential_epoch, u.operator
+      `SELECT s.id, s.user_id, s.org_id, s.csrf, s.epoch, m.role, u.credential_epoch, u.operator,
+              (o.require_mfa AND um.enabled_at IS NULL) AS mfa_enrollment_required
          FROM user_sessions s
          JOIN memberships m ON m.user_id = s.user_id AND m.org_id = s.org_id
          JOIN users u ON u.id = s.user_id
+         JOIN orgs o ON o.id = s.org_id
+         LEFT JOIN user_mfa um ON um.user_id = s.user_id
         WHERE s.token_hash = $1
           AND s.revoked_at IS NULL
           AND s.expires_at > now()`,
@@ -210,6 +252,7 @@ export async function authenticateSession(token: string | undefined): Promise<Se
       sessionId: row.id,
       csrf: row.csrf,
       operator: row.operator === true,
+      mfaEnrollmentRequired: row.mfa_enrollment_required === true,
     };
   });
 }

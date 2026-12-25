@@ -6412,6 +6412,62 @@ describe('the infrastructure operations centre', () => {
    * ADR-0072: the Audit log is an owner's or admin's page. A member is offered no door to it, and the
    * page says each event as a sentence with where it came from.
    */
+  /** ADR-0073: two-step sign-in in Settings, on Team, and as the only screen when the org requires it. */
+  describe('two-step sign-in', () => {
+    test('Settings offers to turn it on when it is off, and an admin the org-wide switch', () => {
+      seed({ name: 'settings' });
+      mod.state.org.loaded = true;
+      mod.state.me.mfa = { enabled: false, enabledAt: null, pending: false, recoveryCodesLeft: 0, enrollmentRequired: false };
+      const tree = mod.SCREENS.settings();
+      assert.ok(findByText(tree, 'Turn on'));
+      assert.ok(findByText(tree, 'Require it'), 'an admin is not offered the org setting');
+      mod.state.me.role = 'member';
+      assert.ok(!findByText(mod.SCREENS.settings(), 'Require it'), 'a member was offered the org setting');
+    });
+
+    test('when it is on: how many recovery codes are left, new codes, and a way to turn it off', () => {
+      seed({ name: 'settings' });
+      mod.state.org.loaded = true;
+      mod.state.me.mfa = { enabled: true, enabledAt: new Date().toISOString(), pending: false, recoveryCodesLeft: 7, enrollmentRequired: false };
+      const tree = mod.SCREENS.settings();
+      assert.match(textOf(tree), /7 recovery codes left/);
+      assert.ok(findByText(tree, 'Turn off'));
+      assert.ok(findByText(tree, 'New recovery codes'));
+    });
+
+    test('an org that requires it shows nothing but the setup to a person without it', () => {
+      seed({ name: 'fleet' });
+      mod.state.me.mfa = { enabled: false, enrollmentRequired: true };
+      mod.render();
+      const main = (globalThis as any).document.getElementById('main');
+      assert.match(textOf(main), /Turn on two-step sign-in/);
+      assert.ok(findByText(main, 'Set it up'));
+      mod.state.me.mfa = { enabled: true, enrollmentRequired: false };
+      mod.render();
+      assert.doesNotMatch(textOf(main), /Turn on two-step sign-in/);
+    });
+
+    test('the QR code is an image the CSP allows, drawn here and not fetched', () => {
+      const img = mod.qrImage('otpauth://totp/MFARM:a%40b.test?secret=JBSWY3DPEHPK3PXP&issuer=MFARM');
+      assert.equal(img.tagName, 'IMG');
+      assert.match(img.getAttribute('src'), /^data:image\/svg\+xml;base64,/);
+      const m = mod.qrMatrix('hello');
+      assert.equal(m.length, 21, 'five bytes fit version 1');
+    });
+
+    test('Team shows who has it on, and offers an admin to turn it off for them', () => {
+      seed({ name: 'team' });
+      mod.state.org.loaded = true;
+      mod.state.org.members = [
+        { userId: 'u1', email: 'someone@mfarm.local', role: 'admin', createdAt: new Date().toISOString(), lastSeenAt: null, mfa: true },
+        { userId: 'u2', email: 'priya@example.test', role: 'member', createdAt: new Date().toISOString(), lastSeenAt: null, mfa: true },
+      ];
+      const tree = mod.SCREENS.team();
+      assert.match(textOf(tree), /2-step/);
+      assert.equal(findAllByText(tree, 'Turn off 2-step').length, 1, 'offered for the other person only, never for yourself');
+    });
+  });
+
   describe('the audit log page', () => {
     const el = (id: string) => (globalThis as any).document.getElementById(id);
     const seedAudit = () => {

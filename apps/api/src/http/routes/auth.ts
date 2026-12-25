@@ -1,9 +1,12 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError, badRequest } from '../errors.ts';
 import { requireUser } from '../server.ts';
 import {
-  clearedCookie, login, logout, sessionCookie, SESSION_COOKIE,
+  clearedCookie, login, logout, mintSessionAfterMfa, sessionCookie, SESSION_COOKIE, type UserSession,
 } from '../../users.ts';
+import {
+  checkSecondFactor, failChallenge, mfaKey, mfaStatus, readChallenge, spendChallenge, CHALLENGE_MAX_ATTEMPTS,
+} from '../../mfa.ts';
 import { withSystem } from '../../db.ts';
 import { origin, recordSecurityEvent } from '../../audit.ts';
 
@@ -66,6 +69,17 @@ export async function authRoutes(
     },
   };
 
+  // The second step's guesses share nothing with the password's, so it has its own per-IP budget of
+  // the same size (ADR-0073).
+  const mfaOpts = {
+    config: {
+      rateLimit: {
+        ...loginOpts.config.rateLimit,
+        keyGenerator: (req: FastifyRequest) => `mfa:${req.ip}`,
+      },
+    },
+  };
+
   /**
    * POST /v1/auth/login
    *
@@ -89,13 +103,34 @@ export async function authRoutes(
       });
     }
 
-    // `secure` follows the deployment rather than a guess about the request: behind a reverse proxy
-    // the connection to this process is plain HTTP even when the browser is on TLS, so trusting
-    // req.protocol here would drop the flag on exactly the deployments that need it.
+    /**
+     * TWO-STEP SIGN-IN IS ON for this person (ADR-0073): the password bought a challenge, not a
+     * session. 200 rather than 401, because nothing was wrong; no cookie, because nothing is signed
+     * in yet. The second step is `POST /v1/auth/mfa`.
+     */
+    if ('mfa' in session) {
+      return {
+        mfaRequired: true,
+        challenge: session.challenge,
+        expiresAt: session.expiresAt.toISOString(),
+      };
+    }
+
     await recordSecurityEvent({
       orgId: session.orgId, kind: 'auth.signin', actorUserId: session.userId, actorEmail: email.toLowerCase(),
       ...origin(req),
     });
+    return signedIn(reply, session, email);
+  });
+
+  /**
+   * The answer to a sign-in, with its cookie.
+   *
+   * `secure` follows the deployment rather than a guess about the request: behind a reverse proxy
+   * the connection to this process is plain HTTP even when the browser is on TLS, so trusting
+   * req.protocol here would drop the flag on exactly the deployments that need it.
+   */
+  function signedIn(reply: FastifyReply, session: UserSession, email: string) {
     reply.header('set-cookie', sessionCookie(session.token, session.expiresAt, app.secureCookies));
     return {
       user: { id: session.userId, email },
@@ -105,6 +140,61 @@ export async function authRoutes(
       csrfToken: session.csrf,
       expiresAt: session.expiresAt.toISOString(),
     };
+  }
+
+  /**
+   * POST /v1/auth/mfa — the second step: the challenge from `/auth/login`, and a code from the
+   * person's authenticator app or one of their recovery codes. PUBLIC, like `/auth/login`: the
+   * challenge is the credential, and it is worth nothing without the password that minted it.
+   *
+   * Guessing is bounded twice: a challenge dies after five wrong codes (so one password buys five
+   * guesses at a million-to-one code), and the route shares the sign-in's per-IP limit.
+   */
+  app.post('/auth/mfa', mfaOpts, async (req, reply) => {
+    const body = (req.body ?? {}) as { challenge?: unknown; code?: unknown; recoveryCode?: unknown };
+    const token = typeof body.challenge === 'string' ? body.challenge : '';
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const recoveryCode = typeof body.recoveryCode === 'string' ? body.recoveryCode.trim() : '';
+    if (!token || (!code && !recoveryCode)) throw badRequest('challenge and a code (or recoveryCode) are required.');
+
+    const ch = await readChallenge(token);
+    if (!ch) {
+      return reply.code(401).send({ error: { code: 'challenge_expired',
+        message: 'This sign-in has expired or had too many wrong codes. Enter your password again.' } });
+    }
+    const who = await withSystem(async (c) => (await c.query<{ email: string }>(
+      'SELECT email FROM users WHERE id = $1', [ch.userId])).rows[0]?.email ?? null);
+    const res = await checkSecondFactor(mfaKey(app.signingKey.privateKeyPem), ch.userId,
+      recoveryCode ? { recoveryCode } : { code });
+    if (!res.ok) {
+      const attempts = await failChallenge(ch.id);
+      await recordSecurityEvent({
+        orgId: ch.orgId, kind: 'auth.signin', outcome: 'refused', targetUserId: ch.userId, targetEmail: who,
+        ...origin(req), detail: { reason: recoveryCode ? 'recovery_code' : 'mfa_code', step: 2 },
+      });
+      return reply.code(401).send({ error: { code: 'invalid_code',
+        message: attempts >= CHALLENGE_MAX_ATTEMPTS
+          ? 'That code is not right, and this sign-in has had too many. Enter your password again.'
+          : 'That code is not right. Codes change every 30 seconds; use the one showing now.' } });
+    }
+    if (!(await spendChallenge(ch.id))) {
+      return reply.code(401).send({ error: { code: 'challenge_expired', message: 'This sign-in was already used. Enter your password again.' } });
+    }
+    const session = await mintSessionAfterMfa(ch.userId, ch.orgId);
+    if (!session) {
+      return reply.code(401).send({ error: { code: 'invalid_credentials', message: 'That email and password do not match an account.' } });
+    }
+    await recordSecurityEvent({
+      orgId: ch.orgId, kind: 'auth.signin', actorUserId: ch.userId, actorEmail: who, ...origin(req),
+      detail: { secondStep: res.method },
+    });
+    if (res.method === 'recovery') {
+      await recordSecurityEvent({
+        orgId: ch.orgId, kind: 'mfa.recovery_used', actorUserId: ch.userId, actorEmail: who, ...origin(req),
+        detail: { recoveryCodesLeft: res.recoveryCodesLeft },
+      });
+    }
+    return { ...signedIn(reply, session, who ?? ''), recoveryCodesLeft: res.recoveryCodesLeft };
   });
 
   /** Who am I, and what may I do. The UI's first call, and its check that a cookie is still good. */
@@ -162,6 +252,12 @@ export async function authRoutes(
        * gate the next call.
        */
       operator: req.principal?.kind === 'user' ? req.principal.operator : false,
+      // Two-step sign-in (ADR-0073): whether it is on for this person, and whether this org requires
+      // it. `enrollmentRequired` is the console's cue to show nothing but the setup.
+      mfa: {
+        ...(await mfaStatus(userId)),
+        enrollmentRequired: req.principal?.kind === 'user' ? req.principal.mfaEnrollmentRequired === true : false,
+      },
       csrfToken: csrf,
     };
   });

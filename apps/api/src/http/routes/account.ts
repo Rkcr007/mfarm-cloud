@@ -8,7 +8,11 @@ import { createEnrollment, listEnrollments, revokeEnrollment } from '../../enrol
 import { hashPassword } from '../../users.ts';
 import { usage, usageByDay } from '../../metering.ts';
 import { counts, deviceReliability } from '../../attempts.ts';
-import { eventsCsv, fromRequest, listSecurityEvents, recordSecurityEvent } from '../../audit.ts';
+import { eventsCsv, fromRequest, listSecurityEvents, recordSecurityEvent, type SecurityEvent } from '../../audit.ts';
+import {
+  checkSecondFactor, confirmEnrollment, disableMfa, mfaEnabledFor, mfaKey, mfaStatus, regenerateRecoveryCodes,
+  startEnrollment,
+} from '../../mfa.ts';
 
 /**
  * An ISO date from a query string, or null when absent.
@@ -314,6 +318,8 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
+    const mfaOn = await mfaEnabledFor(ids);
+
     return {
       members: rows.map((m) => ({
         userId: m.user_id,
@@ -321,6 +327,9 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
         role: m.role,
         createdAt: m.created_at.toISOString(),
         lastSeenAt: lastSeen.get(m.user_id)?.toISOString() ?? null,
+        // Whether they have two-step sign-in on (ADR-0073). Read on the system pool, scoped to the
+        // ids the tenant read returned, the same way as the last sign-in above.
+        mfa: mfaOn.has(m.user_id),
       })),
     };
   });
@@ -648,6 +657,164 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       orgId, kind: 'apikey.revoked', ...(await fromRequest(req)), target: req.params.prefix,
     });
     return { revoked: true };
+  });
+
+  // ------------------------------------------------------------------ two-step sign-in (ADR-0073)
+
+  /**
+   * MFA is a PERSON's, like their password: one authenticator for every org they are in. So its
+   * events are filed in each of their orgs (at most twenty), the way a failed sign-in is.
+   */
+  async function recordForPerson(userId: string, e: Omit<SecurityEvent, 'orgId'>): Promise<void> {
+    const orgs = await withSystem(async (c) => (await c.query<{ org_id: string }>(
+      'SELECT org_id FROM memberships WHERE user_id = $1 LIMIT 20', [userId])).rows.map((r) => r.org_id));
+    for (const orgId of orgs) await recordSecurityEvent({ ...e, orgId });
+  }
+
+  /**
+   * Codes typed at these routes are guesses at a six-digit number, so each PERSON has ten a minute,
+   * on top of the global limit. Keyed by the user rather than the address: the attacker this stops
+   * already holds the session, and may hold many addresses.
+   */
+  const codeLimit = {
+    config: {
+      rateLimit: {
+        max: 10,
+        timeWindow: '1 minute',
+        keyGenerator: (req: FastifyRequest) => `mfa-code:${req.principal?.kind === 'user' ? req.principal.userId : req.ip}`,
+      },
+    },
+  };
+
+  const key = () => mfaKey(app.signingKey.privateKeyPem);
+
+  /** GET /v1/account/mfa — is two-step sign-in on for me, and does my org require it. */
+  app.get('/account/mfa', async (req) => {
+    const { userId, orgId } = requireUser(req);
+    const required = await withTenant(orgId, async (c) => (await c.query<{ require_mfa: boolean }>(
+      'SELECT require_mfa FROM orgs WHERE id = $1', [orgId])).rows[0]?.require_mfa ?? false);
+    return { ...(await mfaStatus(userId)), required };
+  });
+
+  /**
+   * POST /v1/account/mfa/enroll — start: a new secret and the otpauth URI an authenticator reads
+   * (the console draws it as a QR code). Nothing is on until `confirm` gets a right code. Calling it
+   * again replaces the pending secret; it refuses while two-step sign-in is already on.
+   */
+  app.post('/account/mfa/enroll', async (req) => {
+    const { userId } = requireUser(req);
+    const email = await withSystem(async (c) => (await c.query<{ email: string }>(
+      'SELECT email FROM users WHERE id = $1', [userId])).rows[0]!.email);
+    const out = await startEnrollment(key(), userId, email);
+    if (!out) throw conflict('mfa_already_on', 'Two-step sign-in is already on. Turn it off first to move it to another app.');
+    return out;
+  });
+
+  /** POST /v1/account/mfa/confirm { code } — finish, and get the ten recovery codes, once. */
+  app.post<{ Body: { code?: unknown } }>('/account/mfa/confirm', codeLimit, async (req) => {
+    const { userId } = requireUser(req);
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const out = await confirmEnrollment(key(), userId, code);
+    if ('error' in out) {
+      if (out.error === 'bad_code') throw badRequest('That code is not right. Check the app is showing MFARM, and use the code showing now.');
+      if (out.error === 'already_on') throw conflict('mfa_already_on', 'Two-step sign-in is already on.');
+      throw conflict('mfa_not_started', 'Start the setup again: there is no secret waiting to be confirmed.');
+    }
+    await recordForPerson(userId, { kind: 'mfa.enrolled', ...(await fromRequest(req)) });
+    return { enabled: true, recoveryCodes: out.recoveryCodes };
+  });
+
+  /**
+   * POST /v1/account/mfa/disable { code | recoveryCode } — turn it off, proving the second factor
+   * first: a stolen session cookie alone must not be able to remove it.
+   */
+  app.post<{ Body: { code?: unknown; recoveryCode?: unknown } }>('/account/mfa/disable', codeLimit, async (req) => {
+    const { userId } = requireUser(req);
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const recoveryCode = typeof req.body?.recoveryCode === 'string' ? req.body.recoveryCode : '';
+    const check = await checkSecondFactor(key(), userId, recoveryCode ? { recoveryCode } : { code });
+    if (!check.ok) {
+      if (check.why === 'off') throw conflict('mfa_off', 'Two-step sign-in is not on.');
+      throw badRequest('That code is not right.');
+    }
+    await disableMfa(userId);
+    await recordForPerson(userId, { kind: 'mfa.disabled', ...(await fromRequest(req)), detail: { by: 'self' } });
+    return { enabled: false };
+  });
+
+  /** POST /v1/account/mfa/recovery-codes { code } — ten new codes; the old ones stop working. */
+  app.post<{ Body: { code?: unknown } }>('/account/mfa/recovery-codes', codeLimit, async (req) => {
+    const { userId } = requireUser(req);
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const check = await checkSecondFactor(key(), userId, { code });
+    if (!check.ok) {
+      if (check.why === 'off') throw conflict('mfa_off', 'Two-step sign-in is not on.');
+      throw badRequest('That code is not right.');
+    }
+    return { recoveryCodes: await regenerateRecoveryCodes(userId) };
+  });
+
+  /**
+   * DELETE /v1/account/members/:userId/mfa — an admin turns it off for somebody who lost their
+   * phone and their recovery codes. The SAME rule as a password reset (D127): only for a person
+   * whose only org is this one, who is not a fleet operator, and never by an admin on an owner.
+   */
+  app.delete<{ Params: { userId: string } }>('/account/members/:userId/mfa', async (req) => {
+    const { userId: actorId, orgId, role: callerRole } = requireOrgAdmin(req);
+    const target = req.params.userId;
+    if (target === actorId) throw badRequest('Turn your own off under Settings, with a code.');
+    const t = await withSystem(async (c) => {
+      const ms = (await c.query<{ org_id: string; role: string }>(
+        'SELECT org_id, role FROM memberships WHERE user_id = $1', [target])).rows;
+      const u = (await c.query<{ email: string; operator: boolean }>(
+        'SELECT email, operator FROM users WHERE id = $1', [target])).rows[0];
+      return { ms, u };
+    });
+    const here = t.ms.find((m) => m.org_id === orgId);
+    if (!here || !t.u) throw notFound('Member');
+    if (t.ms.some((m) => m.org_id !== orgId) || t.u.operator) {
+      throw conflict('mfa_not_yours', 'This person has an account that is not only this organisation\'s, so their two-step sign-in is theirs to change.');
+    }
+    if (here.role === 'owner' && callerRole !== 'owner') throw forbidden('Only an owner can turn off an owner\'s two-step sign-in.');
+    const was = await disableMfa(target);
+    if (!was) throw conflict('mfa_off', 'Two-step sign-in is not on for this person.');
+    await recordSecurityEvent({
+      orgId, kind: 'mfa.disabled', ...(await fromRequest(req)), targetUserId: target, targetEmail: t.u.email,
+      detail: { by: 'admin' },
+    });
+    return { enabled: false };
+  });
+
+  /** GET /v1/account/security — the org's sign-in policy. Any member may read it. */
+  app.get('/account/security', async (req) => {
+    const { orgId } = requireUser(req);
+    const row = await withTenant(orgId, async (c) => (await c.query<{ require_mfa: boolean }>(
+      'SELECT require_mfa FROM orgs WHERE id = $1', [orgId])).rows[0]);
+    return { requireMfa: row?.require_mfa ?? false };
+  });
+
+  /**
+   * PATCH /v1/account/security { requireMfa } — OWNER OR ADMIN. Turning it on is refused to a person
+   * who has not turned it on for themselves: they would lock themselves into the setup screen with
+   * the switch they just pressed on the other side of it.
+   */
+  app.patch<{ Body: { requireMfa?: unknown } }>('/account/security', async (req) => {
+    const { orgId, userId } = requireOrgAdmin(req);
+    const want = req.body?.requireMfa;
+    if (typeof want !== 'boolean') throw badRequest('`requireMfa` must be true or false.');
+    if (want && !(await mfaStatus(userId)).enabled) {
+      throw conflict('enroll_first', 'Turn on two-step sign-in for yourself first, then require it for everyone.');
+    }
+    const before = await withTenant(orgId, async (c) => (await c.query<{ require_mfa: boolean }>(
+      'SELECT require_mfa FROM orgs WHERE id = $1', [orgId])).rows[0]?.require_mfa ?? false);
+    await withTenant(orgId, (c) => c.query('UPDATE orgs SET require_mfa = $2 WHERE id = $1', [orgId, want]));
+    if (before !== want) {
+      await recordSecurityEvent({
+        orgId, kind: 'org.setting_changed', target: 'require_mfa', ...(await fromRequest(req)),
+        detail: { from: before, to: want },
+      });
+    }
+    return { requireMfa: want };
   });
 
   // ------------------------------------------------------------------ security audit log

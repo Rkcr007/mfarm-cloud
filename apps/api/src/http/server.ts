@@ -95,6 +95,9 @@ const PUBLIC_PATHS = new Set([
   // Signing in cannot require being signed in. This is the one route that takes a password, and it
   // is rate limited like every other unauthenticated path.
   '/v1/auth/login',
+  // ADR-0073's second step: its credential is the challenge `/auth/login` returned, which only a right
+  // password mints, and it is rate limited like the first step.
+  '/v1/auth/mfa',
   /**
    * ADR-0014. An agent asking to be paired HAS NO CREDENTIAL YET — obtaining one is the entire
    * point — so these two cannot be authenticated, exactly like `/v1/workers/register` above.
@@ -540,6 +543,22 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
           Buffer.from(sha256(req.principal.csrf), 'hex'),
         );
       if (!ok) throw forbidden('Missing or invalid CSRF token for a cookie-authenticated request.');
+    }
+
+    /**
+     * THE ORG REQUIRES TWO-STEP SIGN-IN and this person has not turned it on (ADR-0073). Their
+     * session authenticates, so they can see who they are, turn it on, or sign out; every other
+     * route is refused with a code the console reads as "show the setup". Checked here, once, rather
+     * than in each route, so a route added next month cannot forget it.
+     */
+    if (req.principal?.kind === 'user' && req.principal.mfaEnrollmentRequired) {
+      const path = req.url.split('?')[0]!;
+      const allowed = path === '/v1/auth/me' || path === '/v1/auth/logout' || path === '/v1/version'
+        || path === '/v1/account/mfa' || path.startsWith('/v1/account/mfa/');
+      if (!allowed) {
+        throw new ApiError(403, 'mfa_enrollment_required',
+          'Your organisation requires two-step sign-in. Turn it on under Settings before doing anything else.');
+      }
     }
   });
 
