@@ -6670,3 +6670,31 @@ when the feature is broken. See issues 37 and 38.
       A member is never offered one. The API still lets any member release any session in the org (a
       stuck CI run must be freeable); PR 3's audit log records a release of somebody else's session.
     - Tests: four console tests (three fail on the old console), two `holderId` assertions in `http.test`.
+215. **THE FARM'S MODEL IS GEMINI ON VERTEX AI, WITH NO KEY.** 2026-12-25. ADR-0071, #295, #397. No migration.
+    - `MFARM_AI_PROVIDER=vertex` (`ai/vertex.ts`): the VM's service-account token from the GCE
+      metadata server, cached and renewed on a 401; the project from the metadata server unless
+      `MFARM_AI_VERTEX_PROJECT` names one; `MFARM_AI_VERTEX_LOCATION` defaults to `global`.
+    - Vertex's own `generateContent`, translated at the boundary: tools as `parametersJsonSchema`,
+      a diagnosis as `responseJsonSchema`, the plan's effort as Gemini 3's thinking level. Thinking
+      tokens are counted as output, cached input apart, so the ledger and the bill stay right.
+    - 429/5xx retried inside the device's idle budget (Google's `RetryInfo` honoured); an output
+      ceiling a refusal names is learnt (D54's rule); a refused thinking level dropped and
+      remembered; `MALFORMED_FUNCTION_CALL` asked again twice; an input too large is the request's
+      fault.
+    - Default model `gemini-3.8-flash`; Gemini list prices in `pricing.ts` (the 2027 price, since the
+      introductory one ends 2026-12-31). `docker-compose.prod.yml` now defaults the farm to `vertex`.
+    - D130: the API probes each provider once at start, so readiness knows before a run takes a device.
+    - `mfarm_ai_model_retries_total{provider,reason}`: every request sent again inside a call.
+    - `apps/api/scripts/vertex-smoke.mjs`: three real calls through the farm's own code (probe, tool
+      step, JSON answer). `deploy/ai-first-run.mjs`: the first real-model run in one command — an
+      English task, one exploration per persona of the benchmark app, the bench score, cost and
+      failures; it refuses to start unless readiness says go.
+    - Tests: `ai-vertex.test.ts` (fake metadata server and fake Vertex endpoint),
+      `deploy/ai-first-run.test.mjs` (a fake farm API), three in `config.test.ts`, and
+      `ai-vertex-boot.test.ts`, which starts the real service against a refusing fake Vertex and
+      waits for the refusal in the health table (removing the probe from `main.ts` fails it).
+    - **Not run against Google.** The Vertex AI API is not enabled in `mfarm-cloud` and the cp's
+      account has no `roles/aiplatform.user`; this laptop has no application-default credentials.
+      The VM already has the `cloud-platform` scope, so the owner's two commands need no downtime
+      (RUNBOOK "Vertex AI (Gemini)").
+

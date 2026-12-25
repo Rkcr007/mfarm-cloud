@@ -668,6 +668,30 @@ describe('AI provider (provider-agnostic key)', () => {
     assert.equal(parseConfig(prod({ ANTHROPIC_API_KEY: 'a' })).aiKeySource, 'environment');
   });
 
+  test('vertex needs no key: the VM signs in, the model defaults to Gemini, and the log says how (ADR-0071)', () => {
+    const c = parseConfig(prod({ MFARM_AI_PROVIDER: 'vertex' }));
+    assert.equal(c.aiKeySource, 'metadata');
+    assert.equal(c.aiModel, 'gemini-3.8-flash');
+    assert.equal(c.aiParallelTools, true);
+    const line = String(describeConfig(c).ai);
+    assert.match(line, /^vertex \(signed in as this VM's service account\) gemini-3\.8-flash/);
+    assert.match(line, /measured tokens × list price/, 'a Gemini model is priced, not billed as a guess');
+  });
+
+  test('a vertex location or project that cannot be Google\'s, and vertex as the fallback, are refused', () => {
+    assert.ok(mentions(refusal(prod({ MFARM_AI_PROVIDER: 'vertex', MFARM_AI_VERTEX_LOCATION: 'Mumbai!' })), 'MFARM_AI_VERTEX_LOCATION'));
+    assert.ok(mentions(refusal(prod({ MFARM_AI_PROVIDER: 'vertex', MFARM_AI_VERTEX_PROJECT: 'My Project' })), 'MFARM_AI_VERTEX_PROJECT'));
+    assert.ok(mentions(refusal(prod({ MFARM_AI_API_KEY: 'k', MFARM_AI_FALLBACK_API_KEY: 'f', MFARM_AI_FALLBACK_PROVIDER: 'vertex' })), 'FALLBACK_PROVIDER=vertex'));
+    for (const location of ['global', 'us', 'eu', 'us-central1', 'asia-south1']) {
+      assert.equal(parseConfig(prod({ MFARM_AI_PROVIDER: 'vertex', MFARM_AI_VERTEX_LOCATION: location })).aiKeySource, 'metadata', location);
+    }
+  });
+
+  test('vertex as primary with an anthropic fallback is a valid farm', () => {
+    const c = parseConfig(prod({ MFARM_AI_PROVIDER: 'vertex', MFARM_AI_FALLBACK_API_KEY: 'f' }));
+    assert.match(String(c.aiFallback), /^anthropic claude-opus-5/);
+  });
+
   test('an unknown protocol, an openai key with no model, and a non-URL base are each refused', () => {
     assert.ok(mentions(refusal(prod({ MFARM_AI_PROVIDER: 'gemini' })), 'MFARM_AI_PROVIDER'));
     assert.ok(mentions(refusal(prod({ MFARM_AI_PROVIDER: 'openai', MFARM_AI_API_KEY: 'k' })), 'needs MFARM_AI_MODEL'));

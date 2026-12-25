@@ -48,9 +48,11 @@ export interface ModelPrice {
 
 const claude = (input: number, output: number, cacheRead = input / 10): ModelPrice =>
   ({ input, output, cacheRead, cacheWrite: input * 1.25 });
+/** Gemini: a cached token is a tenth of an input token; the farm writes no explicit cache. */
+const gemini = (input: number, output: number): ModelPrice => ({ input, output, cacheRead: input / 10, cacheWrite: 0 });
 
 /**
- * LIST PRICES, by model id (checked 2026-09-27: Anthropic's model table; Groq's model docs). A model
+ * LIST PRICES, by model id (checked 2026-09-27: Anthropic's model table; Groq's model docs; Gemini 2026-12-25). A model
  * is looked up by the longest id it STARTS with, because a provider may answer with a dated name
  * (`claude-opus-5-20260401`). A provider that does not discount cached input is priced as if it did
  * not: `cacheRead` equals `input`.
@@ -61,6 +63,21 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object.freeze(
   'claude-opus-5': claude(5, 25),
   'claude-opus-5-5': claude(4, 20, 0.2),
   'qwen/qwen3.8-27b': { input: 0.8, output: 4, cacheRead: 0.8, cacheWrite: 0 },
+  // Gemini on Vertex AI, standard pay-as-you-go on the GLOBAL endpoint, prompts up to 200k tokens
+  // (checked 2026-12-25, cloud.google.com/vertex-ai/generative-ai/pricing). Thinking is billed as
+  // output. 3.6–3.8 Flash are at an introductory $0.75/$3.75 until 2026-12-31; listed here at the
+  // price from 2027-01-01, so six days bill a little high rather than every day after billing low.
+  // A regional endpoint costs about 10% more: name its price in MFARM_AI_PRICES.
+  'gemini-3.8-flash': gemini(1.5, 7.5),
+  'gemini-3.7-flash': gemini(1.5, 7.5),
+  'gemini-3.6-flash': gemini(1.5, 7.5),
+  'gemini-3.5-flash': gemini(1.5, 9),
+  'gemini-3.5-flash-lite': gemini(0.3, 2.5),
+  'gemini-3.1-flash-lite': gemini(0.25, 1.5),
+  'gemini-3.1-pro-preview': gemini(2, 12),
+  'gemini-2.5-pro': gemini(1.25, 10),
+  'gemini-2.5-flash': gemini(0.3, 2.5),
+  'gemini-2.5-flash-lite': gemini(0.1, 0.4),
 });
 
 /**

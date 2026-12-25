@@ -499,6 +499,60 @@ MFARM pays the provider and bills per step, so this is the farm's own key. It is
 vendor: `MFARM_AI_PROVIDER` names the **wire protocol**, and `openai` means any OpenAI-compatible
 endpoint. The model must accept images and tool calls.
 
+### Vertex AI (Gemini): the farm's default, with no key (ADR-0071)
+
+On a Google Cloud farm the API signs in to Vertex AI as the control plane's own service account, through
+the VM's metadata server. Nothing goes in `deploy/.env`: `docker-compose.prod.yml` already sets
+`MFARM_AI_PROVIDER=vertex`, the model defaults to `gemini-3.8-flash` and the location to `global`, and
+the project is the VM's own. What it needs is cloud-side, and the owner's (Owner role on the project):
+
+```sh
+gcloud services enable aiplatform.googleapis.com --project mfarm-cloud
+gcloud projects add-iam-policy-binding mfarm-cloud --member=serviceAccount:mfarm-cp@mfarm-cloud.iam.gserviceaccount.com --role=roles/aiplatform.user --condition=None
+```
+
+The VM also needs the `cloud-platform` access scope. `mfarm-cp` has it (read on 2026-12-25 with
+`gcloud compute instances describe mfarm-cp --zone asia-south1-c --format="value(serviceAccounts[0].scopes)"`).
+A VM without it must be stopped to change it, which takes the farm down for a few minutes.
+
+Read back, then smoke-test with three real calls through the farm's own provider code (about ₹1):
+
+```sh
+gcloud services list --enabled --project mfarm-cloud --filter=config.name=aiplatform.googleapis.com --format="value(config.name)"
+gcloud projects get-iam-policy mfarm-cloud --flatten="bindings[].members" --filter="bindings.role=roles/aiplatform.user" --format="value(bindings.members)"
+$CP 'sudo docker exec mfarm-api-1 node --experimental-strip-types apps/api/scripts/vertex-smoke.mjs'
+```
+
+`PASS` three times (a probe, a tool step, a JSON answer) means the farm can call Gemini. Each line gives
+the model, its tokens, its price and its latency. A `403 … PERMISSION_DENIED` names what is missing: the
+API, the role (IAM takes up to seven minutes to apply), or the scope.
+
+**The API probes the model once at start** (D130), so after a deploy the readiness strip already says
+whether Vertex answers, with Google's words. A provider refused for its credentials is tried again 15
+minutes later, or at once when the API is recreated:
+`$CP 'cd ~/mfarm && docker compose -f deploy/docker-compose.prod.yml up -d --no-deps --force-recreate api'`.
+
+**Then the first real run:** start the lab (Infrastructure › Hosts) and run, on the control plane,
+`MFARM_API_KEY=$(cat ~/mfarm/deploy/.state/api_key) BENCH_OUT=/tmp/bench.json node deploy/ai-first-run.mjs`.
+It refuses to start unless readiness says go, then runs an English-described test, one exploration of
+the benchmark app per persona (`PERSONAS`, default `builtin:grace`) and scores the benchmark. It prints
+the recall, the planted bugs missed, the cost and every failure. Pass `BENCH_APK=<pantry.apk>` if the farm
+has no build of `dev.mfarm.bench` yet. `node deploy/bench-gate.mjs /tmp/bench.json --record` records the
+first baseline.
+
+- Other settings: `MFARM_AI_MODEL` (a Gemini id in `pricing.ts`, or name its price in
+  `MFARM_AI_PRICES`), `MFARM_AI_STRONG_MODEL`, `MFARM_AI_VERTEX_PROJECT`, `MFARM_AI_VERTEX_LOCATION`
+  (`global`, `us`, `eu` or a region; a regional endpoint costs about 10% more and serves fewer models).
+- From a laptop, with an access token in place of the metadata server (it lasts an hour):
+  `MFARM_AI_PROVIDER=vertex MFARM_AI_VERTEX_PROJECT=mfarm-cloud MFARM_AI_API_KEY=$(gcloud auth print-access-token) node --experimental-strip-types apps/api/scripts/vertex-smoke.mjs`.
+- `mfarm_ai_model_retries_total{provider,reason}` counts requests Vertex made the farm send again
+  (`rate_limited`, `server_error`, `resized`, `no_thinking`, `malformed_call`, `token_refresh`).
+- Vertex cannot be the fallback provider. An Anthropic or OpenAI-compatible fallback works beside it.
+- The trial credits pay until about 2027-03-04. After that the project needs a billing account, or
+  every call is refused and the readiness strip says so.
+
+### Any other provider, with a key
+
 | You have a key from | `MFARM_AI_PROVIDER` | `MFARM_AI_BASE_URL` | `MFARM_AI_MODEL` (example) |
 |---|---|---|---|
 | Anthropic | `anthropic` (or unset) | unset | `claude-opus-5` (default) |

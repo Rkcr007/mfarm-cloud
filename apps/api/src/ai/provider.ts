@@ -4,14 +4,17 @@ import { ModelError, ModelUnavailableError, type TooLarge } from './model-error.
 import {
   modelHalfOpen, modelUsable, providerHealth, recordModelFailure, recordModelOk, type ProviderSlot,
 } from './health.ts';
+import { VERTEX_DEFAULT_MODEL, vertexConfigOf, vertexHost, vertexModel, type VertexConfig } from './vertex.ts';
 
 /**
  * WHICH MODEL SERVICE AI RUNS TALK TO — provider-agnostic by configuration (ADR-0043 addendum).
  *
  *   MFARM_AI_API_KEY   the credential. Generic: it is whatever the chosen endpoint accepts.
- *   MFARM_AI_PROVIDER  the WIRE PROTOCOL, not the vendor: `anthropic` (Messages API, the default) or
+ *   MFARM_AI_PROVIDER  the WIRE PROTOCOL, not the vendor: `anthropic` (Messages API, the default),
  *                      `openai` (Chat Completions — OpenAI, Gemini's compat endpoint, OpenRouter,
- *                      Mistral, Groq, Together, Ollama, vLLM, LiteLLM all speak it).
+ *                      Mistral, Groq, Together, Ollama, vLLM, LiteLLM all speak it), or `vertex`
+ *                      (Gemini on Vertex AI, signed in as the VM's service account: NO key — vertex.ts,
+ *                      ADR-0071).
  *   MFARM_AI_BASE_URL  optional; points either protocol at a gateway or a self-hosted server.
  *   MFARM_AI_MODEL     the model id that endpoint knows.
  *   MFARM_AI_MAX_OUTPUT_TOKENS  optional; the longest answer asked for. Unset, nothing is sent until
@@ -22,8 +25,8 @@ import {
  * adapter translates at this one boundary, so agent.ts and diagnose.ts never learn which it is.
  */
 
-export type AiProvider = 'anthropic' | 'openai';
-export const AI_PROVIDERS: readonly AiProvider[] = ['anthropic', 'openai'];
+export type AiProvider = 'anthropic' | 'openai' | 'vertex';
+export const AI_PROVIDERS: readonly AiProvider[] = ['anthropic', 'openai', 'vertex'];
 
 export interface AiProviderConfig {
   provider: AiProvider;
@@ -31,6 +34,8 @@ export interface AiProviderConfig {
   baseUrl: string | null;
   /** A cap on each answer, when the operator set one (`MFARM_AI_MAX_OUTPUT_TOKENS`). */
   maxOutputTokens?: number;
+  /** `vertex` only: where the model is served and how the farm signs in (vertex.ts). */
+  vertex?: VertexConfig;
 }
 
 type Env = Record<string, string | undefined>;
@@ -58,14 +63,19 @@ export function aiApiKey(env: Env = process.env): string {
 export function aiProviderConfig(env: Env = process.env): AiProviderConfig | null {
   const provider = aiProviderOf(env);
   const apiKey = aiApiKey(env);
-  if (!provider || !apiKey) return null;
   const maxOutputTokens = positiveInt(env.MFARM_AI_MAX_OUTPUT_TOKENS);
+  // Vertex needs no key: the VM's metadata server signs it in. Naming the provider is the switch.
+  if (provider === 'vertex') {
+    const vertex = { ...vertexConfigOf(env), ...(maxOutputTokens ? { maxOutputTokens } : {}) };
+    return { provider, apiKey, baseUrl: vertex.baseUrl, ...(maxOutputTokens ? { maxOutputTokens } : {}), vertex };
+  }
+  if (!provider || !apiKey) return null;
   return { provider, apiKey, baseUrl: (env.MFARM_AI_BASE_URL ?? '').trim() || null, ...(maxOutputTokens ? { maxOutputTokens } : {}) };
 }
 
 /** The model id the primary provider is asked for — the one name config.ts and the runner share. */
 export function aiModelId(env: Env = process.env): string {
-  return (env.MFARM_AI_MODEL ?? '').trim() || 'claude-opus-5';
+  return (env.MFARM_AI_MODEL ?? '').trim() || (aiProviderOf(env) === 'vertex' ? VERTEX_DEFAULT_MODEL : 'claude-opus-5');
 }
 
 /**
@@ -81,17 +91,34 @@ export function aiStrongModelId(env: Env = process.env): string | null {
  * `MFARM_AI_PARALLEL_TOOLS`: whether the primary model may name several actions in one answer
  * (ADR-0046). Unset, it follows the protocol: on for `anthropic`, whose models write parallel tool
  * calls well; OFF for `openai`-compatible servers, where it depends on the model and one that cannot
- * fails the call outright — qwen3.8-27b on Groq, on the farm, 2026-09-27 (D56).
+ * fails the call outright — qwen3.8-27b on Groq, on the farm, 2026-09-27 (D56). ON for `vertex`:
+ * Gemini writes parallel function calls as part of its API, and a malformed one is asked again.
  */
 export function aiParallelTools(env: Env = process.env): boolean {
   const v = (env.MFARM_AI_PARALLEL_TOOLS ?? '').trim().toLowerCase();
   if (v === 'true' || v === '1') return true;
   if (v === 'false' || v === '0') return false;
-  return aiProviderOf(env) === 'anthropic';
+  const p = aiProviderOf(env);
+  return p === 'anthropic' || p === 'vertex';
 }
 
 export function buildModel(cfg: AiProviderConfig, retry?: RetryPolicy): Model {
+  if (cfg.provider === 'vertex') return vertexModel(cfg.vertex ?? vertexConfigOf({}), retry);
   return cfg.provider === 'openai' ? openaiModel(cfg, retry) : anthropicModel(cfg, retry);
+}
+
+/**
+ * A MODEL REQUEST SENT AGAIN, and why — for the trace (ADR-0067, #295). A call's `model_ms` includes
+ * every wait inside it; without this a run slowed by a provider's 429s reads as a slow model. The
+ * adapters report here and `main.ts` counts it (`mfarm_ai_model_retries_total{provider,reason}`), so
+ * this file imports no metrics and stays testable without a database.
+ */
+let retryHook: ((provider: string, reason: string) => void) | null = null;
+export function onModelRetry(hook: ((provider: string, reason: string) => void) | null): void {
+  retryHook = hook;
+}
+export function noteModelRetry(provider: string, reason: string): void {
+  try { retryHook?.(provider, reason); } catch { /* a counter must never fail a call */ }
 }
 
 // ---------------------------------------------------------------- the fallback provider (ADR-0044)
@@ -117,7 +144,8 @@ export function aiFallbackConfig(env: Env = process.env): AiSlotConfig | null {
   const apiKey = (env.MFARM_AI_FALLBACK_API_KEY ?? '').trim();
   if (!apiKey) return null;
   const provider = (env.MFARM_AI_FALLBACK_PROVIDER ?? '').trim().toLowerCase() || 'anthropic';
-  if (!(AI_PROVIDERS as readonly string[]).includes(provider)) return null;
+  // Vertex is the primary's provider only: it has no key, and one VM has one service account.
+  if (!(AI_PROVIDERS as readonly string[]).includes(provider) || provider === 'vertex') return null;
   const model = (env.MFARM_AI_FALLBACK_MODEL ?? '').trim() || (provider === 'anthropic' ? 'claude-opus-5' : '');
   if (!model) return null;
   const maxOutputTokens = positiveInt(env.MFARM_AI_FALLBACK_MAX_OUTPUT_TOKENS);
@@ -141,7 +169,9 @@ export interface ModelSlot {
 }
 
 function slotOf(slot: ProviderSlot, cfg: AiProviderConfig, model: string, strongModel: string | null): ModelSlot {
-  const via = cfg.baseUrl ? ` via ${new URL(cfg.baseUrl).host}` : '';
+  const via = cfg.vertex
+    ? ` ${cfg.vertex.project ?? '(this VM\'s project)'}/${cfg.vertex.location}${cfg.baseUrl ? ` via ${new URL(vertexHost(cfg.vertex)).host}` : ''}`
+    : cfg.baseUrl ? ` via ${new URL(cfg.baseUrl).host}` : '';
   return {
     slot, model, strongModel, label: `${cfg.provider}${via} ${model}${strongModel ? ` (strong: ${strongModel})` : ''}`,
     call: buildModel(cfg), probe: buildModel(cfg, NO_RETRY),
@@ -231,6 +261,29 @@ export async function ensureModelReady(slots: ModelSlot[], now = Date.now()): Pr
     }
   }
   return false;
+}
+
+/**
+ * ONE PROBE PER PROVIDER AS THE PROCESS STARTS (D130). A provider never tried reads `unknown`, which
+ * readiness and the runner treat as usable — so after a deploy the FIRST run took a device and only
+ * then learned the farm's model was refused (a Vertex project without the API or the role, a key
+ * typed wrong). Asked once at boot, an eight-token request, the console says why before anyone
+ * presses Run. What each answered, for the boot log.
+ */
+export async function probeSlotsAtStart(slots: ModelSlot[], now = Date.now()): Promise<string[]> {
+  const out: string[] = [];
+  for (const s of slots) {
+    try {
+      await s.probe({ model: s.model, max_tokens: 8, messages: [{ role: 'user', content: 'Reply with OK.' }] });
+      recordModelOk(s.slot, now);
+      out.push(`${s.slot} ${s.label}: answered`);
+    } catch (err) {
+      const h = recordModelFailure(s.slot, err, now);
+      if (!h) recordModelOk(s.slot, now); // refused the REQUEST: the provider is there
+      out.push(`${s.slot} ${s.label}: ${h ? `${h.state} — ${h.reason} ${(h.detail ?? '').slice(0, 200)}` : 'answered (refused the probe itself)'}`);
+    }
+  }
+  return out;
 }
 
 /** Tests only: forget when each slot was last probed. */
@@ -502,6 +555,7 @@ function openaiModel(cfg: AiProviderConfig, retry: RetryPolicy = DEFAULT_RETRY):
         if (last || waited + wait > retry.maxTotalWaitMs) {
           throw new ModelError(`${failure} (after ${attempt + 1} attempt${attempt ? 's' : ''})`, { status: null });
         }
+        noteModelRetry('openai', 'no_answer');
         waited += wait;
         await new Promise((r) => setTimeout(r, wait));
         continue;
@@ -554,6 +608,7 @@ function openaiModel(cfg: AiProviderConfig, retry: RetryPolicy = DEFAULT_RETRY):
         throw new ModelError(`${failure} (still refused after ${attempt + 1} attempts and ${Math.round(waited / 1000)}s of waiting)`,
           { status: res.status, retryAfterMs: asked, body: text });
       }
+      noteModelRetry('openai', res.status === 429 ? 'rate_limited' : 'server_error');
       waited += wait;
       await new Promise((r) => setTimeout(r, wait));
     }

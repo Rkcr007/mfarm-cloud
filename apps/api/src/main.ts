@@ -3,7 +3,8 @@ import { pathToFileURL } from 'node:url';
 import { assertAppRoleIsRlsBound, closePools } from './db.ts';
 import { buildServer } from './http/server.ts';
 import { startMetricsServer, type MetricsServer } from './http/metrics-server.ts';
-import { setTunnelSource } from './metrics.ts';
+import { modelRetries, setTunnelSource } from './metrics.ts';
+import { configuredSlots, onModelRetry, probeSlotsAtStart } from './ai/provider.ts';
 import { ConfigError, describeConfig, loadConfig, type Config } from './config.ts';
 
 /**
@@ -120,6 +121,17 @@ export async function start(cfg: Config): Promise<Service> {
     );
   } else {
     app.log.warn('METRICS_ENABLED is off — device health, queue depth and reset failures are unobserved');
+  }
+
+  // Every model request sent again, by provider and why (ADR-0067's trace, #295).
+  onModelRetry((provider, reason) => modelRetries.inc({ provider, reason }));
+  // One probe per configured provider, so readiness knows before the first run takes a device (D130).
+  const slots = configuredSlots();
+  if (slots.length) {
+    void probeSlotsAtStart(slots).then(
+      (said) => app.log.info({ ai: said }, 'ai: model probed at start'),
+      (err) => app.log.warn({ err }, 'ai: the start-up model probe failed'),
+    );
   }
 
   let draining: Promise<boolean> | undefined;
