@@ -9,7 +9,7 @@ and is off unless someone is using devices.
 | | machine | what it runs | cost while running | cost while stopped |
 |---|---|---|---|---|
 | `mfarm-cp` | e2-medium | Postgres, API, console, Caddy, backups | ~₹3/hour (~₹2,300/mo) | ~₹250/mo (disk) |
-| `mfarm-lab` | n2-standard-8 (16 on a paid account; a free trial allows 12 CPUs in all) | Cuttlefish, Appium, worker agent | **~₹33/hour** (estimate; the 16-core host was ~₹65) | ~₹1,260/mo (150 GB disk) |
+| `mfarm-lab` | n2-standard-8 (16 on a paid account; this trial's `CPUS_ALL_REGIONS` quota is 16, read 2026-12-25, so a second 8-CPU host does not fit) | Cuttlefish, Appium, worker agent | **~₹33/hour** (estimate; the 16-core host was ~₹65) | ~₹1,260/mo (150 GB disk) |
 
 Everything below assumes `gcloud` is authenticated and `--project mfarm-cloud --zone asia-south1-c`,
 which is why every command carries them.
@@ -197,6 +197,28 @@ CF_PROFILES=cf-3=mfarm-x1-pro,cf-4=mfarm-x1
 A unit file still naming `galaxy-s25-ultra` **fails the agent at startup**, by design — the
 alternative is a device booting unprofiled at 720×1280 while the console shows it as an X1 Pro.
 Fix `deploy/.state/worker.env` and restart the service.
+
+## When the free trial ends: 2027-03-04 (#394)
+
+`mfarm-cloud` runs on a free-trial billing account, and **a trial ends 90 days after it starts,
+whatever credit is left**. That is what killed the first farm on 2026-11-16 (#320). The date is
+derived, not read: Google's billing API does not expose a trial's end, and the Budgets API is not
+enabled. The project was created 2026-12-04 16:05 UTC (`gcloud projects describe mfarm-cloud`),
+so the trial ends on or about **2027-03-04**. The console's Billing page shows the exact day; check
+it there.
+
+If the billing account is not upgraded before then, at the end of the trial:
+
+- **both VMs stop** and cannot be started: the console, `/v1`, `/wd/hub` and every device are gone;
+- the **backup bucket** keeps its objects but refuses every download, and **DNS** for `mfarm.app`
+  refuses to read (both were true of the first project);
+- **Secret Manager** escrow and the **disk snapshots** (#393), once set up, are in the same project
+  and go with it: only the second bucket, in another project or account, survives;
+- about 30 days later Google deletes the project, and everything in it.
+
+What to do, before 2027-03-04: upgrade the billing account in the console (Billing → Upgrade; the
+unused credit carries over), then set a budget alert and ask for the CPU quota a second host needs.
+The steps are the owner's; this repository cannot do them.
 
 ## Put it away (cost, not a teardown)
 

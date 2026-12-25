@@ -10,6 +10,11 @@ supersedes: []
 extends: [ADR-0008, ADR-0009]
 ---
 
+> **Implementation status, 2026-12-25: not built.** The decision stands as the design for iOS, but no
+> iOS backend exists: `workers/agent/src/devices/` has `avd`, `cuttlefish` and `physical` (Android,
+> over adb) only, there is no WebDriverAgent build or install code, and the farm serves no iOS
+> device. Where this ADR says "iOS is supported", read "would be supported, by this design".
+
 ## Context
 
 The owner's requirement is that the host operating system stops mattering: a person on Windows may

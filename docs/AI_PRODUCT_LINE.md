@@ -10,8 +10,9 @@ agent that turns an English instruction into taps, types and swipes.
 
 ## 1. What we are selling
 
-**One sentence:** *describe the test in English, and a real device does it — with the video, logcat
-and step-by-step evidence MFARM already records, on Android and iOS.*
+**One sentence:** *describe the test in English, and a farm device does it — with the video, logcat
+and step-by-step evidence MFARM already records, on Android.* (The sentence once said "and iOS". The
+farm has no iOS device and no iOS code, so an AI run on `ios` is refused; read 2026-12-25.)
 
 MFARM today sells the **hub** (ADR-0018 Model A): bring your Appium suite, we supply clean devices,
 evidence and flake history. That market is people who already write WebDriver code. The AI line
@@ -29,8 +30,8 @@ opens three markets the hub cannot reach:
 - **Artemis needs a phone on your desk and ADB.** We have the phones. Our agent drives them through
   the hub, so the customer never gets raw ADB, every device is still reset after use (ADR-0012), and
   the run lands in the same evidence, share-link and flake history as a scripted run.
-- **Android and iOS from one agent** — the hub already speaks UiAutomator2 and XCUITest. Artemis is
-  Android-only.
+- **Android today; iOS only by design** — the hub speaks UiAutomator2 to the farm's Android devices.
+  Nothing serves an iOS device (ADR-0010 is unbuilt), so this is not a difference from Artemis yet.
 - **Priced by what it used, not per seat.** A team pays for the model calls it ran, at cost × 3.
 
 ### Packaging and price (first cut — recalibrate from measured tokens, §4)

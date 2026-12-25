@@ -1,3 +1,8 @@
+> **A PLAN, NOT A DESCRIPTION (note added 2026-12-25).** This is the original product brief the
+> project started from. It asks for an iOS Simulator and Appium/XCUITest; **none of that is built**,
+> and the farm serves Android only. It is superseded by `product_guide_v2.md` and, for what exists,
+> by [`docs/STATUS.md`](docs/STATUS.md). Read it as the intent of 2026-08, not as the product.
+
 # Master Development Prompt — Two-Device Mobile Cloud MVP
 
 You are a principal software architect, senior full-stack engineer, mobile automation engineer, DevOps engineer, and product designer.

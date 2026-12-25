@@ -1,3 +1,8 @@
+> **A PLAN, NOT A DESCRIPTION (note added 2026-12-25).** This brief's iOS tier, its Maestro and
+> Espresso execution and its cost targets are goals, not shipped features: the farm serves Android
+> only, through Appium/WebDriver, and no iOS code exists. What is built is
+> [`docs/STATUS.md`](docs/STATUS.md).
+
 # Master Development Prompt v2 — Cost- and Latency-Optimised Mobile Device Cloud
 
 > **What this is.** A replacement for `product_guide.md`, rebuilt around the two properties that
