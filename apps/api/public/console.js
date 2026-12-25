@@ -256,7 +256,9 @@ export const state = {
   /** Screenshots taken this session. Data urls, in memory only — nothing persists them yet. */
   shots: [],
   /** The Device conditions card's fields (ADR-0077), reset when the session changes. */
-  conditions: { sessionId: null, lat: '', lng: '', busy: false, network: '3g', netBusy: false },
+  conditions: { sessionId: null, lat: '', lng: '', busy: false, network: '3g', netBusy: false, capBusy: false },
+  /** The network log open in the Evidence card (ADR-0079): one at a time. */
+  harView: { id: null, entries: null, error: null },
   /**
    * The ORGANISATION screens. Loaded on demand rather than with the fleet: this changes when a
    * person changes it, not every five seconds, and polling it would spend requests on nothing.
@@ -8195,11 +8197,12 @@ function evidenceCard(sess, live) {
         ? h('div', { class: 'stack tight' }, arts.map((a) => h('div', { class: 'row between' },
             h('div', { class: 'stack tight' },
               h('span', { class: 'row tight' },
-                pill(a.kind, a.kind === 'screenshot' || a.kind === 'video' ? 'accent' : 'warn plain', { dot: false }),
+                pill(a.kind === 'har' ? 'network log' : a.kind, a.kind === 'screenshot' || a.kind === 'video' ? 'accent' : 'warn plain', { dot: false }),
                 h('span', { class: 'caption', text: bytes(a.sizeBytes) }),
                 // Taken on purpose in the cockpit, and kept (#336).
                 a.context?.source === 'console' ? h('span', { class: 'caption', text: 'taken in the console' }) : null),
               h('p', { class: 'caption', text: `kept until ${when(a.expiresAt)}` }),
+              a.kind === 'har' ? harSummary(a) : null,
             ),
             h('span', { class: 'row tight' },
               // A plain link rather than a fetch: the blob route streams and sets its own
@@ -8231,6 +8234,42 @@ function evidenceCard(sess, live) {
           btn('Change it', 'tiny ghost', () => go('#/settings')),
         )
       : null,
+  );
+}
+
+/**
+ * A NETWORK LOG, READ IN PLACE (ADR-0079): method, status and URL per request, and why a request
+ * has none (a pinned app refusing the capture CA). The file itself is HAR 1.2, so Open downloads
+ * it for any HAR viewer; credentials were redacted on the device host before it was uploaded.
+ */
+function harSummary(a) {
+  const v = state.harView;
+  const open = v.id === a.id;
+  const toggle = btn(open ? 'Hide requests' : 'Show requests', 'tiny ghost', () => {
+    if (open) { Object.assign(state.harView, { id: null, entries: null, error: null }); render(); return; }
+    Object.assign(state.harView, { id: a.id, entries: null, error: null });
+    render();
+    fetch(`/v1/artifacts/${encodeURIComponent(a.id)}/blob`, { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Request failed (${r.status})`))))
+      .then((har) => { if (state.harView.id === a.id) state.harView.entries = har?.log?.entries || []; })
+      .catch((e) => { if (state.harView.id === a.id) state.harView.error = e.message; })
+      .finally(() => render());
+  });
+  if (!open) return h('div', { class: 'row tight' }, toggle);
+  const rows = v.entries || [];
+  return h('div', { class: 'stack tight' }, toggle,
+    v.error ? h('p', { class: 'caption', text: `Could not read it: ${v.error}` })
+      : !v.entries ? h('p', { class: 'caption', text: 'Loading…' })
+        : !rows.length ? h('p', { class: 'caption', text: 'No request went through the capture proxy.' })
+          : h('div', { class: 'tablewrap' }, h('table', { class: 'table narrow' },
+              h('thead', null, h('tr', null, ['Method', 'Status', 'URL'].map((t) => h('th', { text: t })))),
+              h('tbody', null, rows.slice(0, 200).map((e) => h('tr', null,
+                h('td', { class: 'mono', text: e.request?.method || '' }),
+                h('td', { class: 'mono', text: e._error ? 'refused' : String(e.response?.status ?? '') , title: e._error || null }),
+                h('td', { class: 'mono', text: e.request?.url || '' }),
+              ))))),
+    rows.length > 200 ? h('p', { class: 'caption', text: `First 200 of ${rows.length}. Open the file for all of them.` }) : null,
+    h('p', { class: 'caption', text: 'Credentials were redacted before upload. A request marked refused is an app that pins its certificates.' }),
   );
 }
 
@@ -8548,7 +8587,27 @@ function conditionsCard(sess, live, caps) {
           h('p', { class: 'caption mt-sm', text: 'Shapes only the app’s traffic: this live view, adb and WebDriver are not slowed. Removed when the session ends.' }),
         ]
       : h('p', { class: 'help mt-sm', text: 'This device’s host cannot shape its network, so throttling is not offered.' }),
+    // ADR-0079: on until the session ends, when the HAR is kept with the evidence.
+    caps.includes('network-capture')
+      ? [
+          h('div', { class: 'row tight mt-md' },
+            btn(f.capBusy ? 'Starting…' : 'Record network (HAR)', 'ghost', () => void startCaptureFromCard(sess), { disabled: f.capBusy })),
+          h('p', { class: 'caption mt-sm', text: 'Restarts the device’s apps, then records every HTTP(S) request until the session ends. Credentials are redacted; an app that pins its certificates will refuse the connection.' }),
+        ]
+      : null,
   );
+}
+
+async function startCaptureFromCard(sess) {
+  const f = state.conditions;
+  f.capBusy = true;
+  render();
+  try {
+    await sendDeviceSettings(sess, { captureNetwork: true }, 'Network log');
+  } finally {
+    f.capBusy = false;
+    render();
+  }
 }
 
 /** The presets, in words a tester uses. The numbers behind them are the protocol's (NETWORK_PRESETS). */

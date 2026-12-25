@@ -6948,3 +6948,40 @@ when the feature is broken. See issues 37 and 38.
       - offline: 100% loss, with adb still answering;
       - clear: RTT back to 1.1 ms, `fq_codel` on the tap and no `ifb` left.
       Not yet driven through the API on the farm: that needs an API key (owner step).
+
+229. **A SESSION CAN RECORD ITS NETWORK AS A HAR.** 2026-12-25. ADR-0079. Migration 098.
+    - `DeviceSettings.captureNetwork: true`. Doors:
+      - `mfarm:deviceSettings`;
+      - `POST /v1/sessions/:id/device-settings`;
+      - `mfarm session capture <id>`;
+      - the Device conditions card's **Record network (HAR)**.
+    - New agent files:
+      - `mitm-ca.ts`: one P-256 CA per host, and leaves per SNI name;
+      - `capture-proxy.ts`: plain HTTP and `CONNECT`; a pinned app's refusal is recorded by host;
+      - `har.ts`: HAR 1.2, redacted on the host, echoes scrubbed, bounded;
+      - `guest-ca.ts`: the system-CA mount over the Conscrypt APEX store.
+    - Cuttlefish:
+      - installs the CA with `su 0`, restarts zygote, and sets the proxy last;
+      - clears the proxy and stops the listener before every reset;
+      - `captureLeft` reads the CA back.
+    - The agent uploads the HAR as artifact kind `har` at release (migration 098 widens the CHECK).
+      The console's Evidence card names it "network log" and lists method, status and URL in place.
+    - New capability `network-capture`; a phone never has it. The hub refuses `captureNetwork` with
+      `mfarm:tunnel`.
+    - Tests:
+      - capture proxy (6, real TLS on loopback, including the byte budget);
+      - cuttlefish (4, a stateful guest; a reset that leaves the CA is caught);
+      - agent (4);
+      - apps route (2);
+      - hub (2);
+      - artifacts (1);
+      - CLI (1);
+      - console (2).
+    - **Watched on the lab, 2026-12-25** on cf-2 with a probe app:
+      - the CA was mounted and present in zygote's namespace, but the app still failed with "Trust
+        anchor not found";
+      - after a zygote restart the app's POST to httpbin came back 200 through the proxy;
+      - the HAR held the POST with authorization, token and password redacted;
+      - before the scrub step, the echoed secrets were in the response text; that is what added it.
+      Not yet driven through the API on the farm (needs an API key, owner step), and the reset
+      removing the mount was not watched.

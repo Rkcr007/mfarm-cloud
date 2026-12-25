@@ -574,6 +574,26 @@ The shape is applied on the host's taps with `tc netem`, plus an `ifb` for uploa
 slow network, while adb, WebDriver and the live view are not slowed. Every reset removes the shape
 and reads the kernel back. Phones cannot be shaped.
 
+### 4.13 What the app sent over the network — BUILT (2026-12-25, ADR-0079)
+
+A session can record its device's HTTP(S) traffic as a HAR 1.2 file. It is opt-in, and the doors are
+the same as for a location:
+- `mfarm:deviceSettings: { captureNetwork: true }`;
+- `POST /v1/sessions/:id/device-settings` with `{ "captureNetwork": true }`;
+- `mfarm session capture <id>`;
+- the cockpit's **Record network (HAR)**.
+
+The device is pointed at a proxy on its own host. HTTPS is read through an MFARM CA that is
+installed in the guest as a system CA. Credentials are redacted on the host before anything is
+uploaded: auth and cookie headers, and secret-named query, form and JSON fields. The HAR is kept
+with the session's evidence (kind `har`) and can be read in place or downloaded.
+
+Starting a capture restarts the device's apps, so start it before the test opens one. Through the
+hub it is applied before the session starts. An app that pins its certificates refuses the
+connection, and the HAR records that refusal by host. A capture cannot share the proxy setting
+with `mfarm:tunnel` yet. Every reset removes the proxy and the CA and reads both back. Phones
+cannot capture.
+
 ## 5. Other capabilities worth having
 
 | capability | why |

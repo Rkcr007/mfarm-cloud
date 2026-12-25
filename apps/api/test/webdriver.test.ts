@@ -1658,6 +1658,36 @@ describe('mfarm:appId', () => {
       assert.equal(await deviceState(dev), 'READY');
     });
 
+    test('a network log needs `network-capture`; without it, no capacity by its name (ADR-0079)', async () => {
+      await clearFleet();
+      const [dev] = await seedDevices(1);
+      const r = await app.inject({
+        method: 'POST', url: '/wd/hub/session', headers: auth(keyA),
+        payload: androidCaps({ 'mfarm:deviceSettings': { captureNetwork: true } }),
+      });
+      assert.equal(r.json().value['mfarm:code'], 'no_capacity');
+      assert.match(r.json().value.message, /whose network the host can record/);
+      assert.equal(await deviceState(dev), 'READY');
+      await withSystem((c) => c.query(
+        `UPDATE devices SET capabilities = capabilities || '["network-capture"]'::jsonb WHERE id = $1`, [dev]));
+      const { reply, offered } = await serve(androidCaps({ 'mfarm:deviceSettings': { captureNetwork: true } }));
+      assert.equal(reply.statusCode, 200, reply.body);
+      assert.deepEqual(offered.map((a) => a.kind), ['settings']);
+      assert.deepEqual(offered[0]!.settings, { captureNetwork: true });
+    });
+
+    test('a network log and a staging tunnel both need the one proxy setting, so together they are refused', async () => {
+      await clearFleet();
+      const [dev] = await seedDevices(1);
+      const r = await app.inject({
+        method: 'POST', url: '/wd/hub/session', headers: auth(keyA),
+        payload: androidCaps({ 'mfarm:deviceSettings': { captureNetwork: true }, 'mfarm:tunnel': 'any-tunnel' }),
+      });
+      assert.equal(r.statusCode, 400, r.body);
+      assert.match(r.json().value.message, /cannot be used together yet/);
+      assert.equal(await deviceState(dev), 'READY');
+    });
+
     test('refused before a device is taken: an unknown setting, a language with no app, iOS', async () => {
       await clearFleet();
       const [dev] = await seedDevices(1, { appInstall: true, deviceSettings: true });

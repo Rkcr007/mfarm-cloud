@@ -7717,6 +7717,38 @@ describe('the cockpit is a workspace (ADR-0041)', () => {
     }
   });
 
+  test('a network log is named as one, and Show requests reads it in place: method, status, URL, and refused (ADR-0079)', async () => {
+    seed({ name: 'cockpit', id: 'sess-1' });
+    mod.state.dock = 'evidence';
+    const art = { id: 'art-har', kind: 'har', sizeBytes: 900, expiresAt: new Date(Date.now() + 864e5).toISOString() };
+    mod.state.artifacts = { sessionId: 'sess-1', items: [art], failures: [], results: [], loaded: true };
+    const har = { log: { version: '1.2', entries: [
+      { request: { method: 'POST', url: 'https://api.example.test/login' }, response: { status: 200 } },
+      { request: { method: 'CONNECT', url: 'https://pinned.example.test/' }, response: { status: 0 }, _error: 'the app refused the MFARM capture certificate for pinned.example.test' },
+    ] } };
+    const asked: string[] = [];
+    const prev = (globalThis as { fetch?: unknown }).fetch;
+    (globalThis as { fetch: unknown }).fetch = async (url: string) => {
+      asked.push(String(url));
+      const body = String(url).includes('/blob') ? har : { artifacts: [art] };
+      return { ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body };
+    };
+    try {
+      const tree = mod.SCREENS.cockpit();
+      assert.match(textOf(tree), /network log/);
+      findByText(tree, 'Show requests').click();
+      for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+      assert.ok(asked.some((u) => u.includes('/v1/artifacts/art-har/blob')));
+      const text = textOf(mod.SCREENS.cockpit());
+      assert.match(text, /POST.*200.*https:\/\/api\.example\.test\/login/);
+      assert.match(text, /CONNECT.*refused.*https:\/\/pinned\.example\.test\//);
+      assert.match(text, /Credentials were redacted before upload/);
+    } finally {
+      mod.state.harView = { id: null, entries: null, error: null };
+      (globalThis as { fetch?: unknown }).fetch = prev;
+    }
+  });
+
   test('Inspector is a tab only on a device that can fill it', () => {
     assert.deepEqual(mod.dockTabs({ capabilities: ['ui-hierarchy'] }).map((t: { key: string }) => t.key),
       ['logs', 'steps', 'actions', 'evidence', 'inspector', 'connect']);
@@ -9766,6 +9798,33 @@ describe('#345: the console says only what is true', () => {
         assert.equal(posts.length, 1);
         assert.match(posts[0]!.url, /\/v1\/sessions\/sess-1\/device-settings$/);
         assert.deepEqual(posts[0]!.body, { network: 'offline' });
+      } finally {
+        (globalThis as any).fetch = real;
+      }
+    });
+
+    test('Record network (HAR) posts captureNetwork, warns about the restart, and is offered only where it can be (ADR-0079)', async () => {
+      const real = (globalThis as any).fetch;
+      const posts: Array<{ url: string; body: unknown }> = [];
+      (globalThis as any).fetch = async (url: string, init: any = {}) => {
+        if (init.method === 'POST') posts.push({ url, body: JSON.parse(init.body) });
+        return {
+          ok: true, status: 202,
+          text: async () => JSON.stringify(init.method === 'POST'
+            ? { action: { id: 'act-cap', kind: 'settings', sessionId: 'sess-1', state: 'DONE' }, message: 'Queued: network log (HAR).' }
+            : /app-actions/.test(url) ? { actions: [] } : {}),
+        };
+      };
+      try {
+        assert.ok(!findByText(cockpitWith([]), 'Record network (HAR)'));
+        const tree = cockpitWith(['network-capture']);
+        assert.match(textOf(tree), /Restarts the device’s apps/);
+        assert.match(textOf(tree), /pins its certificates will refuse/);
+        findByText(mod.SCREENS.cockpit(), 'Record network (HAR)').click();
+        await settle();
+        assert.equal(posts.length, 1);
+        assert.match(posts[0]!.url, /\/v1\/sessions\/sess-1\/device-settings$/);
+        assert.deepEqual(posts[0]!.body, { captureNetwork: true });
       } finally {
         (globalThis as any).fetch = real;
       }

@@ -334,3 +334,16 @@ describe('mfarm session network', () => {
     }
   });
 });
+
+describe('mfarm session capture', () => {
+  test('asks the session to record its network, and prints the action', async () => {
+    const cp = await startControlPlane();
+    try {
+      const res = await runCli(['session', 'capture', SESSION_ID, '--api', cp.url]);
+      assert.equal(res.code, 0, res.stderr);
+      assert.deepEqual(cp.of('POST', `/v1/sessions/${SESSION_ID}/device-settings`).map((r) => r.body), [{ captureNetwork: true }]);
+    } finally {
+      await cp.close();
+    }
+  });
+});

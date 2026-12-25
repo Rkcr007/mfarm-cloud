@@ -48,6 +48,8 @@ USAGE
   mfarm session location <id> <lat>,<lng>[,<alt>]  move the session's device (undone at release)
   mfarm session network <id> <preset>|down=…,up=…,latency=…,loss=…
                                                shape its network: none, offline, 2g, 3g, 4g, lossy
+  mfarm session capture <id>                   record its HTTP(S) traffic as a HAR until release
+                                               (restarts the device's apps; credentials redacted)
   mfarm app upload <file.apk>                  add a build to your organisation's library
   mfarm app list [--package <name>]            list builds
   mfarm app install <app-id> --session <id>    install a build onto the device that session holds
@@ -391,11 +393,21 @@ async function devicesCommand(flags: Flags): Promise<number> {
 
 async function sessionCommand(flags: Flags, rest: string[]): Promise<number> {
   const [sub, id] = rest;
-  if (sub !== 'get' && sub !== 'rm' && sub !== 'location' && sub !== 'network') {
-    throw new UsageError('Usage: mfarm session get <id> | mfarm session rm <id> | mfarm session location <id> <lat>,<lng>[,<alt>] | mfarm session network <id> <preset>');
+  if (sub !== 'get' && sub !== 'rm' && sub !== 'location' && sub !== 'network' && sub !== 'capture') {
+    throw new UsageError('Usage: mfarm session get <id> | mfarm session rm <id> | mfarm session location <id> <lat>,<lng>[,<alt>] | mfarm session network <id> <preset> | mfarm session capture <id>');
   }
   if (!id) throw new UsageError(`mfarm session ${sub} needs a session id.`);
   const g = globals(flags);
+
+  if (sub === 'capture') {
+    // ADR-0079. Nothing to say but "on": it stays on until the session ends, and the HAR is with
+    // the session's evidence after that (GET /v1/sessions/<id>/artifacts, kind "har").
+    const { action, message } = await client(g).setDeviceSettings(id, { captureNetwork: true });
+    if (g.json) process.stdout.write(`${JSON.stringify({ action, message })}\n`);
+    else process.stdout.write(`${action.id}\n`);
+    if (!g.quiet && !g.json) process.stderr.write(`mfarm: ${message}\n`);
+    return 0;
+  }
 
   if (sub === 'network') {
     // A preset by name, or numbers as key=value pairs in ONE argument — the server owns the ranges
