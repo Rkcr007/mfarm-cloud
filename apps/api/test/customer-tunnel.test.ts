@@ -371,7 +371,7 @@ describe('what is forwarded', () => {
 
 describe('where the client dials', () => {
   test('an https base becomes wss, and http becomes ws', () => {
-    assert.equal(tunnelUrl('https://farm.mfarm.dev'), 'wss://farm.mfarm.dev/v1/tunnel');
+    assert.equal(tunnelUrl('https://farm.mfarm.app'), 'wss://farm.mfarm.app/v1/tunnel');
     assert.equal(tunnelUrl('http://127.0.0.1:3000'), 'ws://127.0.0.1:3000/v1/tunnel');
   });
 });

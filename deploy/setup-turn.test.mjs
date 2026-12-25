@@ -35,7 +35,7 @@ function render(env, { secret = 'a'.repeat(64) } = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         PATH: process.env.PATH, HOME: process.env.HOME,
-        PUBLIC_IP: '34.100.138.213', PRIVATE_IP: '10.160.0.3', TURN_REALM: 'turn.mfarm.dev',
+        PUBLIC_IP: '34.100.138.213', PRIVATE_IP: '10.160.0.3', TURN_REALM: 'turn.mfarm.app',
         SECRET_FILE: secretFile, TURN_CONF_OUT: out,
         ...env,
       },

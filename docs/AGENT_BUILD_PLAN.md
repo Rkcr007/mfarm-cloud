@@ -393,7 +393,7 @@ Node SEA (stable since Node 22 — ADR-0009 §4), signed with Developer ID and n
   laptop: no administrator rights, so no `brew`, no `/usr/local`, no installer. An installer that
   writes outside the home directory fails for exactly the people this is built for.
 
-**Publishing:** serve it from `farm.mfarm.dev/download` with a published SHA-256. Zero new
+**Publishing:** serve it from `farm.mfarm.app/download` with a published SHA-256. Zero new
 infrastructure — the console already has TLS and a real domain — and the binary is not a secret, so
 it need not sit behind the login. A bucket and a CDN when there are numbers worth measuring. GitHub
 Releases is the obvious alternative and does not fit: the repo is private, so downloads would need

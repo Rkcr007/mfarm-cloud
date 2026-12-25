@@ -41,7 +41,7 @@ import {
 
 /** What `runTunnel` needs. Separated from argv parsing so a test can drive it directly. */
 export interface TunnelOptions {
-  /** `https://farm.mfarm.dev` — the same base the rest of the CLI uses. */
+  /** `https://farm.mfarm.app` — the same base the rest of the CLI uses. */
   baseUrl: string;
   apiKey: string;
   name: string;
@@ -102,7 +102,7 @@ function requireWebSocket(): typeof globalThis.WebSocket {
   return WS;
 }
 
-/** `https://farm.mfarm.dev` → `wss://farm.mfarm.dev/v1/tunnel`. */
+/** `https://farm.mfarm.app` → `wss://farm.mfarm.app/v1/tunnel`. */
 export function tunnelUrl(baseUrl: string): string {
   const u = new URL(CUSTOMER_TUNNEL_PATH, baseUrl);
   u.protocol = u.protocol === 'http:' ? 'ws:' : 'wss:';

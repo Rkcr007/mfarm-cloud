@@ -61,7 +61,7 @@ mfarm --version | --help
 
 | flag | env | default |
 |---|---|---|
-| `--api <url>` | `MFARM_API_URL` | `https://api.mfarm.dev` |
+| `--api <url>` | `MFARM_API_URL` | `https://farm.mfarm.app` |
 | `--api-key <key>` | `MFARM_API_KEY` | — (required) |
 | `--json` | | off — one JSON object on stdout |
 | `--quiet` | | off — silences progress on stderr |

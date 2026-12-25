@@ -11,7 +11,7 @@ Cucumber scenario and reports `lambda-status` in its teardown.
 ## The whole migration
 
 ```bash
-export MFARM_HUB=https://farm.mfarm.dev
+export MFARM_HUB=https://farm.mfarm.app
 export MFARM_API_KEY=mfk_…              # console → Settings → API keys
 export MFARM_REGION=lab
 export MFARM_APP_ID=com.example.app@latest
@@ -33,7 +33,7 @@ driver.quit();
 
 | LambdaTest | MFARM | note |
 |---|---|---|
-| `mobile-hub.lambdatest.com/wd/hub` | `farm.mfarm.dev/wd/hub` | one origin serves the console, the hub and the API — there is no separate `mobile-api` host |
+| `mobile-hub.lambdatest.com/wd/hub` | `farm.mfarm.app/wd/hub` | one origin serves the console, the hub and the API — there is no separate `mobile-api` host |
 | username + access key | one API key, as the Basic **username** | the password half stays empty |
 | `lt:options.build` | `mfarm:runId` **and** `mfarm:runName` | see below — one field could not be both |
 | `lt:options.name` | `mfarm:name` | the session is named from the moment it is created |

@@ -221,7 +221,7 @@ capabilities. Their suite, their client library and their CI config are untouche
 
 ```python
 driver = webdriver.Remote(
-    "https://mfk_your_key@hub.mfarm.dev/wd/hub",
+    "https://mfk_your_key@farm.mfarm.app/wd/hub",
     options=UiAutomator2Options().load_capabilities({
         "platformName": "android",
         "mfarm:region": "eu-central",
@@ -246,7 +246,7 @@ device. A caller that already has one — `mfarm run`, or anything using `POST /
 the session id instead, either as `mfarm:sessionId` or in the URL:
 
 ```
-https://mfk_your_key:<session-id>@hub.mfarm.dev/wd/hub
+https://mfk_your_key:<session-id>@farm.mfarm.app/wd/hub
 ```
 
 The password half of the Basic credential is otherwise unused, and it is the only carrier a WebDriver

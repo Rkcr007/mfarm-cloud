@@ -6698,3 +6698,15 @@ when the feature is broken. See issues 37 and 38.
       The VM already has the `cloud-platform` scope, so the owner's two commands need no downtime
       (RUNBOOK "Vertex AI (Gemini)").
 
+216. **THE CLI AND THE ACTION POINT AT THE FARM THAT EXISTS (D131).** 2026-12-25.
+    - `@mfarm/cli` defaulted to `https://api.mfarm.dev`, dead since 2026-11-16 and never a name the
+      farm answered on. The default is now `https://farm.mfarm.app` (one origin serves the console,
+      `/v1` and `/wd/hub`); the CLI is 0.2.1.
+    - `action.yml` still pins the published 0.1.0, whose built-in default stays dead, so `api-url`
+      now defaults to the farm itself instead of to empty. The pin moves when 0.2.1 is on npm (owner,
+      2FA, #392).
+    - Every current `mfarm.dev` pointer moved: CLI and API READMEs, `docs/ci.md`, PHYSICAL_DEVICES,
+      STATUS §1, APP_CONTEXT, the examples and the tests' fixtures. Historical records (ADRs, this
+      log, DEFECTS, the design exploration) keep the name they had.
+    - Test: `--help` names `https://farm.mfarm.app` and no `mfarm.dev`; putting the old default back
+      fails it.

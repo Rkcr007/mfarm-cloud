@@ -71,7 +71,7 @@ export { SESSION_ID };
 
 /** Deliberately different from the values POST hands back, so a test can tell WHICH response the
  *  child's environment actually came from. */
-export const POLLED_ENDPOINT = 'wss://worker-2.mfarm.dev/ws';
+export const POLLED_ENDPOINT = 'wss://worker-2.mfarm.app/ws';
 export const POLLED_TOKEN = 'v1.polled.token';
 
 export async function startControlPlane(opts: FakeControlPlaneOptions = {}): Promise<FakeControlPlane> {
@@ -214,7 +214,7 @@ function respondToCreate(res: ServerResponse, status: number, region: string): v
   if (status === 201) {
     return json(res, 201, {
       session: { id: SESSION_ID, state: 'ALLOCATING', deviceId: DEVICE_ID, fence: 1, region },
-      dataPlane: { endpoint: 'wss://worker-1.mfarm.dev/ws', token: 'v1.signed.token', expiresInSeconds: 1800 },
+      dataPlane: { endpoint: 'wss://worker-1.mfarm.app/ws', token: 'v1.signed.token', expiresInSeconds: 1800 },
     });
   }
   if (status === 202) {

@@ -111,7 +111,7 @@ non-GET request a cookie authenticates). An `Authorization: Bearer mfk_…` API 
 principal kind and is refused here, whatever its role.
 
 ```bash
-FARM=https://farm.mfarm.dev
+FARM=https://farm.mfarm.app
 JAR=$(mktemp)
 
 # 1. Log in as an org owner/admin. The cookie lands in the jar; the CSRF token comes back in the body.

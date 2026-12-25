@@ -14,8 +14,8 @@ const SESSION_ID = '11111111-2222-3333-4444-555555555555';
 describe('webdriverUrl', () => {
   test('embeds the key as basic-auth userinfo on the origin', () => {
     assert.equal(
-      webdriverUrl('https://api.mfarm.dev', 'mfk_abc'),
-      'https://mfk_abc@api.mfarm.dev/wd/hub',
+      webdriverUrl('https://farm.mfarm.app', 'mfk_abc'),
+      'https://mfk_abc@farm.mfarm.app/wd/hub',
     );
   });
 
@@ -23,8 +23,8 @@ describe('webdriverUrl', () => {
     // A base of `…/v1` must not produce `/v1/wd/hub`: the hub is mounted at the origin, and the
     // resulting 404 would surface inside the customer's Appium client as an unhelpful protocol error.
     assert.equal(
-      webdriverUrl('https://api.mfarm.dev/v1/?x=1#f', 'mfk_abc'),
-      'https://mfk_abc@api.mfarm.dev/wd/hub',
+      webdriverUrl('https://farm.mfarm.app/v1/?x=1#f', 'mfk_abc'),
+      'https://mfk_abc@farm.mfarm.app/wd/hub',
     );
   });
 
@@ -46,7 +46,7 @@ describe('webdriverUrl', () => {
     // even a lone `%` alone, so its output and `encodeURIComponent`'s diverge. Whichever is used,
     // the masker has to be handed the one that actually appears — that is what this pins.
     for (const key of ['mfk_abc', 'mfk_aB3-_xY', 'mfk_a/b:c@d#e', 'mfk_a&b+c,d$e', 'mfk_a%b', 'mfk_k\n']) {
-      const url = webdriverUrl('https://api.mfarm.dev', key);
+      const url = webdriverUrl('https://farm.mfarm.app', key);
       assert.equal(
         new URL(url).username,
         webdriverCredential(key),
@@ -70,9 +70,9 @@ describe('webdriverUrl', () => {
     // case: the userinfo encode set leaves it as-is, producing a malformed escape that no longer
     // decodes back to the key at all.
     for (const key of ['mfk_a/b:c@d#e?f', 'mfk_a%b', 'mfk_a&b+c,d$e', 'mfk_abc\n', 'mfk_a b']) {
-      const parsed = new URL(webdriverUrl('https://api.mfarm.dev', key));
+      const parsed = new URL(webdriverUrl('https://farm.mfarm.app', key));
       assert.equal(decodeURIComponent(parsed.username), key, `${JSON.stringify(key)} did not round-trip`);
-      assert.equal(parsed.host, 'api.mfarm.dev');
+      assert.equal(parsed.host, 'farm.mfarm.app');
       assert.equal(parsed.pathname, '/wd/hub');
     }
   });
@@ -80,7 +80,7 @@ describe('webdriverUrl', () => {
 
 describe('maskUrl', () => {
   test('removes the credential and leaves the URL readable', () => {
-    assert.equal(maskUrl('https://mfk_abc@api.mfarm.dev/wd/hub'), 'https://***@api.mfarm.dev/wd/hub');
+    assert.equal(maskUrl('https://mfk_abc@farm.mfarm.app/wd/hub'), 'https://***@farm.mfarm.app/wd/hub');
   });
 
   test('passes through anything that is not a URL, rather than throwing mid-error-report', () => {
@@ -198,6 +198,14 @@ describe('mfarm usage', () => {
     const r = await runCli(['--help']);
     assert.equal(r.code, 0);
     assert.match(r.stdout, /mfarm run \[options\]/);
+  });
+
+  test('the default farm is one that exists (D131)', async () => {
+    // `api.mfarm.dev` was the default until 2026-12-25: a domain that died with the first project,
+    // and a name the farm never answered on. One origin serves the console, /v1 and /wd/hub.
+    const r = await runCli(['--help']);
+    assert.match(r.stdout, /default https:\/\/farm\.mfarm\.app\)/);
+    assert.doesNotMatch(r.stdout, /mfarm\.dev/);
   });
 
   test('no arguments prints usage on stderr and exits 1', async () => {

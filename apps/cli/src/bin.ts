@@ -25,7 +25,7 @@ import type { AppSummary, DataPlaneCoordinates, DeviceSummary, SessionSummary } 
  * unrecognised flag is a startup failure rather than a warning. See `tsconfig.build.json`.
  */
 
-const DEFAULT_API_URL = 'https://api.mfarm.dev';
+const DEFAULT_API_URL = 'https://farm.mfarm.app';
 const DEFAULT_TTL_MINUTES = 30;
 const DEFAULT_WAIT_SECONDS = 300;
 const MAX_TTL_MINUTES = 240;
