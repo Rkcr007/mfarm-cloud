@@ -1251,13 +1251,33 @@ document.addEventListener('click', (e) => {
 
 /* ---------------------------------------------------------------------------- derived state */
 
-/** The session this org is holding that we can act through, or null. */
+/**
+ * WAS THIS SESSION OPENED BY THE PERSON SIGNED IN? (#355)
+ *
+ * "Your session" used to mean every live session in the ORG, so with a colleague, a CI suite or an
+ * AI run holding a device the sidebar called it yours and the palette offered to release it. The
+ * decision on #355: YOURS MEANS YOU OPENED IT. A session an API key opened (CI, an AI run's own key)
+ * has no person and is nobody's here; it stays on Fleet → Live, which lists everything.
+ *
+ * By id where the API sends one (`holderId`), by email otherwise; never by "it is in my org".
+ */
+export function isMine(s) {
+  const me = state.me?.user;
+  if (!s || !me) return false;
+  if (s.holderId !== undefined && s.holderId !== null) return s.holderId === me.id;
+  return Boolean(s.holder && me.email && s.holder === me.email);
+}
+
+const isLiveHeld = (s) => LIVE_SESSION_STATES.has(s.state) && s.deviceId;
+const endsFirst = (a, b) => (a.expiresAt ? Date.parse(a.expiresAt) : Infinity) - (b.expiresAt ? Date.parse(b.expiresAt) : Infinity);
+
+/** The session YOU are holding that we can act through, or null. */
 function heldSession() {
-  return state.sessions.find((s) => LIVE_SESSION_STATES.has(s.state) && s.deviceId) || null;
+  return state.sessions.find((s) => isLiveHeld(s) && isMine(s)) || null;
 }
 
 /**
- * EVERY SESSION THIS ORG IS HOLDING, the lease that ends first leading (#338).
+ * EVERY SESSION YOU ARE HOLDING, the lease that ends first leading (#338, #355).
  *
  * `heldSession` returns one, and the header, the sidebar card, the Fleet rows and the palette were
  * all drawn from it. With two devices held, the older one appeared nowhere outside Fleet → Live, and
@@ -1265,9 +1285,15 @@ function heldSession() {
  * what you hold reads this; `heldSession` stays for the actions that need one device to act on.
  */
 export function heldSessions() {
-  const ends = (s) => (s.expiresAt ? Date.parse(s.expiresAt) : Infinity);
-  return state.sessions.filter((s) => LIVE_SESSION_STATES.has(s.state) && s.deviceId)
-    .sort((a, b) => ends(a) - ends(b));
+  return state.sessions.filter((s) => isLiveHeld(s) && isMine(s)).sort(endsFirst);
+}
+
+/**
+ * Every live session in the ORG that somebody else holds: a colleague's, a CI run's, an AI run's.
+ * Read only by the palette's admin entries, which say whose each one is and ask before acting.
+ */
+export function othersHeldSessions() {
+  return state.sessions.filter((s) => isLiveHeld(s) && !isMine(s)).sort(endsFirst);
 }
 
 const deviceById = (id) => state.devices.find((d) => d.id === id) || null;
@@ -2842,9 +2868,14 @@ export function releaseStory(d) {
 function askRelease(sess) {
   const name = deviceLabel(sess);
   const story = releaseStory(sess?.deviceId ? deviceById(sess.deviceId) : null);
+  // Somebody else's session is said in the title and the lead, not left to a label they may not
+  // have read: whatever they had on it goes with the reset (#355).
+  const theirs = sess && !isMine(sess) ? (holderOf(sess) || 'an API key') : null;
   confirmDialog({
-    title: `Release ${name}?`,
-    lead: story.lead,
+    title: theirs ? `Release ${name}? It is held by ${theirs}, not you` : `Release ${name}?`,
+    lead: theirs
+      ? `This session is not yours. Releasing it ends ${theirs}'s session and they lose what is on the device. ${story.lead}`
+      : story.lead,
     removes: story.removes,
     keeps: story.keeps,
     confirm: 'Release & reset',
@@ -12297,6 +12328,23 @@ export function commands() {
     list.unshift({ icon: 'sessions', label: 'Open your session cockpit', group: 'Go to', run: () => go(`#/sessions/${held.id}`) });
     list.push({ icon: 'power', label: 'Release your device', group: 'Do', run: () => askRelease(held) });
   }
+  /**
+   * SOMEBODY ELSE'S SESSIONS, for an owner or admin only, and said as such (#355).
+   *
+   * A member is never offered one: release from the palette acts on the sessions you opened. An
+   * admin may need to free a device a stuck CI run or an absent colleague holds, so they get one
+   * entry per session NAMING the holder and grouped apart, and the dialog asks again in words.
+   */
+  if (isOrgAdmin()) {
+    for (const x of othersHeldSessions()) {
+      const who = holderOf(x) || 'an API key';
+      list.push({
+        icon: 'power', label: `Release ${deviceLabel(x)}, held by ${who}`,
+        note: 'Organisation-wide · admins only', group: 'Organisation (admin)',
+        run: () => askRelease(x),
+      });
+    }
+  }
   // Offered only where they would work. A palette entry for a capability the device lacks is the
   // same lie as a button for one.
   if (state.route.name === 'cockpit' && state.live) {
@@ -12383,7 +12431,8 @@ function paletteMatches() {
  * Destinations first, because they are the safe half — an accidental Enter navigates rather than
  * allocating hardware.
  */
-const PALETTE_GROUPS = ['Go to', 'Do'];
+// The third is somebody else's sessions, offered to an owner or admin and kept apart from yours (#355).
+const PALETTE_GROUPS = ['Go to', 'Do', 'Organisation (admin)'];
 
 function renderPalette() {
   const items = paletteMatches();
