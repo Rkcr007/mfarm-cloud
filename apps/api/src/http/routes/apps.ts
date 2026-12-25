@@ -482,6 +482,9 @@ export async function appRoutes(app: FastifyInstance) {
         const only = missing.length === 1 ? missing[0] : null;
         throw conflict('capability_missing', only === 'location'
           ? 'The device on this session cannot take a location: it does not declare `location`.'
+          : only === 'network-capture'
+            ? 'The device on this session cannot record its network: it does not declare `network-capture`. '
+              + 'Only a virtual device on a host that can issue the capture CA can.'
           : only === 'network-shaping'
             ? 'The device on this session cannot have its network shaped: it does not declare `network-shaping`. '
               + 'Only a virtual device whose host can run `tc` can.'
@@ -495,7 +498,10 @@ export async function appRoutes(app: FastifyInstance) {
     return reply.code(202).send({
       action: actionJson(action),
       message: `Queued: ${describeDeviceSettings(settings)}. The worker applies it on its next heartbeat, `
-        + 'and it is undone when the session ends.',
+        + 'and it is undone when the session ends.'
+        // Said up front, because it is the one setting that disturbs the app under test (ADR-0079).
+        + (settings.captureNetwork ? ' Starting a network log restarts the device\'s apps, so start it before your test opens one; '
+          + 'the HAR is kept with the session\'s evidence when it ends.' : ''),
     });
   });
 

@@ -32,7 +32,7 @@ import { sendBlob } from '../blobRange.ts';
  */
 
 /** What a worker may declare. Anything else is refused rather than stored under a made-up kind. */
-const KINDS = new Set(['logcat', 'screenshot', 'video']);
+const KINDS = new Set(['logcat', 'screenshot', 'video', 'har']);
 
 const CONTENT_TYPE: Record<string, string> = {
   logcat: 'text/plain; charset=utf-8',
@@ -41,10 +41,12 @@ const CONTENT_TYPE: Record<string, string> = {
   // mean a transcode on the device host — the CPU this whole design exists to protect.
   // docs/VIDEO_EVIDENCE.md §4 has the tradeoff against MP4/H.264 written out.
   video: 'video/webm',
+  // HAR 1.2 is JSON (ADR-0079). Served as JSON so a browser downloads it and a HAR viewer opens it.
+  har: 'application/json; charset=utf-8',
 };
 
 /** File extension per kind, for the name a browser sees on a download. */
-const EXTENSION: Record<string, string> = { screenshot: '.png', video: '.webm', logcat: '.txt' };
+const EXTENSION: Record<string, string> = { screenshot: '.png', video: '.webm', logcat: '.txt', har: '.har' };
 
 interface ArtifactRow {
   id: string;

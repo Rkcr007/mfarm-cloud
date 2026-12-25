@@ -361,6 +361,19 @@ export interface DeviceControl {
   networkLeft?(): Promise<string | null>;
 
   /**
+   * Record the device's HTTP(S) traffic for the rest of the session (ADR-0079): an on-host proxy
+   * and a capture CA trusted by the guest. Declared as `network-capture` only alongside `takeHar`
+   * and `captureLeft`.
+   */
+  startCapture?(): Promise<void>;
+
+  /** The HAR, redacted, or null if this session never recorded. Read at release, before the reset. */
+  takeHar?(): Promise<Buffer | null>;
+
+  /** After a reset: a sentence if the capture proxy or the CA is still in force, else null. */
+  captureLeft?(): Promise<string | null>;
+
+  /**
    * The address on THIS host that THIS device can reach it on — where `DeviceProxy` must listen.
    *
    * ASKED, NOT COMPUTED. On Cuttlefish every guest sits on its own /30 with the host at the other

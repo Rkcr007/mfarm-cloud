@@ -352,6 +352,11 @@ device's interfaces, and a phone's Wi-Fi or cellular link never crosses the host
 declare `network-shaping`, so the API refuses a shape on one by that name. Throttle at the network
 the phone is on (a shaped Wi-Fi access point) if you need it.
 
+**A phone's network cannot be recorded as a HAR (ADR-0079).** Recording needs root in the guest to
+install the capture CA as a system CA, and a retail phone gives none. A user-installed CA is not
+trusted by an app that targets Android 7 or later unless the app opts in. A phone does not declare
+`network-capture`, so the API refuses a capture on one by that name.
+
 ## 6a. Play Protect will refuse your APK, and what to do about it
 
 On a stock Android phone **every `adb install` is refused**. Play Protect vets APKs pushed over USB

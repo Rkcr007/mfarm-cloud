@@ -1016,6 +1016,42 @@ describe('a network shape set mid-session', () => {
   });
 });
 
+/** ADR-0079: a network log started mid-session, through the same route and the same action. */
+describe('a network log started mid-session', () => {
+  const set = (sessionId: string, payload: unknown) => app.inject({
+    method: 'POST', url: `/v1/sessions/${sessionId}/device-settings`, headers: auth(keyA), payload: payload as object,
+  });
+
+  test('it reaches the worker, and the answer warns that the apps restart', async () => {
+    await clearFleet();
+    const recorder = await seedDevice(hostA, ['screen-stream', 'snapshot-reset', 'app-install', 'network-capture']);
+    const { sessionId } = await liveSession(keyA, recorder);
+    const res = await set(sessionId, { captureNetwork: true });
+    assert.equal(res.statusCode, 202, res.body);
+    assert.match(res.json().message, /network log \(HAR\)/);
+    assert.match(res.json().message, /restarts the device's apps/);
+    const beat = await app.inject({ method: 'POST', url: '/v1/workers/heartbeat', headers: auth(workerA) });
+    const offered = (beat.json().actions as Array<Record<string, unknown>>).filter((a) => a.kind === 'settings');
+    assert.deepEqual(offered[0]!.settings, { captureNetwork: true });
+    await withSystem(async (c) => {
+      await c.query('DELETE FROM app_actions WHERE device_id = $1', [recorder]);
+      await c.query('DELETE FROM sessions WHERE device_id = $1', [recorder]);
+      await c.query('DELETE FROM devices WHERE id = $1', [recorder]);
+    });
+  });
+
+  test('a device that cannot record is refused by that name; false is not a way to stop one', async () => {
+    await clearFleet();
+    const { sessionId } = await liveSession(keyA, deviceA);
+    const res = await set(sessionId, { captureNetwork: true });
+    assert.equal(res.statusCode, 409, res.body);
+    assert.match(res.json().error.message, /cannot record its network: it does not declare `network-capture`/);
+    const off = await set(sessionId, { captureNetwork: false });
+    assert.equal(off.statusCode, 400);
+    assert.match(off.json().error.message, /captureNetwork/);
+  });
+});
+
 /**
  * AN APP HAS A NAME, NOT A PACKAGE ID.
  *

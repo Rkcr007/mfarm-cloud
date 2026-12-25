@@ -1242,7 +1242,7 @@ export class Agent {
    */
   private async settingsAfterReset(backend: DeviceBackend): Promise<string | null> {
     const control = backend.control;
-    if (!control.settingsLeft && !control.locationLeft && !control.networkLeft) return null;
+    if (!control.settingsLeft && !control.locationLeft && !control.networkLeft && !control.captureLeft) return null;
     const name = control.info.localId;
     const apps = [...(this.localeApps.get(name) ?? [])];
     // ADR-0077, ADR-0078: a location or a network shape set by a session is part of what a reset
@@ -1252,6 +1252,7 @@ export class Agent {
         control.settingsLeft ? await control.settingsLeft(apps) : null,
         control.locationLeft ? await control.locationLeft() : null,
         control.networkLeft ? await control.networkLeft() : null,
+        control.captureLeft ? await control.captureLeft() : null,
       ].filter(Boolean);
       return parts.length ? parts.join('; ') : null;
     };
@@ -1378,6 +1379,17 @@ export class Agent {
       }
     }
 
+    // The network log, beside the logcat (ADR-0079). Redacted on the host by `har.ts`; uploaded
+    // only for a session that asked to record one.
+    if (control.takeHar) {
+      try {
+        const har = await control.takeHar();
+        if (har) await this.uploadArtifact(sessionId, deviceId, 'har', har, `${name}.har`);
+      } catch (e) {
+        console.warn(`[agent] network log for ${name} failed: ${(e as Error).message}`);
+      }
+    }
+
     if (control.dumpLogcat) {
       try {
         const log = await control.dumpLogcat();
@@ -1406,7 +1418,7 @@ export class Agent {
   }
 
   private async uploadArtifact(
-    sessionId: string, deviceId: string, kind: 'logcat' | 'screenshot' | 'video',
+    sessionId: string, deviceId: string, kind: 'logcat' | 'screenshot' | 'video' | 'har',
     bytes: Buffer, filename: string, context?: Record<string, unknown>,
   ): Promise<string | null> {
     // An unregistered agent has no token to present. Refusing here keeps the failure inside
@@ -1634,13 +1646,14 @@ export class Agent {
     };
 
     // A recovered device is held to the same proof as a released one (ADR-0064 §5).
-    if (control.settingsLeft || control.locationLeft || control.networkLeft) {
+    if (control.settingsLeft || control.locationLeft || control.networkLeft || control.captureLeft) {
       let left: string | null;
       try {
         const parts = [
           control.settingsLeft ? await control.settingsLeft([...(this.localeApps.get(name) ?? [])]) : null,
           control.locationLeft ? await control.locationLeft() : null,
           control.networkLeft ? await control.networkLeft() : null,
+          control.captureLeft ? await control.captureLeft() : null,
         ].filter(Boolean);
         left = parts.length ? parts.join('; ') : null;
       } catch (e) {
@@ -1772,7 +1785,15 @@ export class Agent {
       if (!r.settings) throw new Error('the control plane offered device settings with nothing to set');
       // A location rides the same action and its own pair of methods (ADR-0077): a phone can take
       // one without being able to take a font, so the two are checked apart.
-      const { location, network, ...rest } = r.settings;
+      const { location, network, captureNetwork, ...rest } = r.settings;
+      // A network log (ADR-0079): FIRST, because starting it restarts the device's apps, and
+      // anything set up after it should not be undone by that.
+      if (captureNetwork) {
+        if (!control.startCapture || !control.takeHar || !control.captureLeft) {
+          throw new Error(`${control.info.localId} cannot record its network: its reset is not proven to undo the capture.`);
+        }
+        await control.startCapture();
+      }
       // The network the same way (ADR-0078): shaped on the host, removed by every reset.
       if (network) {
         if (!control.setNetwork || !control.networkLeft) {

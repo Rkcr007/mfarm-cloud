@@ -2570,3 +2570,72 @@ describe('a network shape is proven undone by the reset', () => {
     await agent.shutdown();
   });
 });
+
+/** ADR-0079: a network log is held to the same proof, and its HAR is kept with the evidence. */
+class CapturingDevice extends FakeDevice {
+  capLeft: Array<string | null> = [];
+  har: Buffer | null = null;
+  async startCapture() { this.calls.push('capture'); this.har = Buffer.from('{"log":{"version":"1.2","entries":[]}}'); }
+  async takeHar() { this.calls.push('har'); return this.har; }
+  async captureLeft() { this.calls.push('capture-read-back'); return this.capLeft.shift() ?? null; }
+  async setNetwork() { this.calls.push('network'); }
+  async networkLeft() { return null; }
+}
+
+describe('a network log is proven undone by the reset, and its HAR is uploaded at release', () => {
+  type Act = (b: DeviceBackend, r: Record<string, unknown>) => Promise<void>;
+  const perform = (agent: Agent): Act => (agent as unknown as { performAction: Act }).performAction.bind(agent);
+
+  test('the capture starts BEFORE anything else in the same request: it restarts the apps', async () => {
+    const control = new CapturingDevice('cap-1');
+    const b: DeviceBackend & { control: CapturingDevice } = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `cap1-${randomUUID().slice(0, 8)}`);
+    await perform(agent)(b, { kind: 'settings', settings: { network: { name: '3g', downKbps: 1600, upKbps: 750, latencyMs: 150, jitterMs: 20, lossPercent: 0 }, captureNetwork: true } });
+    assert.deepEqual(control.calls, ['capture', 'network']);
+  });
+
+  test('a device that cannot prove the capture undone refuses to record', async () => {
+    const control = new FakeDevice('cap-2');
+    const b: DeviceBackend = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `cap2-${randomUUID().slice(0, 8)}`);
+    await assert.rejects(() => perform(agent)(b, { kind: 'settings', settings: { captureNetwork: true } }),
+      /cannot record its network: its reset is not proven to undo the capture/);
+  });
+
+  test('the HAR is uploaded as kind har at release; a session that never recorded uploads none', async () => {
+    const control = new CapturingDevice('cap-3');
+    const b: DeviceBackend & { control: CapturingDevice } = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `cap3-${randomUUID().slice(0, 8)}`);
+    const sent: Array<{ kind: string; file: string; bytes: number }> = [];
+    (agent as unknown as { uploadArtifact: (...a: unknown[]) => Promise<void> }).uploadArtifact =
+      async (_s: unknown, _d: unknown, kind: unknown, body: unknown, file: unknown) => {
+        sent.push({ kind: kind as string, file: file as string, bytes: (body as Buffer).length });
+      };
+    const capture = (agent as unknown as { captureArtifacts: (b: DeviceBackend, d: string, s: string) => Promise<void> })
+      .captureArtifacts.bind(agent);
+    await capture(b, randomUUID(), randomUUID());
+    assert.deepEqual(sent.filter((x) => x.kind === 'har'), [], 'nothing recorded, nothing uploaded');
+    await control.startCapture();
+    await capture(b, randomUUID(), randomUUID());
+    assert.deepEqual(sent.filter((x) => x.kind === 'har').map((x) => x.file), ['cap-3.har']);
+  });
+
+  test('a CA that survives two resets quarantines the device and says so', async () => {
+    const control = new CapturingDevice('cap-4');
+    const b: DeviceBackend & { control: CapturingDevice } = { control, media: fakeBackend().media };
+    control.capLeft = ['the MFARM capture CA is still trusted', 'the MFARM capture CA is still trusted'];
+    const agent = makeAgent([b], `cap4-${randomUUID().slice(0, 8)}`);
+    const registered = await agent.start();
+    const deviceId = await withSystem(async (c) => (await c.query(
+      `INSERT INTO devices (host_id, region, platform, tier, model, os_version, state, fence, local_id)
+       VALUES ($1,$2,'android','cuttlefish','fake','15','CLEANING',1,$3) RETURNING id`,
+      [registered.hostId, REGION, `cap-dev-${randomUUID().slice(0, 8)}`])).rows[0].id as string);
+    await agent.resetAndRelease(b, deviceId, 1);
+    assert.deepEqual(control.calls.filter((c) => c !== 'har'), ['reset', 'capture-read-back', 'reset', 'capture-read-back']);
+    const d = await withSystem(async (c) =>
+      (await c.query('SELECT state::text, quarantine_reason FROM devices WHERE id = $1', [deviceId])).rows[0]);
+    assert.equal(d.state, 'QUARANTINED');
+    assert.match(d.quarantine_reason, /capture CA is still trusted/);
+    await agent.shutdown();
+  });
+});

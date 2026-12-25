@@ -1,10 +1,15 @@
 import { abiBridgeOf, nativeAbisOf } from '../abi.ts';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { readdir, rm, stat } from 'node:fs/promises';
+import { readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Capability, DeviceLocation, DeviceSettings, NetworkProfile } from '@mfarm/protocol';
 import { applyShape, canShape, clearShape, presentTaps, shapeLeft, type PrivExec } from '../netshape.ts';
+import { MitmCa } from '../mitm-ca.ts';
+import { CaptureProxy } from '../capture-proxy.ts';
+import { HarRecorder } from '../har.ts';
+import { caInstallScript, caPresentArgs, GUEST_CA_PUSH, GUEST_CA_SCRIPT } from '../guest-ca.ts';
 
 /**
  * Where a Cuttlefish guest is before anyone sets it: the fix its GNSS proxy reports at boot, read
@@ -61,6 +66,15 @@ export interface CuttlefishOptions {
    * it at a fake; a host without passwordless sudo simply does not declare `network-shaping`.
    */
   sudoPath?: string;
+  /**
+   * Where the network-capture CA lives on this host (ADR-0079). One CA per host, made on first
+   * start; its key never leaves this directory. Default `~/.mfarm/capture-ca`.
+   */
+  captureDir?: string;
+  /** The `openssl` that issues it. A host without one does not declare `network-capture`. */
+  opensslPath?: string;
+  /** How long a zygote restart may take before capture gives up. Tests shorten it. */
+  zygoteRestartTimeoutMs?: number;
   /** Holds both the host tools (`bin/`) and the device images. cvd needs it named explicitly. */
   imageDir: string;
   /**
@@ -434,6 +448,7 @@ export class CuttlefishDevice implements DeviceControl {
     await this.refreshProxyCapability();
     await this.refreshLocationCapability();
     await this.refreshNetworkCapability();
+    await this.refreshCaptureCapability();
 
     // In powerwash mode there is nothing to take and nothing to be stale: the reset is a first-boot
     // restore, so the whole snapshot apparatus below is skipped rather than kept warm for a path
@@ -817,6 +832,7 @@ export class CuttlefishDevice implements DeviceControl {
    * of the snapshot, and passing them again is a good way to get a confusing failure.
    */
   async resetToSnapshot(): Promise<void> {
+    await this.beforeReset();
     if (this.opts.resetMode === 'powerwash') await this.powerwash();
     else {
       const path = this.snapshotPath();
@@ -829,6 +845,15 @@ export class CuttlefishDevice implements DeviceControl {
     await this.restoreLocation();
     // The same for a network shape (ADR-0078): it is on the host's taps, which no guest reset touches.
     await this.clearNetwork();
+  }
+
+  /**
+   * The capture proxy is a host process and the CA a guest mount (ADR-0079). The proxy is stopped
+   * and the guest's proxy setting cleared BEFORE the reset; the reset (a reboot either way) drops
+   * the CA's mounts, and `captureLeft` reads that back.
+   */
+  private async beforeReset(): Promise<void> {
+    await this.stopCapture();
   }
 
   /**
@@ -1161,6 +1186,123 @@ export class CuttlefishDevice implements DeviceControl {
   async networkLeft(): Promise<string | null> {
     if (!this.taps.length) return null;
     return shapeLeft(this.priv, this.taps);
+  }
+
+  /* ------------------------------------------------------------------ network capture (ADR-0079) */
+
+  private ca?: MitmCa;
+  private caName?: string;
+  private capture?: { proxy: CaptureProxy; recorder: HarRecorder; address: string };
+
+  /**
+   * Declared only where every piece is proven: the guest gives root (`su`, a userdebug image), the
+   * host can issue the CA (`openssl`), and the device has an address it can reach this host on.
+   */
+  private async refreshCaptureCapability(): Promise<void> {
+    let ok = false;
+    try {
+      const id = await this.shell(['su', '0', 'id']);
+      if (/uid=0\b/.test(id) && await this.proxyHost()) {
+        this.ca ??= new MitmCa(this.opts.captureDir ?? join(homedir(), '.mfarm', 'capture-ca'), this.opts.opensslPath);
+        this.caName = (await this.ca.ensure()).androidName;
+        ok = true;
+      }
+    } catch (e) {
+      console.warn(`[cuttlefish] ${this.info.localId}: network capture unavailable: ${(e as Error).message}`);
+    }
+    const listed = this.info.capabilities.includes('network-capture');
+    if (ok && !listed) this.info.capabilities = [...this.info.capabilities, 'network-capture'];
+    if (!ok && listed) this.info.capabilities = this.info.capabilities.filter((c) => c !== 'network-capture');
+  }
+
+  /**
+   * Start recording this device's HTTP(S) traffic for the rest of the session. The order matters:
+   * the listener first, then the CA and the zygote restart (which kills every app, so this runs
+   * before the automation session), and the proxy setting last, so the guest is never pointed at
+   * something that is not listening.
+   */
+  async startCapture(): Promise<void> {
+    if (this.capture) return;
+    if (!this.ca || !this.caName) throw new Error(`${this.info.localId} cannot record its network: no capture CA on this host`);
+    const current = (await this.shell(['settings', 'get', 'global', 'http_proxy'])).trim();
+    if (current && current !== 'null' && current !== ':0') {
+      throw new Error(`${this.info.localId} is already pointed at a proxy (${current}), most likely a staging tunnel; `
+        + 'a network log cannot share it yet');
+    }
+    const host = await this.proxyHost();
+    if (!host) throw new Error(`${this.info.localId} has no address it can reach this host on`);
+    const recorder = new HarRecorder();
+    const proxy = new CaptureProxy({ host, ca: this.ca, recorder });
+    const addr = await proxy.start();
+    try {
+      const files = await this.ca.ensure();
+      const local = join(tmpdir(), `mfarm-capture-${this.info.localId}`);
+      await writeFile(`${local}.pem`, files.certPem);
+      await writeFile(`${local}.sh`, caInstallScript(files.androidName));
+      await run('adb', ['-s', this.adbSerial, 'push', `${local}.pem`, GUEST_CA_PUSH], process.cwd(), 30_000);
+      await run('adb', ['-s', this.adbSerial, 'push', `${local}.sh`, GUEST_CA_SCRIPT], process.cwd(), 30_000);
+      await this.shell(['su', '0', 'sh', GUEST_CA_SCRIPT]);
+      await this.restartZygote();
+      await this.setHttpProxy(`${addr.host}:${addr.port}`);
+      this.capture = { proxy, recorder, address: `${addr.host}:${addr.port}` };
+      console.log(`[cuttlefish] ${this.info.localId}: recording its network through ${this.capture.address}`);
+    } catch (e) {
+      await this.setHttpProxy(null).catch(() => {});
+      await proxy.stop().catch(() => {});
+      throw e;
+    }
+  }
+
+  /**
+   * ZYGOTE KEEPS THE SYSTEM CA STORE IT LOADED AT BOOT (measured on the lab, Android 17), so a CA
+   * mounted afterwards is trusted only by apps forked from a zygote started afterwards. Done before
+   * the automation session; the live view and adb survive it, every app does not.
+   */
+  private async restartZygote(): Promise<void> {
+    const started = Date.now();
+    await this.shell(['su', '0', 'setprop', 'ctl.restart', 'zygote']);
+    const deadline = started + (this.opts.zygoteRestartTimeoutMs ?? 120_000);
+    await sleep(2_000);
+    while (Date.now() < deadline) {
+      const up = await this.shell(['pm', 'path', 'android']).then((o) => o.includes('package:'), () => false);
+      if (up) {
+        console.log(`[cuttlefish] ${this.info.localId}: zygote restarted in ${Date.now() - started} ms`);
+        return;
+      }
+      await sleep(1_000);
+    }
+    throw new Error(`${this.info.localId}: the framework did not come back after a zygote restart`);
+  }
+
+  /** The session's HAR so far, or null if it never recorded. Called at release, before the reset. */
+  async takeHar(): Promise<Buffer | null> {
+    if (!this.capture) return null;
+    return Buffer.from(JSON.stringify(this.capture.recorder.toHar(), null, 1), 'utf8');
+  }
+
+  /** Never throws: a reset must finish, and `captureLeft` is what says whether this worked. */
+  private async stopCapture(): Promise<void> {
+    const c = this.capture;
+    if (!c) return;
+    this.capture = undefined;
+    await this.setHttpProxy(null).catch((e: unknown) => {
+      console.warn(`[cuttlefish] ${this.info.localId}: could not clear the capture proxy setting: ${(e as Error).message}`);
+    });
+    await c.proxy.stop().catch(() => {});
+  }
+
+  async captureLeft(): Promise<string | null> {
+    if (!this.caName) return null;
+    const left: string[] = [];
+    if (this.capture) left.push(`its capture proxy is still running at ${this.capture.address}`);
+    let present: string;
+    try {
+      present = await this.shell([...caPresentArgs(this.caName), '||', 'echo', 'ABSENT']);
+    } catch (e) {
+      return `whether the MFARM capture CA is still trusted could not be read: ${(e as Error).message}`;
+    }
+    if (!/ABSENT/.test(present)) left.push('the MFARM capture CA is still trusted');
+    return left.length ? left.join('; ') : null;
   }
 
   /** One `adb shell` command, argv only (ADR-0064 §5's settings). */

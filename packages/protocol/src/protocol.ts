@@ -47,7 +47,9 @@ export const CAPABILITIES = [
   'logcat',
   'screenshot',       // a single frame on demand, out of band from the media stream
   'ui-hierarchy',        // the on-screen view tree on demand, for building selectors
-  'network-capture',     // per-session proxy: isolation + record/replay + waterfall (v2 decision 9)
+  'network-capture',     // the worker can record the device's HTTP(S) traffic as a HAR through an
+                         // on-host proxy and a capture CA it installs, AND remove both at reset
+                         // (ADR-0079). Reserved since v2 decision 9; first declared by it.
   'network-proxy',       // this device's HTTP traffic can be pointed at a proxy on its own host,
                          // which is the first hop of ADR-0037's path to the customer's network.
                          // DECLARED, NOT ASSUMED: ADR-0037 reasoned that `mfarm:tunnel` narrows
@@ -1143,6 +1145,12 @@ export interface DeviceSettings {
    * device's own interfaces, so the guest cannot tell it from a slow network. Cleared at release.
    */
   network?: NetworkProfile;
+  /**
+   * Record the session's HTTP(S) traffic as a HAR (ADR-0079): the device is pointed at an on-host
+   * proxy and trusts an MFARM capture CA until the session ends. Only `true`: capture stays on until
+   * release, which is when the HAR is uploaded beside the logcat.
+   */
+  captureNetwork?: true;
 }
 
 /**
@@ -1244,7 +1252,7 @@ export function parseDeviceLocation(v: unknown): { location: DeviceLocation } | 
 }
 
 const LOCALE_RE = /^[a-z]{2,3}(-[A-Z][a-z]{3})?(-(?:[A-Z]{2}|\d{3}))?$/;
-const SETTING_KEYS = new Set(['fontScale', 'theme', 'highContrast', 'locale', 'screen', 'location', 'network']);
+const SETTING_KEYS = new Set(['fontScale', 'theme', 'highContrast', 'locale', 'screen', 'location', 'network', 'captureNetwork']);
 
 /**
  * Settings as asked for, or why they cannot be. Strict, because a setting the worker silently
@@ -1291,6 +1299,10 @@ export function parseDeviceSettings(v: unknown): { settings: DeviceSettings } | 
     if ('error' in net) return { error: net.error };
     out.network = net.network;
   }
+  if (o.captureNetwork !== undefined) {
+    if (o.captureNetwork !== true) return { error: 'captureNetwork can only be true: once on, it stays on until the session ends, when the HAR is kept' };
+    out.captureNetwork = true;
+  }
   if (!Object.keys(out).length) return { error: 'names no setting' };
   return { settings: out };
 }
@@ -1301,11 +1313,12 @@ export function parseDeviceSettings(v: unknown): { settings: DeviceSettings } | 
  * else needs `device-settings`, which a phone cannot have.
  */
 export function settingsCapabilities(s: DeviceSettings): Capability[] {
-  const { location, network, ...rest } = s;
+  const { location, network, captureNetwork, ...rest } = s;
   return [
     ...(Object.keys(rest).length ? ['device-settings' as const] : []),
     ...(location ? ['location' as const] : []),
     ...(network ? ['network-shaping' as const] : []),
+    ...(captureNetwork ? ['network-capture' as const] : []),
   ];
 }
 
@@ -1319,6 +1332,7 @@ export function describeDeviceSettings(s: DeviceSettings): string {
   if (s.screen) parts.push(`screen ${s.screen.width}\u00d7${s.screen.height} at ${s.screen.density} dpi`);
   if (s.location) parts.push(`location ${s.location.latitude}, ${s.location.longitude}`);
   if (s.network) parts.push(describeNetwork(s.network));
+  if (s.captureNetwork) parts.push('network log (HAR)');
   return parts.join(', ');
 }
 

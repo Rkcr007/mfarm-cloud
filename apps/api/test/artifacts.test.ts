@@ -377,6 +377,19 @@ describe('tenant read', () => {
     assert.equal(blob.rawPayload.length, png.length);
   });
 
+  test('a network log is stored as har and downloads as JSON a HAR viewer opens (ADR-0079)', async () => {
+    await clearFleet();
+    const sessionId = await liveSession(keyA, deviceA);
+    const har = JSON.stringify({ log: { version: '1.2', creator: { name: 'MFARM network capture', version: '1' }, entries: [] } });
+    const res = await upload(workerA, sessionId, deviceA, 'har', har, 'cf-1.har');
+    assert.equal(res.statusCode, 201, res.body);
+    assert.equal(res.json().artifact.kind, 'har');
+    const blob = await app.inject({ method: 'GET', url: `/v1/artifacts/${res.json().artifact.id}/blob`, headers: auth(keyA) });
+    assert.equal(blob.statusCode, 200);
+    assert.match(String(blob.headers['content-type']), /application\/json/);
+    assert.equal(JSON.parse(blob.body).log.version, '1.2');
+  });
+
   test('the org-wide feed is scoped to the caller', async () => {
     await clearFleet();
     const sessionId = await liveSession(keyA, deviceA);

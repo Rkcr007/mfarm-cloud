@@ -1543,3 +1543,108 @@ exit 0
       'the agent reads this after the reset and withholds the device (settingsAfterReset)');
   });
 });
+
+describe('a network log is recorded through the host, and every reset takes the proxy and the CA away', () => {
+  // The guest side of capture, modelled with state: the proxy setting, and whether the CA mount
+  // exists. A powerwash clears both, exactly as it does on the lab (a tmpfs mount does not survive
+  // a reboot). Everything this does not model falls through to the ordinary fake.
+  const GUEST = `#!/bin/sh
+printf '%s %s\\n' "adb" "$*" >> "$FAKE_LOG"
+st="$FAKE_DIR/guest"; mkdir -p "$st"
+args="$*"
+case "$args" in
+  *" shell su 0 id") echo "uid=0(root) gid=0(root)"; exit 0 ;;
+  *" shell ip route show table all") echo "default via 127.0.0.1 dev buried_eth0 table 1003 proto static"; exit 0 ;;
+  *" shell settings get global http_proxy") cat "$st/proxy" 2>/dev/null || echo null; exit 0 ;;
+  *" shell settings put global http_proxy "*) [ -f "$FAKE_DIR/proxy.stuck" ] && exit 1; printf '%s' "\${args##* }" > "$st/proxy"; exit 0 ;;
+  *" shell su 0 sh "*) [ -f "$FAKE_DIR/ca.refuse" ] && { echo "mount: Permission denied" >&2; exit 1; }; : > "$st/ca"; exit 0 ;;
+  *" shell su 0 ls "*) if [ -f "$st/ca" ]; then echo "/apex/com.android.conscrypt/cacerts/x.0"; else echo "ls: No such file or directory"; echo ABSENT; fi; exit 0 ;;
+  *" shell pm path android") echo "package:/system/framework/framework-res.apk"; exit 0 ;;
+esac
+FAKE_LOG=/dev/null exec "$FAKE_DIR/orig/adb" "$@"
+`;
+  const POWERWASH_CVD = `#!/bin/sh
+case "$*" in *powerwash*) rm -rf "$FAKE_DIR/guest" ;; esac
+exec "$FAKE_DIR/orig/cvd" "$@"
+`;
+  const capDevice = async () => {
+    await mkdir(join(dir, 'orig'), { recursive: true });
+    for (const tool of ['adb', 'cvd']) {
+      await writeFile(join(dir, 'orig', tool), FAKE);
+      await chmod(join(dir, 'orig', tool), 0o755);
+    }
+    await writeFile(join(bin, 'adb'), GUEST);
+    await writeFile(join(bin, 'cvd'), POWERWASH_CVD);
+    await answer('cvd', 'fleet', JSON.stringify({
+      groups: [{ group_name: 'cvd_1', instances: [{ adb_serial: '0.0.0.0:6520', status: 'Running', instance_dir: join(dir, 'h', 'cuttlefish', 'instances', 'cvd-1') }] }],
+    }));
+    await answer('cvd', 'create', 'group:cvd_1|instance(s):1');
+    return device({ resetMode: 'powerwash', captureDir: join(dir, 'ca'), zygoteRestartTimeoutMs: 5_000 });
+  };
+  const guest = (f: string) => readFile(join(dir, 'guest', f), 'utf8').catch(() => null);
+
+  test('declared where the guest gives root and the host can issue a CA; not on a phone-like guest', async () => {
+    const d = await capDevice();
+    await d.start();
+    assert.ok(d.info.capabilities.includes('network-capture'));
+    assert.equal(await d.captureLeft(), null, 'a fresh device is clean');
+  });
+
+  test('start points the guest at a listening proxy after the CA and the zygote restart; the HAR comes back', async () => {
+    const d = await capDevice();
+    await d.start();
+    await d.startCapture();
+    const proxy = await guest('proxy');
+    assert.match(proxy ?? '', /^127\.0\.0\.1:\d+$/);
+    const all = await calls();
+    const i = (s: string) => all.findIndex((c) => c.includes(s));
+    assert.ok(i('su 0 sh /data/local/tmp/mfarm-capture-ca.sh') >= 0, 'the CA script ran as root');
+    assert.ok(i('setprop ctl.restart zygote') > i('su 0 sh /data/local/tmp/mfarm-capture-ca.sh'), 'zygote after the CA');
+    assert.ok(i('settings put global http_proxy 127.0.0.1') > i('setprop ctl.restart zygote'), 'the proxy last');
+    // The proxy is a real listener: a plain request through it lands in the HAR.
+    const [host, port] = proxy!.split(':');
+    const { request } = await import('node:http');
+    await new Promise<void>((resolve) => {
+      const r = request({ host, port: Number(port), method: 'GET', path: 'http://127.0.0.1:9/nowhere' }, (res) => { res.resume(); res.on('end', resolve); });
+      r.on('error', () => resolve());
+      r.end();
+    });
+    const har = JSON.parse((await d.takeHar())!.toString('utf8'));
+    assert.equal(har.log.version, '1.2');
+    assert.ok(har.log.entries.some((e: { request: { url: string } }) => e.request.url === 'http://127.0.0.1:9/nowhere'));
+    assert.match((await d.captureLeft())!, /capture proxy is still running.*CA is still trusted/,
+      'a capture in force is not a clean device');
+    // A reset closes the listener, which would otherwise hold the test process open (hang guard #374).
+    await d.resetToSnapshot();
+  });
+
+  test('a reset takes the proxy setting, the listener and the CA away, and says so when it could not', async () => {
+    const d = await capDevice();
+    await d.start();
+    await d.startCapture();
+    await d.resetToSnapshot();
+    assert.equal(await d.captureLeft(), null);
+    assert.ok(!(await guest('proxy'))?.includes('127.0.0.1'), 'the guest is not pointed at the proxy any more');
+    assert.equal(await d.takeHar(), null, 'the next tenant cannot read the last one\'s log');
+
+    // A guest the reset did not wipe (the mount survived): the read-back is what catches it.
+    await d.startCapture();
+    await writeFile(join(bin, 'cvd'), `#!/bin/sh\nexec "$FAKE_DIR/orig/cvd" "$@"\n`);
+    await d.resetToSnapshot();
+    assert.match((await d.captureLeft())!, /the MFARM capture CA is still trusted/,
+      'the agent reads this after the reset and withholds the device (settingsAfterReset)');
+  });
+
+  test('refused when the device is already on a proxy (a staging tunnel), and a failed install leaves nothing on', async () => {
+    const d = await capDevice();
+    await d.start();
+    await mkdir(join(dir, 'guest'), { recursive: true });
+    await writeFile(join(dir, 'guest', 'proxy'), '192.168.97.1:40001');
+    await assert.rejects(d.startCapture(), /already pointed at a proxy \(192\.168\.97\.1:40001\)/);
+    await writeFile(join(dir, 'guest', 'proxy'), ':0');
+    await writeFile(join(dir, 'ca.refuse'), '');
+    await assert.rejects(d.startCapture(), /Permission denied/);
+    assert.equal(await guest('proxy'), ':0', 'never pointed at a proxy that is not recording');
+    assert.equal(await d.takeHar(), null);
+  });
+});

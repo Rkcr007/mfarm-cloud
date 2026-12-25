@@ -371,6 +371,13 @@ function interpret(
         + 'Leave both out: the device is reset before every session anyway.',
       );
     }
+    if (parsed.settings.captureNetwork && caps[`${MFARM_PREFIX}tunnel`] !== undefined) {
+      // One `http_proxy` per device: the tunnel's and the capture proxy cannot both be it yet.
+      throw invalidArgument(
+        `\`${MFARM_PREFIX}deviceSettings.captureNetwork\` and \`${MFARM_PREFIX}tunnel\` cannot be used together yet: `
+        + 'both need the device\'s one HTTP proxy setting (ADR-0079).',
+      );
+    }
     deviceSettings = parsed.settings;
   }
 

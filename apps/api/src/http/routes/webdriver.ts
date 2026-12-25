@@ -1128,6 +1128,7 @@ export async function webdriverRoutes(app: FastifyInstance) {
       needs.includes('device-settings') ? ' whose reset is proven to undo device settings (Cuttlefish in powerwash mode)' : '',
       needs.includes('location') ? `${needs.includes('device-settings') ? ' and' : ''} that can take a location` : '',
       needs.includes('network-shaping') ? `${needs.length > 1 ? ' and' : ''} whose network the host can shape` : '',
+      needs.includes('network-capture') ? `${needs.length > 1 ? ' and' : ''} whose network the host can record` : '',
     ].join('');
     return `${cls} ${build ? 'with an automation server that can install apps' : 'with an automation server'}${settings}`.trim();
   };
@@ -1223,6 +1224,12 @@ export async function webdriverRoutes(app: FastifyInstance) {
       throw sessionNotCreated(
         `The device on session ${sessionId} cannot take a location: it does not declare \`location\`.`,
         'no_location',
+      );
+    }
+    if (missing.includes('network-capture') && !missing.includes('device-settings')) {
+      throw sessionNotCreated(
+        `The device on session ${sessionId} cannot record its network: it does not declare \`network-capture\`.`,
+        'no_network_capture',
       );
     }
     if (missing.includes('network-shaping') && !missing.includes('device-settings')) {
