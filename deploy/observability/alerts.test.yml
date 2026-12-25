@@ -177,6 +177,55 @@ tests:
         exp_alerts: []
 
   # -------------------------------------------------------------------------------------------
+  # THE FILES (#393): their own receipt, their own pair of rules, and the dump rules stay quiet.
+  # -------------------------------------------------------------------------------------------
+  - interval: 1m
+    name: a file copy that stopped warns, and does not page as a database backup
+    input_series:
+      - series: 'mfarm_backup_files_offsite_age_seconds'
+        values: '7300+60x60'
+      - series: 'mfarm_backup_offsite_age_seconds'
+        values: '13+60x14 13+60x14 13+60x14 13+60x14'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MfarmFilesNotOffsite
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: MfarmFilesNotOffsite
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'Uploaded builds and session evidence have not been confirmed off this machine for 2h 21m 40s'
+              description: >-
+                The database backups are a separate check (MfarmBackupNotOffsite). This says the app store and the artifact store have not reached the bucket, so losing this disk would leave rows pointing at files that are gone. Check `docker compose -f deploy/docker-compose.prod.yml logs backup-offsite` for the `copying ... failed` line.
+      - eval_time: 20m
+        alertname: MfarmBackupNotOffsite
+        exp_alerts: []
+
+  - interval: 1m
+    name: files never copied say so after two hours, and only then
+    input_series:
+      - series: 'mfarm_backup_files_offsite_age_seconds'
+        values: '-1x180'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: MfarmFilesOffsiteUnconfirmed
+        exp_alerts: []
+      - eval_time: 150m
+        alertname: MfarmFilesOffsiteUnconfirmed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Uploaded builds and session evidence have never been confirmed off this machine
+              description: >-
+                There is no `.files-receipt` in BACKUP_DIR. Either the file copy has never succeeded (see the backup-offsite log, and check the app store and artifact volumes are mounted into it), or BACKUP_FILES is deliberately `none`; then silence this alert explicitly.
+      - eval_time: 150m
+        alertname: MfarmFilesNotOffsite
+        exp_alerts: []
+
+  # -------------------------------------------------------------------------------------------
   # A SILENT HOST — and the severity is the assertion that matters here.
   #
   # `mfarm-lab` is stopped between sessions on purpose, so this rule fires for long stretches during

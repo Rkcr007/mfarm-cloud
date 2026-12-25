@@ -6805,3 +6805,22 @@ when the feature is broken. See issues 37 and 38.
       billing API has no trial date). STATUS and RUNBOOK "When the free trial ends" say what stops.
       The decision (upgrade, budget) is the owner's.
 
+222. **A FARM CAN BE REBUILT WITHOUT ITS PROJECT: FILES, KEY AND DISK LEAVE THE MACHINE.** 2026-12-25.
+    ADR-0074, #393 (the repo half).
+    - `backup-offsite.sh`: `BACKUP_BUCKET` takes several `gs://` targets (each gets every upload and
+      its own size check; the receipt waits for all), and `BACKUP_FILES` (default: the app store and
+      the artifact store, mounted read-only) is copied incrementally with `gcloud storage rsync` to
+      `<target>/files/<name>/`, never deleting there, with its own receipt `.files-receipt`.
+    - API: `mfarm_backup_files_offsite_age_seconds`; alerts `MfarmFilesNotOffsite` and
+      `MfarmFilesOffsiteUnconfirmed` (warnings), with promtool tests and runbook entries.
+    - `deploy/escrow-secrets.sh`: every non-empty `deploy/secrets/*` into Secret Manager as
+      `mfarm-escrow-<name>`, a version only on change, read back, never printed; `--check`;
+      `--restore <dir>` (0600). `ESCROW_PROJECT` puts it in another project.
+    - `deploy/snapshot-schedule.sh`: `mfarm-cp-daily`, daily 21:30 UTC, 14 days, stored in `asia`,
+      attached to the boot disk; idempotent; `--check`.
+    - `restore-drill.sh`: `DRILL_FILES` (a sample, each file's sha256 against its own name) and
+      `DRILL_ESCROW=1` (restore and compare). Run locally against a scratch Postgres with a fake
+      gcloud: passed, and failed on a planted corrupt file.
+    - Tests: `backup-offsite` 13 → 22, `escrow-secrets` 8, `snapshot-schedule` 6, a metrics test.
+    - Nothing changes on the farm until the owner runs the hand-over steps: the deploy restarts only
+      the API, so the sidecar keeps its old definition until it is recreated.

@@ -107,13 +107,22 @@ services:
         condition: service_healthy
     environment:
       BACKUP_DIR: /backups
+      # One gs:// bucket, or several separated by spaces (#393): the project's own and one in another
+      # project or account, so losing this project does not lose every copy.
       BACKUP_BUCKET: ${BACKUP_BUCKET:?set BACKUP_BUCKET to gs://<bucket>, or to 'none' to accept single-disk backups}
+      # The uploads and the evidence, copied incrementally beside the dumps (#393), with their own
+      # receipt and alert. `none` opts out, out loud.
+      BACKUP_FILES: ${BACKUP_FILES:-appstore=/data/appstore artifacts=/data/artifacts}
       OFFSITE_INTERVAL_SECONDS: ${OFFSITE_INTERVAL_SECONDS:-900}   # 15m
     volumes:
       - ./backup-offsite.sh:/usr/local/bin/backup-offsite.sh:ro
-      # READ-WRITE, unlike the API's mount of the same directory: this writes the receipt whose
-      # mtime becomes `mfarm_backup_offsite_age_seconds`. It writes nothing else here.
+      # READ-WRITE, unlike the API's mount of the same directory: this writes the two receipts whose
+      # mtimes become `mfarm_backup_offsite_age_seconds` and `mfarm_backup_files_offsite_age_seconds`.
+      # It writes nothing else here.
       - ${BACKUP_HOST_DIR:-./backups}:/backups
+      # Read-only: the copy reads the API's volumes and can never change what the API serves.
+      - appstore:/data/appstore:ro
+      - artifacts:/data/artifacts:ro
     # Runs far more often than backups are taken (15m against 6h). It is cheap when there is nothing
     # new — one existence check per file — and the frequency is what keeps the receipt a live
     # heartbeat rather than a six-hourly one, so the staleness alert can mean something.
@@ -483,15 +492,12 @@ volumes:
     # this file.
     name: mfarm_pgdata
   appstore:
-    # Uploaded APKs, addressed by their sha256. NOT covered by the backup sidecar, and that is a
-    # decision rather than an oversight: the sidecar dumps Postgres, and putting hundreds of
-    # megabytes of build artifacts into a 6-hourly archive would trade a small, fast, verifiable
-    # backup for a large slow one. Losing this volume loses uploads, which are reproducible from CI;
-    # losing pgdata loses the fleet. `deploy/README.md` says so under Known gaps.
+    # Uploaded APKs, addressed by their sha256. Not in the 6-hourly dump, which would trade a small,
+    # fast, verifiable backup for a large slow one; since #393 (2026-12-25) `backup-offsite` copies
+    # it to the bucket INCREMENTALLY instead (`BACKUP_FILES`), so each build crosses once.
     name: mfarm_appstore
   artifacts:
-    # Session logcat and screenshots, addressed by sha256 like the app store. Also NOT backed up,
-    # and here that is barely a trade at all: an artifact is evidence about one run, it expires by
-    # design within a fortnight, and nothing downstream depends on it existing. The reaper deletes
-    # the row and the file together, so this volume does not grow without bound.
+    # Session logcat, screenshots and recordings, addressed by sha256 like the app store. Copied by
+    # `backup-offsite` the same way (#393). The reaper deletes old ones here; the bucket's lifecycle
+    # rule deletes them there, and the copy never deletes anything.
     name: mfarm_artifacts

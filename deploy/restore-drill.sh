@@ -4,6 +4,7 @@
 #   deploy/restore-drill.sh                       # against the dev stack in apps/api
 #   PG_CONTAINER=mfarm-postgres-1 deploy/restore-drill.sh
 #   DRILL_BUCKET=gs://mfarm-backups deploy/restore-drill.sh    # ...through the bucket and back
+#   DRILL_FILES=gs://mfarm-backups/files DRILL_ESCROW=1 ...    # ...and the files and the key (#393)
 #
 # "Untested backups are not backups" is easy to write in a plan and easy to leave there. This is the
 # test: it seeds a scratch database with known rows, backs it up with the REAL backup.sh, drops it,
@@ -158,4 +159,48 @@ GRANTED="$(psql_ --dbname="${SCRATCH_DB}_restored" -tAc \
     WHERE table_name = 'widgets' AND grantee = '${SCRATCH_ROLE}'")"
 [ "${GRANTED}" != "0" ] || fail "the app role's privileges did not survive — pg_restore ran with --no-privileges?"
 
-printf '\n\033[32mDRILL PASSED\033[0m  %s rows, checksum matches, RLS + policy + grants intact\n' "${GOT_ROWS}"
+EXTRA=""
+
+# ---------------------------------------------------------------- #393: the files come back
+#
+# A database restored without the uploads and evidence it points at is rows naming bytes that are
+# gone. Both stores are content-addressed (`<aa>/<sha256>`), so a file's NAME is its checksum: each
+# sampled file is downloaded and hashed, and must equal its own name. No manifest to trust.
+if [ -n "${DRILL_FILES:-}" ]; then
+  say "7  the files: a sample from ${DRILL_FILES}, each checked against its own name"
+  command -v gcloud >/dev/null 2>&1 || fail "DRILL_FILES is set but gcloud is not on PATH"
+  FILESTMP="$(mktemp -d)"
+  SAMPLE="$(gcloud storage ls --recursive "${DRILL_FILES}/**" 2>/dev/null \
+    | grep -E '/[0-9a-f]{64}$' | head -n "${DRILL_FILES_SAMPLE:-5}" || true)"
+  [ -n "${SAMPLE}" ] || fail "no content-addressed files under ${DRILL_FILES} — has backup-offsite copied BACKUP_FILES yet?"
+  n=0
+  for url in ${SAMPLE}; do
+    want="$(basename "${url}")"
+    gcloud storage cp "${url}" "${FILESTMP}/${want}" >/dev/null 2>&1 || fail "could not download ${url}"
+    got="$( (sha256sum "${FILESTMP}/${want}" 2>/dev/null || shasum -a 256 "${FILESTMP}/${want}") | awk '{print $1}')"
+    [ "${got}" = "${want}" ] || fail "${url} came back with sha256 ${got}"
+    n=$((n + 1))
+  done
+  rm -rf "${FILESTMP}"
+  echo "${n} file(s) came back intact"
+  EXTRA="${EXTRA}, ${n} files intact"
+fi
+
+# ---------------------------------------------------------------- #393: the key comes back
+#
+# The AI vault's key is derived from the session signing key (apps/api/src/ai/vault.ts). Restored
+# from escrow into a scratch directory, and, where this machine has its own copy, compared to it.
+if [ "${DRILL_ESCROW:-}" = 1 ]; then
+  say "8  the secrets: restored from escrow and compared with this machine's"
+  KEYTMP="$(mktemp -d)"
+  ./deploy/escrow-secrets.sh --restore "${KEYTMP}" || { rm -rf "${KEYTMP}"; fail "the escrow did not give the secrets back"; }
+  for f in "${KEYTMP}"/*; do
+    local_copy="deploy/secrets/$(basename "$f")"
+    [ -f "${local_copy}" ] || continue
+    cmp -s "$f" "${local_copy}" || { rm -rf "${KEYTMP}"; fail "$(basename "$f") in escrow differs from ${local_copy} — run deploy/escrow-secrets.sh"; }
+  done
+  rm -rf "${KEYTMP}"
+  EXTRA="${EXTRA}, secrets restored from escrow and identical"
+fi
+
+printf '\n\033[32mDRILL PASSED\033[0m  %s rows, checksum matches, RLS + policy + grants intact%s\n' "${GOT_ROWS}" "${EXTRA}"

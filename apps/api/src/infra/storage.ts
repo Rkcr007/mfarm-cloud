@@ -23,9 +23,15 @@ export interface BackupState {
   count: number;
   /** Seconds since the newest dump was confirmed to exist off this machine. */
   offsiteAgeSeconds: number;
+  /**
+   * Seconds since the uploads and the evidence (`BACKUP_FILES`) were last confirmed off this machine
+   * (#393). A receipt of its own, `.files-receipt`, so a failing file copy and a failing dump copy
+   * stay two alerts.
+   */
+  filesOffsiteAgeSeconds: number;
 }
 
-const UNAVAILABLE: BackupState = { ageSeconds: -1, count: 0, offsiteAgeSeconds: -1 };
+const UNAVAILABLE: BackupState = { ageSeconds: -1, count: 0, offsiteAgeSeconds: -1, filesOffsiteAgeSeconds: -1 };
 
 /**
  * Read the backup directory.
@@ -42,13 +48,15 @@ export async function backupState(): Promise<BackupState> {
     // imply an offsite failure it says nothing about.
     const receipt = await stat(join(dir, '.offsite-receipt')).catch(() => null);
     const offsiteAgeSeconds = receipt ? (Date.now() - receipt.mtimeMs) / 1000 : -1;
+    const filesReceipt = await stat(join(dir, '.files-receipt')).catch(() => null);
+    const filesOffsiteAgeSeconds = filesReceipt ? (Date.now() - filesReceipt.mtimeMs) / 1000 : -1;
 
     // `mfarm-*.dump` exactly. The dump is written as `.dump.partial`, verified with
     // `pg_restore --list` and only then renamed, so this suffix means a backup proven readable. The
     // companion `.globals.sql` is deliberately not counted: it is written first, and counting it
     // would make a run that died halfway through pg_dump look like a fresh, complete backup.
     const names = (await readdir(dir)).filter((n) => n.startsWith('mfarm-') && n.endsWith('.dump'));
-    if (!names.length) return { ageSeconds: -1, count: 0, offsiteAgeSeconds };
+    if (!names.length) return { ageSeconds: -1, count: 0, offsiteAgeSeconds, filesOffsiteAgeSeconds };
 
     let newest = 0;
     for (const n of names) {
@@ -59,6 +67,7 @@ export async function backupState(): Promise<BackupState> {
       ageSeconds: newest ? (Date.now() - newest) / 1000 : -1,
       count: names.length,
       offsiteAgeSeconds,
+      filesOffsiteAgeSeconds,
     };
   } catch {
     return { ...UNAVAILABLE };
