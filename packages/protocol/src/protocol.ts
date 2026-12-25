@@ -997,6 +997,14 @@ export function tunnelAllows(rules: TunnelAllowRule[], host: string, port: numbe
  */
 export type ProxyFrame =
   | { k: 'req'; method: string; url: string; headers: Record<string, string> }
+  /**
+   * A CONNECT: open a raw byte stream to `host:port` (ADR-0037, amended 2026-12-25). This is how an https:// target
+   * crosses an HTTP proxy. The client checks its allow rules, dials, and answers `res` 200 once the
+   * socket is open (or `err`); from then on `d` frames carry the stream's bytes in both directions
+   * and `end` is a half-close. TLS is end to end between the device and the customer's host: no hop
+   * in between sees plaintext or holds a certificate.
+   */
+  | { k: 'connect'; host: string; port: number }
   | { k: 'res'; status: number; headers: Record<string, string> }
   | { k: 'd'; b: string }
   | { k: 'end' }
@@ -1018,6 +1026,9 @@ export function isProxyFrame(v: unknown): v is ProxyFrame {
     case 'req':
       return typeof f.method === 'string' && typeof f.url === 'string'
         && typeof f.headers === 'object' && f.headers !== null;
+    case 'connect':
+      return typeof f.host === 'string' && f.host.length > 0 && f.host.length <= 255
+        && typeof f.port === 'number' && Number.isInteger(f.port) && f.port >= 1 && f.port <= 65535;
     case 'res':
       return typeof f.status === 'number' && Number.isInteger(f.status)
         && typeof f.headers === 'object' && f.headers !== null;

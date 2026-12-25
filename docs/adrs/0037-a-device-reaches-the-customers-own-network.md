@@ -92,7 +92,7 @@ own network; every dependency it has is one their security review has to read. I
 `WebSocket`, which is unflagged from 22 — a floor that is checked and named rather than discovered
 as `WebSocket is not defined` on somebody else's machine. The rest of the CLI still runs on 20.3.
 
-**`https://` targets are not proxied yet.** An HTTPS request through an HTTP proxy is a `CONNECT`
+**`https://` targets were not proxied at first** (closed by the 2026-12-25 amendment below). An HTTPS request through an HTTP proxy is a `CONNECT`
 expecting a raw byte tunnel, and the frame protocol carries a request and a response rather than a
 TLS stream. The proxy answers 405 with a sentence saying so, because accepting the CONNECT and then
 producing a socket that speaks nothing surfaces in an app as a certificate error and sends somebody
@@ -235,7 +235,39 @@ went from three of four to four of four. Both halves, in order, on real hardware
 
 ## What is still NOT verified
 
-**`https://` through the tunnel**, and it is unbuilt rather than untested — see the consequence
-above. Closing it means a byte-stream channel kind alongside the framed one.
+**`https://` through the tunnel on the real farm.** Built 2026-12-25 (amendment below) and tested
+end to end with a real TLS server; not yet watched from a device on the lab.
 
 **A handset's reachable host address**, which is why physical devices do not declare `network-proxy`.
+
+## Amendment, 2026-12-25 — `https://` crosses the tunnel as a CONNECT byte stream
+
+An HTTPS request through an HTTP proxy is a `CONNECT host:port`, and almost every staging environment
+is HTTPS, so the 405 above left the feature short of its main use. It is now carried, and the shape
+is the smallest one that fits what was already here:
+
+- **No new channel kind.** A `connect` frame (`{k:'connect', host, port}`) joins `req` on the same
+  `proxy` channel. The customer's client checks its allow rules against `host:port`, dials, and
+  answers `res` 200 once the socket is open (or `err` with the same codes as a request). After that
+  `d` frames carry the stream's bytes both ways and `end` is a half-close. The control plane relays
+  it unchanged; only `isProxyFrame` had to learn the frame.
+- **Passthrough, not interception.** TLS runs end to end between the app and the customer's host.
+  The agent, the control plane and the customer's client see ciphertext and a host:port, which is
+  what the allow rules are about anyway. No certificate is minted or trusted for this; certificate
+  pinning in the app is unaffected. (Reading the traffic is a separate, opt-in feature that does
+  need a CA, and is its own decision.)
+- **SNI passthrough was the alternative and was not needed.** Android's system proxy already sends
+  CONNECT for https, so the target arrives named; a transparent SNI-sniffing listener would only be
+  needed for apps that ignore the proxy setting, and those ignore it for plain http too.
+- **Only the opening is timed** (60 s). A CONNECT legitimately stays open for minutes (HTTP/2, a
+  websocket). A customer's client from before this amendment ignores `connect`, and the timeout is
+  what turns that into a sentence telling them to update it.
+- **Version order matters.** The control plane must know the frame (it validates every frame it
+  relays) and the device host must run the new agent; the customer's client must be the new CLI.
+  Until the lab's worker is redeployed, a CONNECT still gets the old 405.
+
+Tests: `tunnel-end-to-end.test.ts` runs a real TLS server with a throwaway certificate and fetches
+`https://localhost:<port>/orders/secret-…` through all four hops, then asserts the path never
+appeared in plaintext on the agent's tunnel; plus a refusal by the allow rules (403, nothing
+dialled), a device with no session (503) and the CONNECT target parser.
+

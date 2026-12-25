@@ -6870,3 +6870,15 @@ when the feature is broken. See issues 37 and 38.
       lands, `mfarm --help` and `docs/ci.md` say so. README: "a farm device", not "a real device".
     - Checked and true: README, START_HERE and `docs/ci.md` say Android only, two Cuttlefish plus
       shared phones, and `farm.mfarm.app`.
+
+226. **`https://` CROSSES THE STAGING TUNNEL.** 2026-12-25. ADR-0037 amended. No migration.
+    - The device proxy answered a CONNECT with 405, so an https staging host was unreachable. A
+      `connect` frame now rides the existing `proxy` channel: the customer's client checks
+      `host:port` against its allow rules, dials, answers 200, then bytes flow both ways as `d`
+      frames. TLS is end to end; no hop sees plaintext.
+    - `workers/agent/src/device-proxy.ts` (`onConnect`, `parseAuthority`), `apps/cli/src/tunnel.ts`
+      (`handleConnect`), `isProxyFrame` (re-vendored into `apps/cli/src/wire.ts`).
+    - Tests: a real TLS server through all four hops with a plaintext check on the tunnel; 403 by the
+      allow rules; 503 with no session.
+    - Not watched on the lab: needs the worker redeployed and the new CLI as the client.
+

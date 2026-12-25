@@ -24,6 +24,12 @@ process.env.RATE_LIMIT_MAX = '10000';
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest, type Server } from 'node:http';
+import { createServer as createTlsServer, type Server as HttpsServer } from 'node:https';
+import { connect as tlsConnect } from 'node:tls';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import type { FastifyInstance } from 'fastify';
@@ -33,7 +39,7 @@ import { buildServer } from '../src/http/server.ts';
 import { withSystem, closePools } from '../src/db.ts';
 import { createApiKey, generateWorkerToken } from '../src/auth.ts';
 import { routeFor } from '../src/http/proxy-router.ts';
-import { DeviceProxy } from '../../../workers/agent/src/device-proxy.ts';
+import { DeviceProxy, parseAuthority } from '../../../workers/agent/src/device-proxy.ts';
 import { runTunnel, parseAllowRule } from '../../cli/src/tunnel.ts';
 
 const REGION = 'e2e-tunnel-test';
@@ -87,6 +93,7 @@ class FakeAgent {
       this.ws.once('error', rej);
     });
     this.ws.on('message', (raw) => {
+      this.wire.push(raw.toString());
       let f: unknown;
       try { f = JSON.parse(raw.toString()); } catch { return; }
       if (!isTunnelFrame(f)) return;
@@ -116,7 +123,11 @@ class FakeAgent {
     };
   }
 
+  /** Every frame in either direction, decoded from base64 where it carried bytes, for the plaintext check. */
+  readonly wire: string[] = [];
+
   private send(f: TunnelFrame): void {
+    this.wire.push(JSON.stringify(f));
     if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(f));
   }
 
@@ -142,6 +153,89 @@ function throughProxy(port: number, url: string, opts: { method?: string; body?:
     if (opts.body) req.write(opts.body);
     req.end();
   });
+}
+
+/* ----------------------------------------------------------------------------- https (ADR-0037 amended) */
+
+/** A TLS staging host with a throwaway self-signed certificate for `localhost`. */
+async function startTlsStaging(): Promise<{ port: number; ca: string; close(): void; accepted(): number }> {
+  const dir = mkdtempSync(join(tmpdir(), 'mfarm-tls-'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=DNS:localhost', '-keyout', join(dir, 'k.pem'), '-out', join(dir, 'c.pem')],
+  { stdio: 'ignore' });
+  const key = readFileSync(join(dir, 'k.pem'), 'utf8');
+  const cert = readFileSync(join(dir, 'c.pem'), 'utf8');
+  rmSync(dir, { recursive: true, force: true });
+  let accepted = 0;
+  const server: HttpsServer = createTlsServer({ key, cert }, (req, res) => {
+    const body = JSON.stringify({ ok: true, path: req.url, tls: Boolean((req.socket as { encrypted?: boolean }).encrypted) });
+    // A length rather than chunked, so the hand-rolled client in httpsThroughConnect reads it whole.
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+    res.end(body);
+  });
+  server.on('secureConnection', () => { accepted++; });
+  server.on('connection', () => { accepted++; });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const a = server.address();
+  return {
+    port: typeof a === 'object' && a ? a.port : 0, ca: cert,
+    close: () => { server.closeAllConnections?.(); server.close(); },
+    accepted: () => accepted,
+  };
+}
+
+/** What an Android app does for an https:// url behind an HTTP proxy: CONNECT, then TLS inside it. */
+function httpsThroughConnect(proxy: number, host: string, port: number, ca: string, path: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port: proxy, method: 'CONNECT', path: `${host}:${port}` });
+    req.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) { reject(new Error(`CONNECT answered ${res.statusCode}`)); return; }
+      const t = tlsConnect({ socket, servername: host, ca }, () => {
+        t.write(`GET ${path} HTTP/1.1\r\nhost: ${host}:${port}\r\nconnection: close\r\n\r\n`);
+      });
+      let raw = '';
+      t.on('data', (c) => { raw += c; });
+      t.on('end', () => {
+        const [head, ...rest] = raw.split('\r\n\r\n');
+        const status = Number(/^HTTP\/1\.1 (\d+)/.exec(head)?.[1] ?? 0);
+        resolve({ status, body: rest.join('\r\n\r\n') });
+      });
+      t.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** A CONNECT whose whole answer is read as text: for the refusals, which end the socket. */
+function rawConnect(proxy: number, target: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port: proxy, method: 'CONNECT', path: target });
+    req.on('connect', (res, socket, head) => {
+      // A refusal's body arrives with its head, so Node hands it over as `head`, not as data.
+      let body = head.toString();
+      socket.on('data', (c) => { body += c; });
+      socket.on('close', () => resolve(`HTTP/1.1 ${res.statusCode} ${res.statusMessage}\n${body}`));
+    });
+    req.on('response', (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve(`HTTP/1.1 ${res.statusCode} ${res.statusMessage}\n${body}`));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** One tunnel frame as text, with any `d` payload base64-decoded so a plaintext search can see it. */
+function decodeFrame(raw: string): string {
+  try {
+    const f = JSON.parse(raw) as { d?: string };
+    if (typeof f.d !== 'string') return raw;
+    const inner = JSON.parse(f.d) as { k?: string; b?: string };
+    return inner.k === 'd' && typeof inner.b === 'string'
+      ? `${raw}\n${Buffer.from(inner.b, 'base64').toString('latin1')}` : raw;
+  } catch { return raw; }
 }
 
 /* ----------------------------------------------------------------------------------- fixtures */
@@ -342,6 +436,49 @@ describe('what the device is refused, and how it is told', () => {
       // Reaches the client, which cannot connect — the honest failure, distinguished from a refusal.
       assert.equal(res.status, 502, res.body);
     } finally { stop(); await clearSession(); }
+  });
+
+  test('an https:// host is reached through CONNECT, and no hop sees the plaintext', async () => {
+    const tls = await startTlsStaging();
+    await giveDeviceASession(orgA, { 'mfarm:tunnel': 'staging' });
+    const stop = await startCustomer('staging', [`localhost:${tls.port}`]);
+    const before = agent.wire.length;
+    try {
+      const res = await httpsThroughConnect(proxyPort, 'localhost', tls.port, tls.ca, '/orders/secret-7731');
+      assert.equal(res.status, 200, res.body);
+      assert.equal(JSON.parse(res.body).path, '/orders/secret-7731');
+      assert.equal(JSON.parse(res.body).tls, true, 'the staging host saw a TLS connection');
+      const seen = agent.wire.slice(before).map(decodeFrame).join('\n');
+      assert.match(seen, /\\"k\\":\\"connect\\"/, 'the tunnel carried a CONNECT');
+      assert.doesNotMatch(seen, /secret-7731/, 'the path travelled inside TLS, never as plaintext on the tunnel');
+    } finally { stop(); await clearSession(); tls.close(); }
+  });
+
+  test('a CONNECT outside the allow rules is a 403 naming the rule, and nothing is dialled', async () => {
+    const tls = await startTlsStaging();
+    await giveDeviceASession(orgA, { 'mfarm:tunnel': 'staging' });
+    const stop = await startCustomer('staging', ['staging.acme.internal:443']);
+    try {
+      const res = await rawConnect(proxyPort, `localhost:${tls.port}`);
+      assert.match(res, /^HTTP\/1\.1 403/);
+      assert.match(res, /--allow localhost:/);
+      assert.equal(tls.accepted(), 0);
+    } finally { stop(); await clearSession(); tls.close(); }
+  });
+
+  test('a CONNECT from a device with no session reaches nothing', async () => {
+    await clearSession();
+    const res = await rawConnect(proxyPort, 'localhost:443');
+    assert.match(res, /^HTTP\/1\.1 503/);
+    assert.match(res, /not holding a session/);
+  });
+
+  test('a CONNECT target is host:port, nothing else', () => {
+    assert.deepEqual(parseAuthority('staging.acme.internal:443'), { host: 'staging.acme.internal', port: 443 });
+    assert.deepEqual(parseAuthority('[::1]:8443'), { host: '::1', port: 8443 });
+    assert.equal(parseAuthority('staging.acme.internal'), undefined);
+    assert.equal(parseAuthority('http://x:443'), undefined);
+    assert.equal(parseAuthority('x:70000'), undefined);
   });
 
   test('a plain request to the proxy port is not mistaken for a proxied one', async () => {

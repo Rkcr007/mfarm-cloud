@@ -1,5 +1,5 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { isProxyFrame, PROXY_CHUNK_BYTES, type ProxyFrame } from '@mfarm/protocol';
 
 /**
@@ -70,27 +70,14 @@ export class DeviceProxy {
     const server = createServer((req, res) => this.onRequest(req, res));
 
     /**
-     * CONNECT IS REFUSED, EXPLICITLY AND WITH A REASON.
+     * CONNECT CARRIES https:// (ADR-0037, amended 2026-12-25). It used to be refused with a 405, which left every
+     * staging environment worth testing against out of reach: almost all of them are https.
      *
-     * An HTTPS request through an HTTP proxy is a `CONNECT` that expects a raw byte tunnel, and
-     * this proxy cannot provide one: the frame protocol carries a REQUEST and a RESPONSE, not a
-     * TLS stream. Answering 405 with a sentence is the honest failure — the alternative is
-     * accepting the CONNECT and then producing a socket that speaks nothing, which surfaces in an
-     * app as a TLS handshake error and sends somebody to debug their certificates.
-     *
-     * This is a real and stated limitation of the first version, not an oversight. See
-     * `docs/adrs/0037` for what closing it costs.
+     * The tunnel carries the CONNECT's bytes, not its plaintext. TLS runs end to end between the
+     * app on the device and the customer's host; this hop, the control plane and the customer's
+     * client each see ciphertext and a host:port, which is what the allow rules are about anyway.
      */
-    server.on('connect', (_req, socket) => {
-      socket.write(
-        'HTTP/1.1 405 Method Not Allowed\r\n'
-        + 'content-type: text/plain\r\n'
-        + 'connection: close\r\n\r\n'
-        + 'This MFARM tunnel proxies plain HTTP only. An https:// target needs a CONNECT tunnel, '
-        + 'which it does not yet carry.\n',
-      );
-      socket.destroy();
-    });
+    server.on('connect', (req, socket, head) => this.onConnect(req, socket as Socket, head));
 
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -107,6 +94,89 @@ export class DeviceProxy {
     this.server = undefined;
     if (!server) return;
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  // ---------------------------------------------------------------- CONNECT (https)
+
+  private onConnect(req: IncomingMessage, socket: Socket, head: Buffer): void {
+    const target = parseAuthority(req.url ?? '');
+    const refuse = (status: number, reason: string, message: string) => {
+      try {
+        socket.end(`HTTP/1.1 ${status} ${reason}\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n`
+          + `MFARM tunnel: ${message}\n`);
+      } catch { /* the device hung up */ }
+      socket.destroy();
+    };
+    if (!target) {
+      refuse(400, 'Bad Request', `"${req.url}" is not a host:port a CONNECT can name.`);
+      return;
+    }
+
+    let established = false;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      channel?.close();
+      socket.destroy();
+    };
+
+    const channel = this.opts.transport.open(this.opts.localId, {
+      onFrame: (f) => {
+        if (f.k === 'res') {
+          if (established) return;
+          if (f.status !== 200) { refuse(502, 'Bad Gateway', `the tunnel answered ${f.status}.`); finish(); return; }
+          established = true;
+          clearTimeout(timer);
+          socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          // Bytes the device sent after its CONNECT line, before the answer: the start of its TLS
+          // ClientHello, usually. Dropping them would hang the handshake.
+          if (head.length) this.sendBytes(channel!, head);
+          socket.on('data', (chunk: Buffer) => this.sendBytes(channel!, chunk));
+          return;
+        }
+        if (f.k === 'd') { if (established) { try { socket.write(Buffer.from(f.b, 'base64')); } catch { /* gone */ } } return; }
+        if (f.k === 'end') { try { socket.end(); } catch { /* gone */ } return; }
+        if (f.k === 'err') {
+          if (established) { finish(); return; }
+          const status = f.code === 'not_allowed' ? 403 : f.code === 'no_tunnel' ? 503 : 502;
+          refuse(status, status === 403 ? 'Forbidden' : status === 503 ? 'Service Unavailable' : 'Bad Gateway', f.message);
+          finish();
+        }
+      },
+      onClose: (reason) => {
+        if (!established && !done) refuse(502, 'Bad Gateway', reason);
+        finish();
+      },
+    });
+
+    if (!channel) {
+      refuse(503, 'Service Unavailable', 'this device host is not connected to the farm right now.');
+      return;
+    }
+
+    /**
+     * ONLY THE OPENING IS TIMED. An https connection legitimately stays open for minutes (HTTP/2,
+     * a websocket), so the stream itself has no deadline; the dial does. An older customer client
+     * that does not know `connect` ignores the frame, and this is what turns that into a sentence.
+     */
+    const timer = setTimeout(() => {
+      refuse(504, 'Gateway Timeout', 'the tunnel did not open a connection in time. If your tunnel '
+        + 'client predates https support, update it: npx @mfarm/cli@latest tunnel …');
+      finish();
+    }, REQUEST_TIMEOUT_MS);
+
+    socket.on('end', () => { if (established) channel.send({ k: 'end' }); });
+    socket.on('close', finish);
+    socket.on('error', finish);
+    channel.send({ k: 'connect', host: target.host, port: target.port });
+  }
+
+  private sendBytes(channel: { send(f: ProxyFrame): void }, chunk: Buffer): void {
+    for (let i = 0; i < chunk.length; i += PROXY_CHUNK_BYTES) {
+      channel.send({ k: 'd', b: chunk.subarray(i, i + PROXY_CHUNK_BYTES).toString('base64') });
+    }
   }
 
   // ---------------------------------------------------------------- the request
@@ -216,6 +286,18 @@ export class DeviceProxy {
     req.on('end', () => channel.send({ k: 'end' }));
     req.on('error', () => channel.close());
   }
+}
+
+/**
+ * `host:port` out of a CONNECT's request target (RFC 9110 §9.3.6), `[v6]:port` included. The port is
+ * required: a CONNECT without one names nothing.
+ */
+export function parseAuthority(raw: string): { host: string; port: number } | undefined {
+  const m = /^(?:\[([0-9a-fA-F:.]+)\]|([^:/\s[\]]+)):(\d{1,5})$/.exec(raw.trim());
+  if (!m) return undefined;
+  const port = Number(m[3]);
+  if (port < 1 || port > 65535) return undefined;
+  return { host: (m[1] ?? m[2])!, port };
 }
 
 /** Re-exported so a caller validating frames off a socket has one import site. */

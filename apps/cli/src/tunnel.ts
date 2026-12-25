@@ -1,6 +1,7 @@
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { URL } from 'node:url';
+import { connect as netConnect } from 'node:net';
 /**
  * `./wire.ts`, NOT `@mfarm/protocol`, and the reason is the published tarball.
  *
@@ -218,6 +219,10 @@ function once(
         handleRequest(ws, ch, inner, opts, inflight, out);
         return;
       }
+      if (inner.k === 'connect') {
+        handleConnect(ws, ch, inner, opts, inflight, out);
+        return;
+      }
       /**
        * A BODY CHUNK OR AN END, for a request already in flight. A POST is the ordinary case for an
        * app talking to staging — a login, a form — so a client that only carried the head would
@@ -371,6 +376,78 @@ function handleRequest(
    * case, and no branch here that could get the two wrong in different ways.
    */
 }
+
+/**
+ * Open a raw TCP stream for a device's CONNECT, if the rules allow it (ADR-0037, amended 2026-12-25).
+ *
+ * This is how an https:// staging host is reached. The bytes are the device's TLS session, passed
+ * through untouched: this machine never sees plaintext and needs no certificate. The allow rules
+ * are checked against the host:port the device asked for, exactly as for a plain request.
+ */
+function handleConnect(
+  ws: globalThis.WebSocket,
+  ch: number,
+  req: Extract<ProxyFrame, { k: 'connect' }>,
+  opts: TunnelOptions,
+  inflight: Map<number, { abort(): void; body(f: ProxyFrame): void }>,
+  out: (l: string) => void,
+): void {
+  const send = (f: ProxyFrame) => {
+    try { ws.send(JSON.stringify({ ch, t: 'data', d: JSON.stringify(f) })); } catch { /* closed */ }
+  };
+  let closed = false;
+  const end = () => {
+    if (closed) return;
+    closed = true;
+    inflight.delete(ch);
+    try { ws.send(JSON.stringify({ ch, t: 'close' })); } catch { /* closed */ }
+  };
+  const what = `${req.host}:${req.port}`;
+  if (!tunnelAllows(opts.allow, req.host, req.port)) {
+    out(`refused ${what} — not in this tunnel's --allow rules`);
+    send({ k: 'err', message: `${what} is not in this tunnel's --allow rules. Add it with --allow ${what}.`, code: 'not_allowed' });
+    return end();
+  }
+
+  const sock = netConnect({ host: req.host, port: req.port });
+  let open = false;
+  sock.on('connect', () => {
+    open = true;
+    send({ k: 'res', status: 200, headers: {} });
+  });
+  sock.on('data', (chunk: Buffer) => {
+    for (let i = 0; i < chunk.length; i += WIRE_CHUNK_BYTES) {
+      send({ k: 'd', b: chunk.subarray(i, i + WIRE_CHUNK_BYTES).toString('base64') });
+    }
+  });
+  sock.on('end', () => send({ k: 'end' }));
+  sock.on('close', () => end());
+  sock.on('error', (e: NodeJS.ErrnoException) => {
+    if (open) return; // `close` follows and ends the channel; the device sees its stream end.
+    const message = e.code === 'ECONNREFUSED'
+      ? `nothing is listening on ${what}. Is your staging environment up?`
+      : e.code === 'ENOTFOUND'
+        ? `${req.host} did not resolve from this machine. The tunnel resolves names on YOUR network, so this is your DNS rather than the farm's.`
+        : (e.message || 'the connection failed');
+    out(`${what}: ${message}`);
+    send({ k: 'err', message, code: 'unreachable' });
+    end();
+  });
+
+  inflight.set(ch, {
+    abort: () => { try { sock.destroy(); } catch { /* gone */ } },
+    body: (f) => {
+      if (f.k === 'd') { try { sock.write(Buffer.from(f.b, 'base64')); } catch { /* gone */ } return; }
+      if (f.k === 'end') { try { sock.end(); } catch { /* gone */ } }
+    },
+  });
+}
+
+/**
+ * The most bytes one `d` frame carries back. Same figure as the control plane's PROXY_CHUNK_BYTES,
+ * restated because this program imports nothing from the protocol package at run time.
+ */
+const WIRE_CHUNK_BYTES = 512 * 1024;
 
 /**
  * Hop-by-hop headers, which belong to one connection and must not be forwarded (RFC 9110 §7.6.1).
