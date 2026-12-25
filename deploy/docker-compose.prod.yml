@@ -247,12 +247,21 @@ services:
       # opted in. An env var from `deploy/.env` rather than a docker secret on purpose: compose
       # refuses to start when a declared secret has no file, and the deploy path does not create
       # one, so a new secret would have broken the next auto-deploy on every existing farm.
+      #
+      # VERTEX AI IS THE DEFAULT (ADR-0071): Gemini, billed to this VM's own Google Cloud project and
+      # signed in as its service account through the metadata server — no key, nothing in .env. Until
+      # the project has the Vertex AI API on and the account has roles/aiplatform.user, the API's
+      # start-up probe is refused and the console says so (AI is "not ready", with Google's reason).
+      # A farm that is not on Google Cloud sets MFARM_AI_PROVIDER=anthropic or openai and a key.
       MFARM_AI_API_KEY: ${MFARM_AI_API_KEY:-}
-      MFARM_AI_PROVIDER: ${MFARM_AI_PROVIDER:-anthropic}
+      MFARM_AI_PROVIDER: ${MFARM_AI_PROVIDER:-vertex}
       MFARM_AI_BASE_URL: ${MFARM_AI_BASE_URL:-}
-      # Unset rather than defaulted here: an Anthropic id is wrong for MFARM_AI_PROVIDER=openai, and
-      # the API supplies claude-opus-5 itself when the provider is anthropic.
+      # Unset rather than defaulted here: the API supplies its provider's own default (gemini-3.8-flash
+      # for vertex, claude-opus-5 for anthropic); openai needs one named.
       MFARM_AI_MODEL: ${MFARM_AI_MODEL:-}
+      # Vertex only. Unset project: the VM's own (the metadata server's). `global` serves Gemini 3.x.
+      MFARM_AI_VERTEX_PROJECT: ${MFARM_AI_VERTEX_PROJECT:-}
+      MFARM_AI_VERTEX_LOCATION: ${MFARM_AI_VERTEX_LOCATION:-global}
       # Kept so a farm configured before the rename keeps its key — either protocol's.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -281,8 +290,8 @@ services:
       # A call is billed from its measured tokens at its model's list price (ai/pricing.ts). A model that
       # table does not know is billed as claude-sonnet-5 until named here: `model=in/out[/cached]`, $/MTok.
       MFARM_AI_PRICES: ${MFARM_AI_PRICES:-}
-      # Several actions in one model answer (ADR-0046). Unset: on for anthropic, off for openai-compatible
-      # servers — qwen on Groq could not write several tool calls and every run failed (D56).
+      # Several actions in one model answer (ADR-0046). Unset: on for anthropic and vertex, off for
+      # openai-compatible servers — qwen on Groq could not write several tool calls and every run failed (D56).
       MFARM_AI_PARALLEL_TOOLS: ${MFARM_AI_PARALLEL_TOOLS:-}
 
       # ---------------------------------------------------------------- power control (ADR-0038)

@@ -2,6 +2,7 @@ import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AI_PROVIDERS, aiApiKey, aiParallelTools, aiProviderOf, type AiProvider } from './ai/provider.ts';
+import { VERTEX_DEFAULT_MODEL } from './ai/vertex.ts';
 import { AI_MARGIN, MODEL_PRICES, UNKNOWN_MODEL_PRICE, modelPrice } from './ai/pricing.ts';
 
 /**
@@ -202,8 +203,9 @@ export interface Config {
    * AI runs (ADR-0043). The model credential itself is NOT on this object — ai/provider.ts reads
    * MFARM_AI_API_KEY from the environment and `describeConfig` gets logged — only whether one is set.
    */
-  aiKeySource: 'environment' | 'none';
-  /** `MFARM_AI_PROVIDER`: the wire protocol (`anthropic` | `openai`-compatible), not the vendor. */
+  /** `metadata`: Vertex AI, signed in as the VM's service account (ADR-0071) — there is no key. */
+  aiKeySource: 'environment' | 'metadata' | 'none';
+  /** `MFARM_AI_PROVIDER`: the wire protocol (`anthropic` | `openai`-compatible | `vertex`), not the vendor. */
   aiProvider: AiProvider;
   /** `MFARM_AI_BASE_URL`, when a gateway or self-hosted endpoint stands in for the vendor's own. */
   aiBaseUrl: string | null;
@@ -542,7 +544,18 @@ export function parseConfig(env: Env): Config {
   const aiProvider = aiProviderOf(env);
   if (!aiProvider) {
     problems.push(`MFARM_AI_PROVIDER=${env.MFARM_AI_PROVIDER} is not one of ${AI_PROVIDERS.join(', ')}. It names the `
-      + 'wire protocol: `openai` covers any OpenAI-compatible endpoint (OpenAI, Gemini, OpenRouter, Ollama, vLLM).');
+      + 'wire protocol: `openai` covers any OpenAI-compatible endpoint (OpenAI, Gemini, OpenRouter, Ollama, vLLM), '
+      + '`vertex` is Gemini on Vertex AI signed in as this VM\'s service account.');
+  }
+  // Vertex (ADR-0071): no key, so nothing secret to check — but a typo in where it is served must fail
+  // the boot, not the first run. Google's location names: `global`, `us`, `eu`, or a region.
+  const vertexLocation = (env.MFARM_AI_VERTEX_LOCATION ?? '').trim().toLowerCase();
+  if (vertexLocation && !/^(global|us|eu|[a-z]+-[a-z]+\d+)$/.test(vertexLocation)) {
+    problems.push(`MFARM_AI_VERTEX_LOCATION=${vertexLocation} is not a Vertex AI location: \`global\`, \`us\`, \`eu\` or a region such as us-central1.`);
+  }
+  const vertexProject = (env.MFARM_AI_VERTEX_PROJECT ?? '').trim();
+  if (vertexProject && !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(vertexProject)) {
+    problems.push(`MFARM_AI_VERTEX_PROJECT=${vertexProject} is not a Google Cloud project id (6–30 lowercase letters, digits and hyphens).`);
   }
   const aiBaseUrl = (env.MFARM_AI_BASE_URL ?? '').trim() || null;
   if (aiBaseUrl && !/^https?:\/\/[^/]/.test(aiBaseUrl)) {
@@ -552,7 +565,7 @@ export function parseConfig(env: Env): Config {
   if (aiProvider === 'openai' && aiApiKey(env) && !aiModelSet) {
     problems.push('MFARM_AI_PROVIDER=openai needs MFARM_AI_MODEL: the default, claude-opus-5, is an Anthropic model id.');
   }
-  const aiModel = aiModelSet || 'claude-opus-5';
+  const aiModel = aiModelSet || (aiProvider === 'vertex' ? VERTEX_DEFAULT_MODEL : 'claude-opus-5');
   const aiStrongModel = (env.MFARM_AI_STRONG_MODEL ?? '').trim() || null;
   // Billed from measured tokens at the model's list price (ADR-0046 §6). A model pricing.ts does not know
   // is billed as a known one — never free — and the boot log says so, with the fix.
@@ -575,10 +588,13 @@ export function parseConfig(env: Env): Config {
     }
     const fbUrlOk = !fbBaseUrl || /^https?:\/\/[^/]/.test(fbBaseUrl);
     if (!fbUrlOk) problems.push(`MFARM_AI_FALLBACK_BASE_URL=${fbBaseUrl} is not an http(s) URL.`);
+    if (fbProvider === 'vertex') {
+      problems.push('MFARM_AI_FALLBACK_PROVIDER=vertex is not supported: Vertex signs in as the VM itself, so it can only be the primary (MFARM_AI_PROVIDER=vertex).');
+    }
     if (fbProvider === 'openai' && !fbModel) {
       problems.push('MFARM_AI_FALLBACK_PROVIDER=openai needs MFARM_AI_FALLBACK_MODEL: the default, claude-opus-5, is an Anthropic model id.');
     }
-    if (!aiApiKey(env)) {
+    if (!aiApiKey(env) && aiProvider !== 'vertex') {
       problems.push('MFARM_AI_FALLBACK_API_KEY is set but MFARM_AI_API_KEY is not: a fallback has to fall back from something.');
     }
     aiFallback = `${fbProvider}${fbBaseUrl && fbUrlOk ? ` via ${new URL(fbBaseUrl).host}` : ''} ${fbModel || 'claude-opus-5'}`;
@@ -587,7 +603,7 @@ export function parseConfig(env: Env): Config {
   }
   const aiRunnerIntervalMs = intVar(env.AI_RUNNER_INTERVAL_MS, 'AI_RUNNER_INTERVAL_MS', 2_000, 0, 600_000, problems);
   const aiMaxConcurrentRuns = intVar(env.AI_MAX_CONCURRENT_RUNS, 'AI_MAX_CONCURRENT_RUNS', 2, 1, 64, problems);
-  const aiKeySource = aiApiKey(env) ? 'environment' as const : 'none' as const;
+  const aiKeySource = aiProvider === 'vertex' ? 'metadata' as const : aiApiKey(env) ? 'environment' as const : 'none' as const;
 
   const reaperIntervalMs = intVar(env.REAPER_INTERVAL_MS, 'REAPER_INTERVAL_MS', 30_000, 0, 3_600_000, problems);
   if (isProduction && reaperIntervalMs === 0) {
@@ -1052,7 +1068,7 @@ export function describeConfig(c: Config): Record<string, string | number | bool
     dataPlanePublicBase: c.dataPlanePublicBase ?? 'unset (same-origin /dp on this console)',
     ai: c.aiKeySource === 'none'
       ? 'off (no MFARM_AI_API_KEY)'
-      : `${c.aiProvider}${c.aiBaseUrl ? ` via ${new URL(c.aiBaseUrl).host}` : ''} ${c.aiModel}${c.aiStrongModel ? ` (strong: ${c.aiStrongModel})` : ''}${c.aiFallback ? `, fallback ${c.aiFallback}` : ''}, ${c.aiParallelTools ? 'several actions' : 'one action'} an answer, ${c.aiMaxConcurrentRuns} at once, every ${c.aiRunnerIntervalMs}ms; billed at ${c.aiPricing}`,
+      : `${c.aiProvider}${c.aiKeySource === 'metadata' ? ' (signed in as this VM\'s service account)' : ''}${c.aiBaseUrl ? ` via ${new URL(c.aiBaseUrl).host}` : ''} ${c.aiModel}${c.aiStrongModel ? ` (strong: ${c.aiStrongModel})` : ''}${c.aiFallback ? `, fallback ${c.aiFallback}` : ''}, ${c.aiParallelTools ? 'several actions' : 'one action'} an answer, ${c.aiMaxConcurrentRuns} at once, every ${c.aiRunnerIntervalMs}ms; billed at ${c.aiPricing}`,
     turn: c.turnUrls.length ? `${c.turnUrls.length} url(s), secret ${c.turnSecretSource}` : 'unconfigured',
   };
 }

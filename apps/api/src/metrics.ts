@@ -591,6 +591,17 @@ export const modelTokens = c(
   'Tokens model calls read and wrote, by model and kind (input, output, cache_read, cache_write).',
   ['model', 'kind'],
 );
+/**
+ * A MODEL REQUEST SENT AGAIN INSIDE ONE CALL (#295): `provider` is the wire protocol (`openai`,
+ * `vertex`), `reason` one of a fixed few — `rate_limited`, `server_error`, `no_answer`, `resized` (an
+ * output cap learnt from a refusal), `no_thinking`, `malformed_call`, `token_refresh`. A call's
+ * `model_ms` includes these waits; this says when a slow call was the provider's queue, not the model.
+ */
+export const modelRetries = c(
+  'mfarm_ai_model_retries_total',
+  'Model requests sent again inside one call, by wire protocol and why (rate_limited, server_error, no_answer, resized, no_thinking, malformed_call, token_refresh).',
+  ['provider', 'reason'],
+);
 export const modelLabel = (model: string) => String(model || 'unknown').slice(0, 60);
 
 export const integrationCallDuration = registry.register(
