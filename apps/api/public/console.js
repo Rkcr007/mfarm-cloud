@@ -255,6 +255,8 @@ export const state = {
   deviceKind: 'all',
   /** Screenshots taken this session. Data urls, in memory only — nothing persists them yet. */
   shots: [],
+  /** The Device conditions card's fields (ADR-0077), reset when the session changes. */
+  conditions: { sessionId: null, lat: '', lng: '', busy: false },
   /**
    * The ORGANISATION screens. Loaded on demand rather than with the fleet: this changes when a
    * person changes it, not every five seconds, and polling it would spend requests on nothing.
@@ -531,6 +533,7 @@ const KIND_LABEL = {
   uninstall: 'Uninstall',
   'video-start': 'Started recording',
   'video-stop': 'Stopped recording',
+  settings: 'Device settings',
 };
 
 /** The kinds that act on a build. Everything else must not render an app segment at all. */
@@ -8452,7 +8455,7 @@ function cockpitDock(sess, live, device, acts) {
   const body = {
     logs: () => (live ? logcatDock(sess, live) : capturedLogCard(sess)),
     steps: () => [sessionFailureCard(sess, live), sessionTestsCard(sess, live), stepsCard(sess)],
-    actions: () => [toolsCard(sess, live), actionsCard(sess, acts)],
+    actions: () => [toolsCard(sess, live), conditionsCard(sess, live, caps), actionsCard(sess, acts)],
     evidence: () => [evidenceCard(sess, live), capturesCard()],
     inspector: () => inspectorCard(caps) || inspectorIdle(live, caps),
     connect: () => [connectCard(sess), vitalsCard()],
@@ -8502,6 +8505,77 @@ function inspectorIdle(live, caps = []) {
         ? 'Tap anything on the device and MFARM hands you a selector you can paste into your test. Taps select while this tab is open — nothing reaches the app.'
         : 'Inspecting reads the live screen, so it starts once the live view is connected.' }),
   );
+}
+
+/**
+ * WHAT THE DEVICE BELIEVES ABOUT ITS WORLD, set mid-session (ADR-0077): a location today. Every one
+ * is a `settings` action the worker undoes at release, so the card says so rather than offering a
+ * "clear" button that would suggest a forgotten one outlives the session.
+ */
+function conditionsCard(sess, live, caps) {
+  if (!live || sess.state === 'QUEUED') return null;
+  const f = state.conditions;
+  if (f.sessionId !== sess.id) Object.assign(f, { sessionId: sess.id, lat: '', lng: '', busy: false });
+  const field = (key, label, placeholder) => h('label', { class: 'stack tight' },
+    h('span', { class: 'caption', text: label }),
+    h('input', {
+      class: 'field', inputmode: 'decimal', placeholder, value: f[key], 'aria-label': label,
+      oninput: (e) => { f[key] = e.target.value; },
+    }));
+  return card('Device conditions', {},
+    caps.includes('location')
+      ? [
+          h('div', { class: 'row tight' },
+            field('lat', 'Latitude', '51.5072'), field('lng', 'Longitude', '-0.1276'),
+            btn(f.busy ? 'Setting…' : 'Set location', 'primary', () => void setLocationFromCard(sess),
+              { disabled: f.busy })),
+          h('p', { class: 'caption mt-sm', text: caps.includes('device-settings')
+            ? 'Sent to the device’s GPS on the host, so every app sees it. Put back to the default when the session ends.'
+            : 'A mock location: an app that checks for one can tell. Removed when the session ends.' }),
+        ]
+      : h('p', { class: 'help', text: 'This device does not declare the location capability, so it cannot be moved.' }),
+  );
+}
+
+async function setLocationFromCard(sess) {
+  const f = state.conditions;
+  const latitude = Number(f.lat), longitude = Number(f.lng);
+  if (f.lat.trim() === '' || f.lng.trim() === '' || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+    toast('Location not set', 'Give a latitude and a longitude as numbers, for example 51.5072 and -0.1276.', 'bad');
+    return;
+  }
+  f.busy = true;
+  render();
+  try {
+    await sendDeviceSettings(sess, { location: { latitude, longitude } }, 'Location');
+  } finally {
+    f.busy = false;
+    render();
+  }
+}
+
+/** One `settings` action, queued and watched to its outcome — the same shape as an install. */
+async function sendDeviceSettings(sess, settings, label) {
+  let action, message;
+  try {
+    ({ action, message } = await api(`/v1/sessions/${encodeURIComponent(sess.id)}/device-settings`, {
+      method: 'POST', body: settings,
+    }));
+  } catch (err) {
+    toast(`${label} refused`, err.message, 'bad');
+    return;
+  }
+  const key = `action:${action.id}`;
+  toast(`${label} queued`, message || 'Waiting for the device worker.', '', { key });
+  const deadline = Date.now() + 120_000;
+  while (action.state === 'PENDING' && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 2000));
+    try { action = (await api(`/v1/app-actions/${encodeURIComponent(action.id)}`)).action; } catch { break; }
+  }
+  if (action.state === 'DONE') toast(`${label} set`, 'Undone when the session ends.', 'ok', { key });
+  else if (action.state === 'FAILED') toast(`${label} failed`, action.error || 'The worker reported no reason.', 'bad', { key });
+  else toast(`${label} still queued`, 'The worker has not picked it up. It runs on the next heartbeat.', 'warn', { key });
+  await refreshActions();
 }
 
 /** The farm's own errands on this session — never a statement about the test. */

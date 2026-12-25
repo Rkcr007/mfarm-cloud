@@ -9698,6 +9698,71 @@ describe('#345: the console says only what is true', () => {
     });
   });
 
+  /** ADR-0077: the Location control, pressed, sends the point it shows — and only where it can. */
+  describe('the Device conditions card', () => {
+    const cockpitWith = (caps: string[]) => {
+      seed({ name: 'cockpit', id: 'sess-1' });
+      mod.state.dock = 'actions';
+      const sess = mod.state.sessions[0];
+      mod.state.devices = mod.state.devices.map((d: any) => d.id === sess.deviceId ? { ...d, capabilities: [...(d.capabilities || []), ...caps] } : d);
+      return mod.SCREENS.cockpit();
+    };
+
+    test('a device without `location` says why and offers no button', () => {
+      const tree = cockpitWith([]);
+      assert.ok(!findByText(tree, 'Set location'));
+      assert.match(textOf(tree), /does not declare the location capability/);
+    });
+
+    test('Set location posts that point to the session and says it is undone at the end', async () => {
+      const real = (globalThis as any).fetch;
+      const posts: Array<{ url: string; body: unknown }> = [];
+      (globalThis as any).fetch = async (url: string, init: any = {}) => {
+        if (init.method === 'POST') posts.push({ url, body: JSON.parse(init.body) });
+        return {
+          ok: true, status: 202,
+          text: async () => JSON.stringify(init.method === 'POST'
+            ? { action: { id: 'act-loc', kind: 'settings', sessionId: 'sess-1', state: 'DONE' }, message: 'Queued: location 51.5072, -0.1276.' }
+            : /app-actions/.test(url) ? { actions: [] } : {}),
+        };
+      };
+      const toasts = (globalThis as any).document.getElementById('toasts');
+      toasts.replaceChildren();
+      try {
+        cockpitWith(['location']);
+        Object.assign(mod.state.conditions, { lat: '51.5072', lng: '-0.1276' });
+        const button = findByText(mod.SCREENS.cockpit(), 'Set location');
+        assert.ok(button, 'a device that declares location offers the control');
+        button.click();
+        await settle();
+        assert.equal(posts.length, 1);
+        assert.match(posts[0]!.url, /\/v1\/sessions\/sess-1\/device-settings$/);
+        assert.deepEqual(posts[0]!.body, { location: { latitude: 51.5072, longitude: -0.1276 } });
+        assert.match(textOf(toasts), /Location set/);
+      } finally {
+        (globalThis as any).fetch = real;
+      }
+    });
+
+    test('a field that is not a number is refused before anything is sent', async () => {
+      const real = (globalThis as any).fetch;
+      let posted = 0;
+      (globalThis as any).fetch = async (_url: string, init: any = {}) => {
+        if (init.method === 'POST') posted++;
+        return { ok: true, status: 200, text: async () => '{}' };
+      };
+      try {
+        cockpitWith(['location']);
+        Object.assign(mod.state.conditions, { lat: 'north', lng: '0' });
+        findByText(mod.SCREENS.cockpit(), 'Set location').click();
+        await settle();
+        assert.equal(posted, 0);
+      } finally {
+        (globalThis as any).fetch = real;
+      }
+    });
+  });
+
   test('the Live lens says nobody is holding a device; the history page still says none yet', () => {
     seed({ name: 'fleet' });
     mod.state.lens = 'live';

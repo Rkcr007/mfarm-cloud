@@ -1355,3 +1355,72 @@ broadcast 192.168.97.3 dev buried_eth0 table local proto kernel scope link src 1
     assert.equal(defaultGatewayFrom(cf2), '192.168.97.5');
   });
 });
+
+/**
+ * ADR-0077: a location goes to the device's GNSS proxy on the HOST, so a guest powerwash does not
+ * undo it. These hold the reset to putting it back, and the device to admitting when it could not.
+ */
+describe('location is set on the host and put back by every reset', () => {
+  async function installUpdateLocation(opts: { fail?: boolean } = {}): Promise<void> {
+    const binDir = join(imageDir, 'bin');
+    await mkdir(binDir, { recursive: true });
+    await writeFile(join(binDir, 'cvd_update_location'), `#!/bin/sh
+printf 'cvd_update_location HOME=%s %s\\n' "$HOME" "$*" >> "$FAKE_LOG"
+${opts.fail ? 'echo "Failed to send gps location data" >&2; exit 1' : 'exit 0'}
+`);
+    await chmod(join(binDir, 'cvd_update_location'), 0o755);
+  }
+  async function fleetAt(instanceDir: string, adbSerial = '0.0.0.0:6520'): Promise<void> {
+    await answer('cvd', 'fleet', JSON.stringify({
+      groups: [{ group_name: 'cvd_1', instances: [{ adb_serial: adbSerial, status: 'Running', instance_dir: instanceDir }] }],
+    }));
+  }
+  const locationCalls = async () => (await calls()).filter((c) => c.startsWith('cvd_update_location'));
+
+  test('declared only when the host tool is there; setting one names THIS instance and the group HOME', async () => {
+    const home = join(dir, 'group-home');
+    await fleetAt(join(home, 'cuttlefish', 'instances', 'cvd-2'), '0.0.0.0:6521');
+    await answer('cvd', 'create', 'group:cvd_1|instance(s):1');
+    const without = device();
+    await without.start();
+    assert.ok(!without.info.capabilities.includes('location'), 'no tool, no claim');
+
+    await installUpdateLocation();
+    const d = device({ instanceNum: 2 });
+    await d.start();
+    assert.ok(d.info.capabilities.includes('location'));
+    await d.setLocation({ latitude: 12.9716, longitude: 77.5946, altitude: 920 });
+    const last = (await locationCalls()).at(-1)!;
+    assert.match(last, /--instance_num=2/);
+    assert.match(last, /--latitude=12\.9716 --longitude=77\.5946 --elevation=920/);
+    assert.match(last, new RegExp(`HOME=${home} `), 'the group HOME, or it reads a stale config and fails');
+    assert.equal(await d.locationLeft(), 'its location could not be put back to the default, so the last session\'s may still be in force',
+      'a location in force is not a clean device');
+  });
+
+  test('a reset puts the default back, and only then is the device clean', async () => {
+    await fleetAt(join(dir, 'h', 'cuttlefish', 'instances', 'cvd-1'));
+    await answer('cvd', 'create', 'group:cvd_1|instance(s):1');
+    await installUpdateLocation();
+    const d = device({ resetMode: 'powerwash' });
+    await d.start();
+    await d.setLocation({ latitude: 48.8566, longitude: 2.3522 });
+    await d.resetToSnapshot();
+    const last = (await locationCalls()).at(-1)!;
+    assert.match(last, /--latitude=37\.422001 --longitude=-122\.084061/, 'back to the boot default');
+    assert.equal(await d.locationLeft(), null);
+  });
+
+  test('a reset that could not put it back says so, and does not fail the reset itself', async () => {
+    await fleetAt(join(dir, 'h', 'cuttlefish', 'instances', 'cvd-1'));
+    await answer('cvd', 'create', 'group:cvd_1|instance(s):1');
+    await installUpdateLocation();
+    const d = device({ resetMode: 'powerwash' });
+    await d.start();
+    await d.setLocation({ latitude: 48.8566, longitude: 2.3522 });
+    await installUpdateLocation({ fail: true });
+    await d.resetToSnapshot();
+    assert.match((await d.locationLeft())!, /could not be put back/,
+      'the agent reads this after the reset and withholds the device (settingsAfterReset)');
+  });
+});

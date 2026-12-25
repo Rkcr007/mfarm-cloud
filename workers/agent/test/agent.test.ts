@@ -2449,3 +2449,73 @@ describe('device settings are proven undone by the reset', () => {
     await other.shutdown();
   });
 });
+
+/**
+ * ADR-0077: a location is a per-session device mutation, held to the same proof as a font — the
+ * reset must be seen to undo it, or the device is quarantined instead of handed on.
+ */
+class LocationDevice extends FakeDevice {
+  located: Array<unknown> = [];
+  /** What `locationLeft` answers, one per read; then null. */
+  locLeft: Array<string | null> = [];
+  async setLocation(l: unknown) { this.located.push(l); this.calls.push('location'); }
+  async locationLeft() { this.calls.push('location-read-back'); return this.locLeft.shift() ?? null; }
+}
+
+describe('a location is proven undone by the reset', () => {
+  type Act = (b: DeviceBackend, r: Record<string, unknown>) => Promise<void>;
+  const perform = (agent: Agent): Act => (agent as unknown as { performAction: Act }).performAction.bind(agent);
+  const cleaningDevice = async (hostId: string) => withSystem(async (c) =>
+    (await c.query(
+      `INSERT INTO devices (host_id, region, platform, tier, model, os_version, state, fence, local_id)
+       VALUES ($1,$2,'android','cuttlefish','fake','15','CLEANING',1,$3) RETURNING id`,
+      [hostId, REGION, `loc-dev-${randomUUID().slice(0, 8)}`])).rows[0].id as string);
+
+  test('a location-only request moves the device and touches no other setting', async () => {
+    const control = new LocationDevice('loc-1');
+    const b: DeviceBackend & { control: LocationDevice } = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `loc1-${randomUUID().slice(0, 8)}`);
+    await perform(agent)(b, { kind: 'settings', settings: { location: { latitude: 1.5, longitude: 2.5 } } });
+    assert.deepEqual(control.located, [{ latitude: 1.5, longitude: 2.5 }]);
+    assert.deepEqual(control.calls, ['location'], 'no applySettings: there was nothing else to set');
+  });
+
+  test('a device that cannot prove a location undone refuses to take one', async () => {
+    const control = new FakeDevice('loc-2');
+    const b: DeviceBackend = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `loc2-${randomUUID().slice(0, 8)}`);
+    await assert.rejects(
+      () => perform(agent)(b, { kind: 'settings', settings: { location: { latitude: 1, longitude: 2 } } }),
+      /cannot take a location: its reset is not proven to undo one/);
+  });
+
+  test('a location that survives two resets quarantines the device and says so', async () => {
+    const control = new LocationDevice('loc-3');
+    const b: DeviceBackend & { control: LocationDevice } = { control, media: fakeBackend().media };
+    control.locLeft = ['its location could not be put back', 'its location could not be put back'];
+    const agent = makeAgent([b], `loc3-${randomUUID().slice(0, 8)}`);
+    const registered = await agent.start();
+    const deviceId = await cleaningDevice(registered.hostId);
+    await agent.resetAndRelease(b, deviceId, 1);
+    assert.deepEqual(control.calls, ['reset', 'location-read-back', 'reset', 'location-read-back']);
+    const d = await withSystem(async (c) =>
+      (await c.query('SELECT state::text, quarantine_reason FROM devices WHERE id = $1', [deviceId])).rows[0]);
+    assert.equal(d.state, 'QUARANTINED');
+    assert.match(d.quarantine_reason, /its location could not be put back/);
+    await agent.shutdown();
+  });
+
+  test('a reset that puts it back returns the device to the pool', async () => {
+    const control = new LocationDevice('loc-4');
+    const b: DeviceBackend & { control: LocationDevice } = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `loc4-${randomUUID().slice(0, 8)}`);
+    const registered = await agent.start();
+    const deviceId = await cleaningDevice(registered.hostId);
+    await agent.resetAndRelease(b, deviceId, 1);
+    assert.deepEqual(control.calls, ['reset', 'location-read-back']);
+    const state = await withSystem(async (c) =>
+      (await c.query('SELECT state::text FROM devices WHERE id = $1', [deviceId])).rows[0].state);
+    assert.equal(state, 'READY');
+    await agent.shutdown();
+  });
+});

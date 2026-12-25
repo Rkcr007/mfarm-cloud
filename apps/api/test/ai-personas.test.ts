@@ -58,7 +58,7 @@ test('the library’s ten are Android personas whose settings a session would ac
 });
 
 test('a persona is checked as the hub would check its settings, and words are bounded', () => {
-  assert.deepEqual(parsePersona({ ...ANNA_LIKE, settings: { fontSize: 2 } }), { error: 'settings unknown setting "fontSize"; known: fontScale, theme, highContrast, locale, screen' });
+  assert.deepEqual(parsePersona({ ...ANNA_LIKE, settings: { fontSize: 2 } }), { error: 'settings unknown setting "fontSize"; known: fontScale, theme, highContrast, locale, screen, location' });
   assert.match(String((parsePersona({ ...ANNA_LIKE, name: 'x'.repeat(41) }) as { error: string }).error), /name is at most 40/);
   assert.match(String((parsePersona({ ...ANNA_LIKE, name: '   ' }) as { error: string }).error), /name must be some words/);
   assert.match(String((parsePersona({ name: 'a', about: 'b', goal: 'c' }) as { error: string }).error), /settings is required/);

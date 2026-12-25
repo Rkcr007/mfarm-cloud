@@ -18,6 +18,7 @@ process.env.WORKER_REGISTRATION_TOKEN = 'apps-test-registration-secret';
 // rather than sleeping fifteen seconds to observe it.
 process.env.HOST_SWEEP_MIN_INTERVAL_MS = '0';
 
+import { parseDeviceSettings, settingsCapabilities, describeDeviceSettings } from '@mfarm/protocol';
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -902,6 +903,74 @@ describe('the screenshot action', () => {
       headers: auth(keyA), payload: { kind: 'reboot' },
     });
     assert.equal(res.statusCode, 400);
+  });
+});
+
+/**
+ * ADR-0077: a location set during a live session rides the same `settings` action a persona's
+ * settings do, so the worker's apply and its undo-at-release are the ones already proven.
+ */
+describe('a location set mid-session', () => {
+  const set = (sessionId: string, payload: unknown, key = keyA) => app.inject({
+    method: 'POST', url: `/v1/sessions/${sessionId}/device-settings`, headers: auth(key), payload: payload as object,
+  });
+  const dropDevice = async (id: string) => withSystem(async (c) => {
+    await c.query('DELETE FROM app_actions WHERE device_id = $1', [id]);
+    await c.query('DELETE FROM sessions WHERE device_id = $1', [id]);
+    await c.query('DELETE FROM devices WHERE id = $1', [id]);
+  });
+
+  test('the parser keeps a point on the globe, rounds it, and names what it needs', () => {
+    assert.deepEqual(parseDeviceSettings({ location: { latitude: 12.97161234567, longitude: 77.5946, altitude: 920 } }),
+      { settings: { location: { latitude: 12.971612, longitude: 77.5946, altitude: 920 } } });
+    assert.match(String((parseDeviceSettings({ location: { latitude: 12 } }) as { error: string }).error), /longitude/);
+    assert.match(String((parseDeviceSettings({ location: { latitude: 0, longitude: 181 } }) as { error: string }).error), /longitude/);
+    assert.deepEqual(settingsCapabilities({ location: { latitude: 0, longitude: 0 } }), ['location']);
+    assert.deepEqual(settingsCapabilities({ fontScale: 2, location: { latitude: 0, longitude: 0 } }).sort(), ['device-settings', 'location']);
+    assert.equal(describeDeviceSettings({ location: { latitude: 1.5, longitude: -2.25 } }), 'location 1.5, -2.25');
+  });
+
+  test('reaches the worker as a settings action carrying exactly that point', async () => {
+    await clearFleet();
+    const gps = await seedDevice(hostA, ['screen-stream', 'snapshot-reset', 'app-install', 'location']);
+    const { sessionId } = await liveSession(keyA, gps);
+    const res = await set(sessionId, { location: { latitude: 12.9716, longitude: 77.5946 } });
+    assert.equal(res.statusCode, 202, res.body);
+    assert.equal(res.json().action.kind, 'settings');
+    assert.match(res.json().message, /location 12\.9716, 77\.5946.*undone when the session ends/);
+
+    const beat = await app.inject({ method: 'POST', url: '/v1/workers/heartbeat', headers: auth(workerA) });
+    const offered = (beat.json().actions as Array<Record<string, unknown>>).filter((a) => a.kind === 'settings');
+    assert.equal(offered.length, 1);
+    assert.deepEqual(offered[0].settings, { location: { latitude: 12.9716, longitude: 77.5946 } });
+    await dropDevice(gps);
+  });
+
+  test('a device that does not declare `location` is refused here, not at the worker', async () => {
+    await clearFleet();
+    const { sessionId } = await liveSession(keyA, deviceA);
+    const res = await set(sessionId, { location: { latitude: 1, longitude: 2 } });
+    assert.equal(res.statusCode, 409, res.body);
+    assert.match(res.json().error.message, /cannot take a location/);
+  });
+
+  test('a point off the globe, or a language with no app, is a 400', async () => {
+    await clearFleet();
+    const gps = await seedDevice(hostA, ['screen-stream', 'snapshot-reset', 'app-install', 'location']);
+    const { sessionId } = await liveSession(keyA, gps);
+    assert.equal((await set(sessionId, { location: { latitude: 91, longitude: 0 } })).statusCode, 400);
+    const lang = await set(sessionId, { locale: 'ar-EG' });
+    assert.equal(lang.statusCode, 400);
+    assert.match(lang.json().error.message, /per app/);
+    await dropDevice(gps);
+  });
+
+  test("another org's session is not found", async () => {
+    await clearFleet();
+    const gps = await seedDevice(hostA, ['screen-stream', 'snapshot-reset', 'app-install', 'location']);
+    const { sessionId } = await liveSession(keyA, gps);
+    assert.equal((await set(sessionId, { location: { latitude: 1, longitude: 2 } }, keyB)).statusCode, 404);
+    await dropDevice(gps);
   });
 });
 

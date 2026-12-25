@@ -7,7 +7,7 @@ import { loadConfig } from '../../config.ts';
 import { appStore, BlobTooLargeError } from '../../appstore.ts';
 import { ApkParseError, readApkMetadata } from '../../apk.ts';
 import type { AppActionKind, CaptureKind } from '@mfarm/protocol';
-import { CAPTURE_KINDS } from '@mfarm/protocol';
+import { CAPTURE_KINDS, describeDeviceSettings, parseDeviceSettings, settingsCapabilities } from '@mfarm/protocol';
 
 /** The verbs that produce evidence rather than acting on an app. One list, in the protocol. */
 function isCaptureKind(k: AppActionKind): k is CaptureKind {
@@ -447,6 +447,53 @@ export async function appRoutes(app: FastifyInstance) {
       });
     },
   );
+
+  /**
+   * SET THE DEVICE UP MID-SESSION (ADR-0077): a location today, network conditions next. The same
+   * `settings` action `mfarm:deviceSettings` queues before a WebDriver session, so the worker's
+   * apply, read-back and undo-at-release are the ones already proven for personas (ADR-0064 §5).
+   *
+   * The device is the session's, as for every app action; the capability each setting needs is
+   * checked on the device in hand, so a phone that cannot take a mock location says so here rather
+   * than at the worker. 202 and an action to poll, like an install.
+   */
+  app.post<{ Params: { id: string }; Body: unknown }>('/sessions/:id/device-settings', async (req, reply) => {
+    const { orgId } = requireTenant(req);
+    const sessionId = req.params.id;
+    const parsed = parseDeviceSettings(req.body);
+    if ('error' in parsed) throw badRequest(`Device settings ${parsed.error}.`);
+    const settings = parsed.settings;
+    if (settings.locale) {
+      // A language is set on an app, and this route names none. The capability carries one.
+      throw badRequest('A language is set per app: pass it in `mfarm:deviceSettings` with `mfarm:appId`.');
+    }
+    const action = await withTenant(orgId, async (c) => {
+      const { rows: pre } = await c.query<{ state: string; device_id: string | null; capabilities: string[] | null }>(
+        `SELECT s.state::text AS state, s.device_id, d.capabilities
+           FROM sessions s LEFT JOIN devices d ON d.id = s.device_id WHERE s.id = $1`,
+        [sessionId],
+      );
+      if (!pre[0]) throw notFound('Session');
+      if (!LIVE_SESSION_STATES.includes(pre[0].state) || !pre[0].device_id) {
+        throw conflict('session_not_live', `Session ${sessionId} is ${pre[0].state} and holds no device.`);
+      }
+      const missing = settingsCapabilities(settings).filter((cap) => !(pre[0]!.capabilities ?? []).includes(cap));
+      if (missing.length) {
+        throw conflict('capability_missing', missing.includes('location') && missing.length === 1
+          ? 'The device on this session cannot take a location: it does not declare `location`.'
+          : `The device on this session does not declare ${missing.map((m) => `\`${m}\``).join(' and ')}, `
+            + 'so its reset is not proven to undo these settings.');
+      }
+      const row = await requestAppAction(c, { sessionId, kind: 'settings', settings });
+      if (!row) throw conflict('session_not_live', `Session ${sessionId} stopped holding a device.`);
+      return row;
+    });
+    return reply.code(202).send({
+      action: actionJson(action),
+      message: `Queued: ${describeDeviceSettings(settings)}. The worker applies it on its next heartbeat, `
+        + 'and it is undone when the session ends.',
+    });
+  });
 
   /** Every app action requested against one session, newest first. */
   app.get<{ Params: { id: string } }>('/sessions/:id/app-actions', async (req) => {

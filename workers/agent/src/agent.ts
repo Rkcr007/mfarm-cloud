@@ -1242,14 +1242,22 @@ export class Agent {
    */
   private async settingsAfterReset(backend: DeviceBackend): Promise<string | null> {
     const control = backend.control;
-    if (!control.settingsLeft) return null;
+    if (!control.settingsLeft && !control.locationLeft) return null;
     const name = control.info.localId;
     const apps = [...(this.localeApps.get(name) ?? [])];
-    let left = await control.settingsLeft(apps);
+    // ADR-0077: a location set by a session is part of what a reset must be seen to undo.
+    const leftNow = async () => {
+      const parts = [
+        control.settingsLeft ? await control.settingsLeft(apps) : null,
+        control.locationLeft ? await control.locationLeft() : null,
+      ].filter(Boolean);
+      return parts.length ? parts.join('; ') : null;
+    };
+    let left = await leftNow();
     if (left) {
       console.warn(`[agent] ${name}: the reset left settings behind (${left}); resetting again`);
       await control.resetToSnapshot();
-      left = await control.settingsLeft(apps);
+      left = await leftNow();
     }
     if (left) {
       console.error(`[agent] ${name}: settings survived two resets (${left}); reporting it for quarantine`);
@@ -1624,9 +1632,15 @@ export class Agent {
     };
 
     // A recovered device is held to the same proof as a released one (ADR-0064 §5).
-    if (control.settingsLeft) {
+    if (control.settingsLeft || control.locationLeft) {
       let left: string | null;
-      try { left = await control.settingsLeft([...(this.localeApps.get(name) ?? [])]); } catch (e) {
+      try {
+        const parts = [
+          control.settingsLeft ? await control.settingsLeft([...(this.localeApps.get(name) ?? [])]) : null,
+          control.locationLeft ? await control.locationLeft() : null,
+        ].filter(Boolean);
+        left = parts.length ? parts.join('; ') : null;
+      } catch (e) {
         left = `its settings could not be read back: ${(e as Error).message}`;
       }
       if (left) {
@@ -1752,13 +1766,25 @@ export class Agent {
   private async performAction(backend: DeviceBackend, r: AppActionRequest): Promise<void> {
     const control = backend.control;
     if (r.kind === 'settings') {
+      if (!r.settings) throw new Error('the control plane offered device settings with nothing to set');
+      // A location rides the same action and its own pair of methods (ADR-0077): a phone can take
+      // one without being able to take a font, so the two are checked apart.
+      const { location, ...rest } = r.settings;
+      if (location) {
+        if (!control.setLocation || !control.locationLeft) {
+          throw new Error(`${control.info.localId} cannot take a location: its reset is not proven to undo one.`);
+        }
+        // Nothing to remember here: every reset asks the backend's `locationLeft`, whether or not
+        // this agent set one, because an agent that restarted cannot know which sessions did.
+        await control.setLocation(location);
+      }
+      if (!Object.keys(rest).length) return;
       // Both halves, or neither: a backend that can set a phone up but not prove it undone must
       // not set it up (ADR-0064 §5). The control plane never offers this to such a device; this
       // is the second lock.
       if (!control.applySettings || !control.settingsLeft) {
         throw new Error(`${control.info.localId} cannot take device settings: its reset is not proven to undo them.`);
       }
-      if (!r.settings) throw new Error('the control plane offered device settings with nothing to set');
       if (r.settings.locale) {
         if (!r.packageName) throw new Error('a language was asked for with no app to set it on');
         // Remembered BEFORE applying: a half-applied language is still one to check after reset.
@@ -1766,7 +1792,7 @@ export class Agent {
         apps.add(r.packageName);
         this.localeApps.set(control.info.localId, apps);
       }
-      await control.applySettings(r.settings, r.packageName);
+      await control.applySettings(rest, r.packageName);
       return;
     }
     if (r.kind === 'install') {

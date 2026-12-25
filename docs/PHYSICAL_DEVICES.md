@@ -334,6 +334,19 @@ the whole blast radius.
 **A failed reset takes the device out of the pool.** That is the safety property: if cleanup could
 not finish, the next session must not get the device.
 
+**A mock location is removed too, whatever the mode (ADR-0077).** A session that set a location
+gave the shell `android:mock_location` and added a `gps` test provider. The release removes that
+provider, sets `mock_location` back to `default`, and reads both back. A phone that could not undo
+them is withheld from the pool.
+
+A phone declares `location` only if granting `mock_location` from adb works on it, which is found by
+trying. OxygenOS may refuse it, like its other shell writes (§8).
+
+The limits are the platform's:
+- an app that checks `Location.isMock()` sees a mock;
+- Google's fused provider may blend in Wi-Fi and cell fixes;
+- altitude cannot be set from the shell.
+
 ## 6a. Play Protect will refuse your APK, and what to do about it
 
 On a stock Android phone **every `adb install` is refused**. Play Protect vets APKs pushed over USB

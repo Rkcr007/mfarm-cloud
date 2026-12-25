@@ -1611,6 +1611,30 @@ describe('mfarm:appId', () => {
       assert.equal(await deviceState(dev), 'READY');
     });
 
+    test('a location alone needs only `location`, so a device that cannot take a font still takes one (ADR-0077)', async () => {
+      await clearFleet();
+      const [dev] = await seedDevices(1);
+      await withSystem((c) => c.query(
+        `UPDATE devices SET capabilities = capabilities || '["location"]'::jsonb WHERE id = $1`, [dev]));
+      const where = { location: { latitude: 51.5072, longitude: -0.1276 } };
+      const { reply, offered } = await serve(androidCaps({ 'mfarm:deviceSettings': where }));
+      assert.equal(reply.statusCode, 200, reply.body);
+      assert.deepEqual(offered.map((a) => a.kind), ['settings'], 'no app, no install; the location is still set first');
+      assert.deepEqual(offered[0]!.settings, where);
+    });
+
+    test('a location on a fleet that cannot take one is no capacity, by its name', async () => {
+      await clearFleet();
+      const [dev] = await seedDevices(1, { deviceSettings: true });
+      const r = await app.inject({
+        method: 'POST', url: '/wd/hub/session', headers: auth(keyA),
+        payload: androidCaps({ 'mfarm:deviceSettings': { location: { latitude: 1, longitude: 2 } } }),
+      });
+      assert.equal(r.json().value['mfarm:code'], 'no_capacity');
+      assert.match(r.json().value.message, /location/);
+      assert.equal(await deviceState(dev), 'READY');
+    });
+
     test('refused before a device is taken: an unknown setting, a language with no app, iOS', async () => {
       await clearFleet();
       const [dev] = await seedDevices(1, { appInstall: true, deviceSettings: true });

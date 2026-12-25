@@ -63,6 +63,9 @@ export const CAPABILITIES = [
                          // §5): declared only by a Cuttlefish device in powerwash mode, measured in
                          // E0.2. A phone's reset undoes only what a session installed, so a phone
                          // never declares it, and a session asking for settings never reaches one.
+  'location',            // the worker can set where the device believes it is AND undo it at
+                         // release (ADR-0077): a Cuttlefish device through its host's GNSS proxy, a
+                         // phone through a test location provider it was seen to accept.
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -1128,10 +1131,40 @@ export interface DeviceSettings {
   highContrast?: boolean;
   locale?: string;
   screen?: { width: number; height: number; density: number };
+  /**
+   * Where the device believes it is (ADR-0077). A Cuttlefish device takes it through its GNSS
+   * proxy on the host; a phone through a test location provider. Undone at release on both.
+   */
+  location?: DeviceLocation;
+}
+
+export interface DeviceLocation {
+  /** Degrees, WGS 84. */
+  latitude: number;
+  longitude: number;
+  /** Metres above sea level. Optional: absent keeps the device's default. */
+  altitude?: number;
+}
+
+/** A location as asked for, or why it cannot be. Shared by `deviceSettings.location` and the location route. */
+export function parseDeviceLocation(v: unknown): { location: DeviceLocation } | { error: string } {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { error: 'location must be { latitude, longitude, altitude? }' };
+  const o = v as Record<string, unknown>;
+  const extra = Object.keys(o).filter((k) => !['latitude', 'longitude', 'altitude'].includes(k));
+  if (extra.length) return { error: `location has unknown field ${extra.map((k) => JSON.stringify(k)).join(', ')}` };
+  const num = (x: unknown, lo: number, hi: number) => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+  if (!num(o.latitude, -90, 90)) return { error: 'location.latitude must be a number from -90 to 90' };
+  if (!num(o.longitude, -180, 180)) return { error: 'location.longitude must be a number from -180 to 180' };
+  if (o.altitude !== undefined && !num(o.altitude, -500, 9000)) return { error: 'location.altitude must be metres from -500 to 9000' };
+  const round = (x: number) => Math.round(x * 1e6) / 1e6;
+  return { location: {
+    latitude: round(o.latitude as number), longitude: round(o.longitude as number),
+    ...(o.altitude !== undefined ? { altitude: Math.round((o.altitude as number) * 10) / 10 } : {}),
+  } };
 }
 
 const LOCALE_RE = /^[a-z]{2,3}(-[A-Z][a-z]{3})?(-(?:[A-Z]{2}|\d{3}))?$/;
-const SETTING_KEYS = new Set(['fontScale', 'theme', 'highContrast', 'locale', 'screen']);
+const SETTING_KEYS = new Set(['fontScale', 'theme', 'highContrast', 'locale', 'screen', 'location']);
 
 /**
  * Settings as asked for, or why they cannot be. Strict, because a setting the worker silently
@@ -1168,8 +1201,25 @@ export function parseDeviceSettings(v: unknown): { settings: DeviceSettings } | 
     }
     out.screen = { width: sc.width as number, height: sc.height as number, density: sc.density as number };
   }
+  if (o.location !== undefined) {
+    const loc = parseDeviceLocation(o.location);
+    if ('error' in loc) return { error: loc.error };
+    out.location = loc.location;
+  }
   if (!Object.keys(out).length) return { error: 'names no setting' };
   return { settings: out };
+}
+
+/**
+ * The capabilities a device must declare to take these settings (ADR-0077). A location alone needs
+ * only `location`, which a phone can have; anything else needs `device-settings`, which it cannot.
+ */
+export function settingsCapabilities(s: DeviceSettings): Capability[] {
+  const { location, ...rest } = s;
+  return [
+    ...(Object.keys(rest).length ? ['device-settings' as const] : []),
+    ...(location ? ['location' as const] : []),
+  ];
 }
 
 /** Settings in words, for a session page, a share link and an error. */
@@ -1180,6 +1230,7 @@ export function describeDeviceSettings(s: DeviceSettings): string {
   if (s.highContrast !== undefined) parts.push(s.highContrast ? 'high-contrast text' : 'normal-contrast text');
   if (s.locale) parts.push(`app language ${s.locale}`);
   if (s.screen) parts.push(`screen ${s.screen.width}\u00d7${s.screen.height} at ${s.screen.density} dpi`);
+  if (s.location) parts.push(`location ${s.location.latitude}, ${s.location.longitude}`);
   return parts.join(', ');
 }
 

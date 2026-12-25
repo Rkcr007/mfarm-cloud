@@ -546,6 +546,20 @@ build used to install and crash on launch (D128). Both install doors (`mfarm app
 `mfarm app upload` warns at upload with how many of the farm's devices can run it. Upload a universal
 APK, or add `x86_64` to `abiFilters`, to run on the virtual devices.
 
+### 4.11 Where the device is — BUILT (2026-12-25, ADR-0077)
+
+A session can set the device's location. There are three ways:
+- `mfarm:deviceSettings: { location: { latitude, longitude } }` before the session starts;
+- `POST /v1/sessions/:id/device-settings` or `mfarm session location <id> <lat>,<lng>` during it;
+- the cockpit's **Device conditions** card.
+
+A virtual device gets it through its host-side GNSS proxy, so every app sees an ordinary fix. A phone
+gets a `gps` test provider, which an app checking `isMock()` can detect. Only a device that declares
+`location` is offered one.
+
+Every reset puts the default back and reads it back. A device that still has a session's location
+after two resets is quarantined, the same as for a font (ADR-0064 §5).
+
 ## 5. Other capabilities worth having
 
 | capability | why |

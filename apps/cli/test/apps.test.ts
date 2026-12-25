@@ -276,3 +276,31 @@ describe('mfarm app list', () => {
     }
   });
 });
+
+describe('mfarm session location', () => {
+  test('one comma-separated argument, so a western longitude is not read as an option', async () => {
+    const cp = await startControlPlane();
+    try {
+      const res = await runCli(['session', 'location', SESSION_ID, '51.5072,-0.1276,11', '--api', cp.url]);
+      assert.equal(res.code, 0, res.stderr);
+      assert.equal(res.stdout.trim(), INSTALL_ID);
+      assert.match(res.stderr, /undone when the session ends/);
+      const [sent] = cp.of('POST', `/v1/sessions/${SESSION_ID}/device-settings`);
+      assert.deepEqual(sent!.body, { location: { latitude: 51.5072, longitude: -0.1276, altitude: 11 } });
+    } finally {
+      await cp.close();
+    }
+  });
+
+  test('a malformed point is a usage error and reaches no server', async () => {
+    const cp = await startControlPlane();
+    try {
+      const res = await runCli(['session', 'location', SESSION_ID, '51.5', '--api', cp.url]);
+      assert.equal(res.code, 1, res.stderr);
+      assert.match(res.stderr, /<lat>,<lng>/);
+      assert.equal(cp.of('POST', `/v1/sessions/${SESSION_ID}/device-settings`).length, 0);
+    } finally {
+      await cp.close();
+    }
+  });
+});

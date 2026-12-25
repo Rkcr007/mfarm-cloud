@@ -1,4 +1,4 @@
-import type { Capability, DeviceSettings, FailureReason } from '@mfarm/protocol';
+import type { Capability, DeviceLocation, DeviceSettings, FailureReason } from '@mfarm/protocol';
 
 /**
  * The device abstraction — v2 decision 4, and deliberately NOT the v1 `DeviceAdapter`.
@@ -340,6 +340,16 @@ export interface DeviceControl {
    * anything here is not handed to the next tenant (`device-settings.ts`).
    */
   settingsLeft?(packages: string[]): Promise<string | null>;
+
+  /**
+   * Make the device believe it is at `location` (ADR-0077), or put it back at its own default with
+   * null. Declared as `location` only alongside `locationLeft`: a location is per session, and the
+   * next tenant must not find themselves in the last one's city.
+   */
+  setLocation?(location: DeviceLocation | null): Promise<void>;
+
+  /** After a reset: a sentence if a session's location may still be in force, else null. */
+  locationLeft?(): Promise<string | null>;
 
   /**
    * The address on THIS host that THIS device can reach it on — where `DeviceProxy` must listen.
