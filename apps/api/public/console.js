@@ -273,6 +273,8 @@ export const state = {
    */
   org: { members: [], keys: [], loaded: false, newKey: null, newKeyLabel: null,
          retiredKeys: false, snippetLang: 'wdio' },
+  /** The security audit log page (ADR-0072): one page of events at a time, newest first. */
+  audit: { events: [], nextBefore: null, loaded: false, loading: false, kind: '', failed: null },
   /**
    * The pairing screen's own state — ADR-0014.
    *
@@ -2153,7 +2155,7 @@ function watchScrollShadow() {
 
 /* ---------------------------------------------------------------------------- router */
 
-const ROUTES = new Set(['fleet', 'devices', 'apps', 'sessions', 'runs', 'ai', 'queue', 'health', 'launch', 'agents', 'tunnels', 'team', 'settings', 'infra']);
+const ROUTES = new Set(['fleet', 'devices', 'apps', 'sessions', 'runs', 'ai', 'queue', 'health', 'launch', 'agents', 'tunnels', 'team', 'audit', 'settings', 'infra']);
 
 /**
  * THE OLD ROUTES ARE NOT DELETED, THEY ARE LENSES.
@@ -2437,6 +2439,8 @@ function compactDuration(seconds) {
 
 function renderChrome() {
   const held = heldSession();
+  // The Audit log is an owner's or admin's page; a member is not shown a door to a 403 (ADR-0072).
+  if ($('nav-audit')) $('nav-audit').hidden = !isOrgAdmin();
 
   /**
    * THE MOST-READ ELEMENT IN THE CONSOLE, and it used to be written in the shortest possible form
@@ -12268,6 +12272,8 @@ export const NAV_PAGES = [
   { route: 'agents', label: 'Agents', icon: 'agents' },
   { route: 'tunnels', label: 'Tunnels', icon: 'agents' },
   { route: 'team', label: 'Team', icon: 'team' },
+  // An owner's or admin's page (ADR-0072), offered only to them, by the same rule as `operator`.
+  { route: 'audit', label: 'Audit log', icon: 'team', admin: true, aliases: ['security', 'sign-ins'] },
   { route: 'settings', label: 'Settings', icon: 'settings' },
 ];
 
@@ -12295,7 +12301,7 @@ export function commands() {
     { icon: 'launch',   label: 'Launch a device', group: 'Go to', run: () => go('#/launch') },
     // Every sidebar page, from the one table that lists them (#329). Infrastructure only for an
     // operator, by the rule below.
-    ...NAV_PAGES.filter((p) => !p.operator || isOperator()).map((p) => ({
+    ...NAV_PAGES.filter((p) => (!p.operator || isOperator()) && (!p.admin || isOrgAdmin())).map((p) => ({
       icon: p.icon, label: `Open ${p.label}`, aliases: p.aliases || [], group: 'Go to',
       run: () => go(`#/${p.route}`),
     })),
@@ -16500,6 +16506,132 @@ function screenTeam() {
   ];
 }
 
+/* ------------------------------------------------------------------ security audit log (ADR-0072) */
+
+/** What each kind of event is called on the page: a sentence fragment, read after the actor. */
+const AUDIT_WORDS = {
+  'auth.signin': 'signed in',
+  'auth.signout': 'signed out',
+  'member.added': 'added',
+  'member.removed': 'removed',
+  'member.role_changed': 'changed the role of',
+  'member.password_reset': 'reset the password of',
+  'apikey.created': 'created API key',
+  'apikey.revoked': 'revoked API key',
+  'mfa.enrolled': 'turned on two-step sign-in',
+  'mfa.disabled': 'turned off two-step sign-in',
+  'mfa.recovery_used': 'signed in with a recovery code',
+  'org.setting_changed': 'changed the setting',
+  'session.released_other': 'released a session opened by',
+  'password.reset_requested': 'asked for a password reset',
+  'password.reset': 'reset their password by email',
+  'account.signed_up': 'signed up',
+  'account.email_verified': 'verified their email',
+};
+
+/** The areas the filter offers, each a prefix the API understands. */
+const AUDIT_AREAS = [
+  ['', 'Everything'], ['auth', 'Sign-ins'], ['member', 'Members'], ['apikey', 'API keys'],
+  ['mfa', 'Two-step sign-in'], ['org', 'Settings'], ['session', 'Sessions'],
+];
+
+export async function loadAudit(more = false) {
+  const a = state.audit;
+  if (a.loading) return;
+  a.loading = true;
+  try {
+    const q = new URLSearchParams({ limit: '50' });
+    if (a.kind) q.set('kind', a.kind);
+    if (more && a.nextBefore) q.set('before', a.nextBefore);
+    const out = await api(`/v1/account/audit?${q}`);
+    a.events = more ? [...a.events, ...(out.events || [])] : (out.events || []);
+    a.nextBefore = out.nextBefore || null;
+    a.failed = null;
+  } catch (e) {
+    a.failed = e.message;
+  } finally {
+    a.loaded = true;
+    a.loading = false;
+  }
+}
+
+/** One event, said as a sentence: who, did what, to whom, and from where. */
+function auditLine(e) {
+  const who = e.actor.email || (e.actor.key ? `API key ${e.actor.key}` : e.kind === 'auth.signin' ? 'Someone' : 'The farm');
+  const refused = e.outcome === 'refused';
+  const verb = refused && e.kind === 'auth.signin' ? 'failed to sign in as' : (AUDIT_WORDS[e.kind] || e.kind);
+  const whom = e.target.email || (e.kind === 'session.released_other' && !e.target.email ? 'an API key' : null);
+  const what = e.target.other && e.kind !== 'session.released_other' ? e.target.other : null;
+  const extra = e.kind === 'member.role_changed' && e.detail?.from
+    ? ` (${e.detail.from} → ${e.detail.to})`
+    : e.kind === 'apikey.created' && e.detail?.label ? ` “${e.detail.label}”` : '';
+  const sentence = refused && e.kind === 'auth.signin'
+    ? `Someone ${verb} ${e.target.email || 'an unknown address'}`
+    : [who, verb, whom, what].filter(Boolean).join(' ') + extra;
+  return h('div', { class: 'inset row between' },
+    h('div', { class: 'stack tight' },
+      h('span', { class: 'row tight' },
+        refused ? h('span', { class: 'pill bad', text: 'refused' }) : null,
+        h('span', { class: 'secondary', text: sentence })),
+      h('p', { class: 'caption mono', text: [e.ip, e.userAgent].filter(Boolean).join(' · ') || 'no address recorded' }),
+    ),
+    h('span', { class: 'caption', title: e.occurredAt, text: when(e.occurredAt) }),
+  );
+}
+
+function screenAudit() {
+  const a = state.audit;
+  if (!isOrgAdmin()) {
+    return [
+      pageHead([{ label: 'Organisation' }], 'Audit log', ''),
+      card('Audit log', {}, empty('Only an owner or admin can read the audit log.',
+        'It records who signed in, who changed whose access, and which keys were made or revoked.')),
+    ];
+  }
+  if (!a.loaded) void loadAudit().then(render);
+  const filter = h('select', {
+    class: 'field', 'aria-label': 'Show',
+    onchange: (ev) => { a.kind = ev.target.value; a.loaded = false; a.events = []; render(); },
+  }, AUDIT_AREAS.map(([v, label]) => h('option', { value: v, selected: a.kind === v, text: label })));
+  const csv = `/v1/account/audit?format=csv${a.kind ? `&kind=${encodeURIComponent(a.kind)}` : ''}`;
+
+  return [
+    pageHead([{ label: 'Organisation' }], 'Audit log',
+      'Sign-ins, access changes, keys and settings, newest first',
+      h('a', { class: 'btn ghost', href: csv, download: '', text: 'Export CSV' })),
+    h('div', { class: 'split' },
+      h('div', { class: 'content' },
+        card('Events', {},
+          h('div', { class: 'row tight' }, h('span', { class: 'micro', text: 'Show' }), filter),
+          !a.loaded
+            ? h('p', { class: 'empty' }, h('strong', { text: 'Loading…' }))
+            : a.failed
+              ? empty('Could not load the audit log.', a.failed)
+              : a.events.length
+                ? h('div', { class: 'stack mt-md' }, a.events.map(auditLine))
+                : empty('Nothing recorded yet.', 'Events appear here from the moment this log was switched on; nothing before it was kept.'),
+          a.nextBefore
+            ? h('p', { class: 'row mt-md' }, btn(a.loading ? 'Loading…' : 'Older events', 'ghost',
+                () => void loadAudit(true).then(render)))
+            : null,
+        ),
+      ),
+      h('div', { class: 'rail' },
+        card('What this records', {},
+          h('p', { class: 'caption' },
+            'Every sign-in that worked or did not, sign-outs, people added, removed, re-roled or reset, '
+            + 'API keys made and revoked, two-step sign-in turned on or off, organisation settings changed, '
+            + 'and a session released by somebody other than the person or key that opened it.'),
+          h('p', { class: 'caption mt-sm' },
+            'Each line keeps who did it, to whom, the address and browser it came from, and when. Nobody can '
+            + 'edit or delete a line. Lines older than this farm\'s retention (400 days unless the operator '
+            + 'changed it) are removed.'),
+        ),
+      ),
+    ),
+  ];
+}
+
 /**
  * APPEARANCE — the one setting in this console that is purely the reader's.
  *
@@ -17147,6 +17279,7 @@ export const SCREENS = {
   ai: () => screenAi(),
   airun: () => screenAiRun(),
   team: () => screenTeam(),
+  audit: () => screenAudit(),
   settings: () => screenSettings(),
 };
 
@@ -17184,7 +17317,7 @@ for (const ev of ['pointerup', 'pointercancel']) {
 const PAGE_TITLES = {
   fleet: 'Fleet', devices: 'Devices', apps: 'Apps', sessions: 'Sessions', runs: 'Runs', queue: 'Queue',
   health: 'Health', launch: 'Start a device', launching: 'Starting a device', agents: 'Agents',
-  tunnels: 'Tunnels', team: 'Team', settings: 'Settings', infra: 'Infrastructure', ai: 'AI testing',
+  tunnels: 'Tunnels', team: 'Team', audit: 'Audit log', settings: 'Settings', infra: 'Infrastructure', ai: 'AI testing',
 };
 
 export function documentTitle() {

@@ -373,6 +373,8 @@ services:
       PG_SYSTEM_POOL_MAX: ${PG_SYSTEM_POOL_MAX:-5}
       PG_CONNECT_TIMEOUT_MS: ${PG_CONNECT_TIMEOUT_MS:-10000}
       COMMAND_RETENTION_HOURS: ${COMMAND_RETENTION_HOURS:-72}
+      # Days the security audit log keeps an event (ADR-0072): 30 to 3650.
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-400}
 
       # ---------------------------------------------------------------- video evidence (ADR-0032)
       #

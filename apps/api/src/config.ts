@@ -180,6 +180,12 @@ export interface Config {
   commandRetentionHours: number;
 
   /**
+   * How long the security audit log keeps a row (ADR-0072), in days. 400 by default: a year and a
+   * month, so "who had access this time last year" still has an answer.
+   */
+  auditRetentionDays: number;
+
+  /**
    * Public base url of the data-plane route, or null when no live view is reachable.
    *
    * The worker's own `hosts.endpoint` is what a program on the network dials. This is what a
@@ -879,6 +885,10 @@ export function parseConfig(env: Env): Config {
     env.COMMAND_RETENTION_HOURS, 'COMMAND_RETENTION_HOURS', 3 * 24, 1, 365 * 24, problems,
   );
 
+  const auditRetentionDays = intVar(
+    env.AUDIT_RETENTION_DAYS, 'AUDIT_RETENTION_DAYS', 400, 30, 3650, problems,
+  );
+
   // 512 MB. Comfortably past a large debug build with every ABI in it, and far short of a number
   // that lets one upload fill the disk the snapshots live on.
   const appMaxUploadBytes = intVar(
@@ -969,6 +979,7 @@ export function parseConfig(env: Env): Config {
     videoRecording,
     videoRetentionHours,
     commandRetentionHours,
+    auditRetentionDays,
     dataPlanePublicBase,
     turnUrls,
     turnSecretSource: turnSecret ? 'environment' as const : 'none' as const,

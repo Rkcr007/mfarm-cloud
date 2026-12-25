@@ -8,6 +8,7 @@ import { createEnrollment, listEnrollments, revokeEnrollment } from '../../enrol
 import { hashPassword } from '../../users.ts';
 import { usage, usageByDay } from '../../metering.ts';
 import { counts, deviceReliability } from '../../attempts.ts';
+import { eventsCsv, fromRequest, listSecurityEvents, recordSecurityEvent } from '../../audit.ts';
 
 /**
  * An ISO date from a query string, or null when absent.
@@ -234,6 +235,9 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
         throw badRequest('`autoDelete` must be true or false.');
       }
 
+      const before = await withTenant(orgId, async (c) => (await c.query<{
+        evidence_retention_days: number; evidence_auto_delete: boolean;
+      }>('SELECT evidence_retention_days, evidence_auto_delete FROM orgs WHERE id = $1', [orgId])).rows[0]);
       const row = await withTenant(orgId, async (c) => (await c.query<{
         evidence_retention_days: number; evidence_auto_delete: boolean;
       }>(
@@ -244,6 +248,14 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       RETURNING evidence_retention_days, evidence_auto_delete`,
         [orgId, days ?? null, auto ?? null],
       )).rows[0]);
+
+      await recordSecurityEvent({
+        orgId, kind: 'org.setting_changed', target: 'evidence_retention', ...(await fromRequest(req)),
+        detail: {
+          from: { retentionDays: before?.evidence_retention_days, autoDelete: before?.evidence_auto_delete },
+          to: { retentionDays: row.evidence_retention_days, autoDelete: row.evidence_auto_delete },
+        },
+      });
 
       return {
         retentionDays: row.evidence_retention_days,
@@ -386,6 +398,11 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
         }
         const userId = made.rows[0].id;
         await c.query('INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, $3)', [orgId, userId, role]);
+        // In this transaction: the event commits with the change it describes, or neither does.
+        await recordSecurityEvent({
+          orgId, kind: 'member.added', ...(await fromRequest(req, c)),
+          targetUserId: userId, targetEmail: email, detail: { role, newAccount: true },
+        }, c);
         return { userId, created: true, role, passwordSet: true, added: true };
       }
 
@@ -434,6 +451,16 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
          RETURNING role`,
         [orgId, user.id, newRole],
       );
+
+      const who = { ...(await fromRequest(req, c)), targetUserId: user.id, targetEmail: email };
+      if (!here) {
+        await recordSecurityEvent({ orgId, kind: 'member.added', ...who, detail: { role: newRole, newAccount: false } }, c);
+      } else if (here.role !== newRole) {
+        await recordSecurityEvent({ orgId, kind: 'member.role_changed', ...who, detail: { from: here.role, to: newRole } }, c);
+      }
+      if (digest) {
+        await recordSecurityEvent({ orgId, kind: 'member.password_reset', ...who }, c);
+      }
       return { userId: user.id, created: false, role: m.rows[0].role, passwordSet: Boolean(digest), added: !here };
     });
 
@@ -485,7 +512,12 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
         }
       }
 
+      const gone = await c.query<{ email: string }>('SELECT email FROM users WHERE id = $1', [target]);
       await c.query('DELETE FROM memberships WHERE org_id = $1 AND user_id = $2', [orgId, target]);
+      await recordSecurityEvent({
+        orgId, kind: 'member.removed', ...(await fromRequest(req, c)),
+        targetUserId: target, targetEmail: gone.rows[0]?.email ?? null, detail: { role: existing.rows[0].role },
+      }, c);
       // This org's sessions end here: deleted, and `authenticateSession` joins the membership, so
       // one that slipped through would fail anyway.
       //
@@ -590,6 +622,10 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const created = await createApiKey(orgId, label, { scope: rawScope, expiresAt, createdBy: userId });
+      await recordSecurityEvent({
+        orgId, kind: 'apikey.created', ...(await fromRequest(req)), target: created.prefix,
+        detail: { label, scope: created.scope, expiresAt: created.expiresAt ? created.expiresAt.toISOString() : null },
+      });
       return reply.code(201).send({
         key: {
           prefix: created.prefix,
@@ -608,8 +644,57 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     const { orgId } = requireOrgAdmin(req);
     const ok = await revokeApiKey(orgId, req.params.prefix);
     if (!ok) throw notFound('API key');
+    await recordSecurityEvent({
+      orgId, kind: 'apikey.revoked', ...(await fromRequest(req)), target: req.params.prefix,
+    });
     return { revoked: true };
   });
+
+  // ------------------------------------------------------------------ security audit log
+
+  /**
+   * GET /v1/account/audit — this org's security events, newest first (ADR-0072). OWNER OR ADMIN.
+   *
+   * Paged by an id cursor: `nextBefore` is passed back as `before`, so a page never shifts under the
+   * reader as new events arrive at the top. `kind` filters by a whole kind (`member.removed`) or an
+   * area (`member`). `format=csv` returns the same rows as a CSV file, up to 10,000 of them, which is
+   * the export; `from` and `to` bound it in time.
+   *
+   * A signed-in person only, as every other admin page: an API key is a CI credential, and the log
+   * of who changed whose credentials is not something CI needs to read.
+   */
+  app.get<{ Querystring: { limit?: string; before?: string; kind?: string; from?: string; to?: string; format?: string } }>(
+    '/account/audit',
+    async (req, reply) => {
+      const { orgId } = requireOrgAdmin(req);
+      const q = req.query;
+      const csv = q.format === 'csv';
+      if (q.format !== undefined && q.format !== 'csv' && q.format !== 'json') {
+        throw badRequest('`format` is `json` (the default) or `csv`.');
+      }
+      if (q.before !== undefined && !/^[0-9]{1,18}$/.test(q.before)) throw badRequest('`before` is the `nextBefore` of the previous page.');
+      if (q.kind !== undefined && !/^[a-z_]{1,32}(\.[a-z_]{1,32})?$/.test(q.kind)) {
+        throw badRequest('`kind` is an event kind like `member.removed`, or an area like `member`.');
+      }
+      const from = parseWhen(q.from);
+      const to = parseWhen(q.to);
+      const limit = csv ? 10_000 : Math.min(Math.max(Number(q.limit) || 50, 1), 200);
+
+      const events = await listSecurityEvents(orgId, { limit, before: q.before ?? null, kind: q.kind ?? null, from, to });
+      if (csv) {
+        const day = new Date().toISOString().slice(0, 10);
+        return reply
+          .header('content-type', 'text/csv; charset=utf-8')
+          .header('content-disposition', `attachment; filename="mfarm-audit-${day}.csv"`)
+          .send(eventsCsv(events));
+      }
+      return {
+        events,
+        // Null on the last page: fewer rows than asked for means there is nothing older.
+        nextBefore: events.length === limit ? events[events.length - 1]!.id : null,
+      };
+    },
+  );
 
   /**
    * ------------------------------------------------------------------- agent enrollment tokens

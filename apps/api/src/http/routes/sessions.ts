@@ -49,6 +49,9 @@ import { requireTenant } from '../server.ts';
 import { notFound, badRequest } from '../errors.ts';
 import { idempotencyKey, claim, complete, abandon } from '../idempotency.ts';
 import { recordSessionEvent } from '../../executionEvents.ts';
+import { fromRequest, recordSecurityEvent } from '../../audit.ts';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const createSchema = {
   body: {
@@ -587,8 +590,30 @@ export async function sessionRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string } }>('/sessions/:id', async (req, reply) => {
     const { orgId } = requireTenant(req);
+    // Whose it was, read through RLS BEFORE the release, for the audit log (ADR-0072). A uuid that
+    // is not a uuid finds nothing here and the release below answers it.
+    const opener = UUID_RE.test(req.params.id)
+      ? await withTenant(orgId, async (c) => (await c.query<{ user_id: string | null; email: string | null; device: string | null }>(
+        `SELECT s.user_id, u.email, d.local_id AS device FROM sessions s
+           LEFT JOIN users u ON u.id = s.user_id LEFT JOIN devices d ON d.id = s.device_id
+          WHERE s.id = $1`, [req.params.id])).rows[0] ?? null)
+      : null;
     const ok = await release(orgId, req.params.id, 'client_request');
     if (!ok) throw notFound('Active session');
+    /**
+     * SOMEBODY ELSE'S SESSION, released, is an audit event: a person releasing one a colleague or a
+     * CI key opened, or a key releasing one a person opened (#355, ADR-0072). Releasing your own is
+     * the ordinary end of a session and is not logged here.
+     */
+    const p = req.principal;
+    const actorUser = p?.kind === 'user' ? p.userId : null;
+    if (opener && (opener.user_id ?? null) !== actorUser) {
+      await recordSecurityEvent({
+        orgId, kind: 'session.released_other', ...(await fromRequest(req)), target: req.params.id,
+        targetUserId: opener.user_id, targetEmail: opener.email,
+        detail: { device: opener.device, openedBy: opener.user_id ? 'person' : 'api key' },
+      });
+    }
     /**
      * `device-released`, which is NOT the same event as `session-ended` (migration 030).
      *

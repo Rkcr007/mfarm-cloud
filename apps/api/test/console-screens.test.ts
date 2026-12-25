@@ -420,6 +420,7 @@ describe('every screen renders', () => {
     { name: 'infra' },
     { name: 'agents' },
     { name: 'team' },
+    { name: 'audit' },
     { name: 'settings' },
     { name: 'launching', id: 'sess-1' },
     { name: 'ai' },
@@ -6405,6 +6406,54 @@ describe('the infrastructure operations centre', () => {
       'a non-operator is offered Infrastructure in the palette');
     mod.state.me.operator = true;
     assert.ok(mod.commands().some((c: { label: string }) => /Open Infrastructure/.test(c.label)));
+  });
+
+  /**
+   * ADR-0072: the Audit log is an owner's or admin's page. A member is offered no door to it, and the
+   * page says each event as a sentence with where it came from.
+   */
+  describe('the audit log page', () => {
+    const el = (id: string) => (globalThis as any).document.getElementById(id);
+    const seedAudit = () => {
+      seed({ name: 'audit' });
+      mod.state.audit = {
+        loaded: true, loading: false, kind: '', failed: null, nextBefore: '41',
+        events: [
+          { id: '43', occurredAt: new Date().toISOString(), kind: 'member.role_changed', outcome: 'ok',
+            actor: { userId: 'u1', email: 'someone@mfarm.local', key: null },
+            target: { userId: 'u2', email: 'priya@example.test', other: null },
+            ip: '203.0.113.7', userAgent: 'Firefox', detail: { from: 'member', to: 'admin' } },
+          { id: '42', occurredAt: new Date().toISOString(), kind: 'auth.signin', outcome: 'refused',
+            actor: { userId: null, email: null, key: null },
+            target: { userId: 'u2', email: 'priya@example.test', other: null },
+            ip: '198.51.100.9', userAgent: null, detail: { reason: 'invalid_credentials' } },
+        ],
+      };
+    };
+
+    test('an admin reads events as sentences, with the address, and can export and page', () => {
+      seedAudit();
+      const text = textOf(mod.SCREENS.audit());
+      assert.match(text, /someone@mfarm\.local changed the role of priya@example\.test \(member → admin\)/);
+      assert.match(text, /Someone failed to sign in as priya@example\.test/);
+      assert.match(text, /203\.0\.113\.7 · Firefox/);
+      const csv = findByText(mod.SCREENS.audit(), 'Export CSV', 'a');
+      assert.ok(csv);
+      assert.equal(csv.getAttribute('href'), '/v1/account/audit?format=csv');
+      assert.ok(findByText(mod.SCREENS.audit(), 'Older events'), 'a next page exists and nothing offers it');
+    });
+
+    test('a member is shown no door to it: not the sidebar, not the palette, not the page', () => {
+      seedAudit();
+      mod.state.me.role = 'member';
+      mod.render();
+      assert.equal(el('nav-audit').hidden, true);
+      assert.ok(!mod.commands().some((c: { label: string }) => c.label === 'Open Audit log'));
+      assert.match(textOf(mod.SCREENS.audit()), /Only an owner or admin can read the audit log/);
+      mod.state.me.role = 'admin';
+      mod.render();
+      assert.equal(el('nav-audit').hidden, false);
+    });
   });
 
   /**
