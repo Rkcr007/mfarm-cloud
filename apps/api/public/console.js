@@ -16888,8 +16888,10 @@ function addMemberDialog(existing) {
   formDialog({
     title: existing ? `Reset password for ${existing.email}` : 'Add someone',
     lead: existing
-      ? 'Their existing browser sessions end immediately. Tell them the new password yourself — there is no email on this farm.'
-      : 'No invite is sent. Copy the password and pass it on yourself.',
+      ? 'Their existing browser sessions end immediately. Tell them the new password yourself — there is no email on this farm. '
+        + 'A person who also belongs to another organisation keeps their own password; only they can change it.'
+      : 'No invite is sent. Copy the password and pass it on yourself. If they already have an account on this farm, '
+        + 'empty the password: they are added with the one they have.',
     fields: [
       existing ? null : h('label', { class: 'stack tight' }, h('span', { class: 'micro', text: 'Email' }), emailInput),
       h('label', { class: 'stack tight' }, h('span', { class: 'micro', text: 'Password' }), passInput),
@@ -16903,8 +16905,12 @@ function addMemberDialog(existing) {
       // A refusal is thrown to the dialog, which keeps the generated password and the role on screen
       // (#332). It used to close and toast, so a typo in the address cost the person both.
       const out = await api('/v1/account/members', { method: 'POST', body: { email, password, role } });
-      const done = out.created ? 'Added' : 'Password reset';
-      toast(done, `${email} · ${role} · password ${password}`);
+      // `passwordSet` and not `created`: an existing person added from another organisation keeps
+      // their own password, so "not created" no longer means "reset" (D127).
+      const done = out.created ? 'Added' : out.passwordSet ? 'Password reset' : out.added ? 'Added' : 'Role changed';
+      toast(done, out.passwordSet
+        ? `${email} · ${out.member.role} · password ${password}`
+        : `${email} · ${out.member.role} · they sign in with their own password`);
       await refreshAfterDone(done, refreshOrg);
       render();
     },

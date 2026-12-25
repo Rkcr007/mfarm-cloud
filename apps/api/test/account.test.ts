@@ -28,8 +28,9 @@ const PASSWORD = 'correct horse battery staple';
 
 interface Session { cookie: string; csrf: string }
 
-async function signIn(email: string, password = PASSWORD): Promise<Session> {
-  const res = await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email, password } });
+async function signIn(email: string, password = PASSWORD, org?: string): Promise<Session> {
+  const res = await app.inject({ method: 'POST', url: '/v1/auth/login',
+    payload: { email, password, ...(org ? { org } : {}) } });
   assert.equal(res.statusCode, 200, `sign-in for ${email} failed: ${res.body}`);
   const raw = Array.isArray(res.headers['set-cookie'])
     ? res.headers['set-cookie'][0] : String(res.headers['set-cookie']);
@@ -220,13 +221,15 @@ describe('team', () => {
     assert.equal(res.statusCode, 400);
   });
 
-  test('the only owner cannot be removed', async () => {
+  test('the only owner cannot be removed by an admin', async () => {
+    // Since D127 an admin may not remove ANY owner (403), which is checked before the last-owner
+    // rule; an owner removing another owner leaves at least one, and nobody may remove themselves.
     const s = await signIn(ADMIN);
     const owner = (await as(s, 'GET', '/v1/account/members')).json().members
       .find((m: { email: string }) => m.email === OWNER);
     const res = await as(s, 'DELETE', `/v1/account/members/${owner.userId}`);
-    assert.equal(res.statusCode, 409);
-    assert.equal(res.json().error.code, 'last_owner');
+    assert.equal(res.statusCode, 403);
+    await signIn(OWNER);
   });
 
   test('removing a member revokes their access immediately', async () => {
@@ -255,6 +258,146 @@ describe('team', () => {
     await signIn(OUTSIDER);
   });
 });
+
+// ------------------------------------------------------------------ the org boundary (D127)
+
+/**
+ * A password is the PERSON's, farm-wide; a membership is the org's. The old route was one upsert on
+ * `users` keyed by email, so an admin of one org could set the password of anybody on the farm.
+ * Every test here names the observable difference: the victim's OWN password still signs them in,
+ * and their OWN sessions in their own org keep working.
+ */
+describe('an admin of one org cannot take over a person in another', () => {
+  async function userId(email: string): Promise<string> {
+    return withSystem(async (c) => (await c.query<{ id: string }>(
+      'SELECT id FROM users WHERE lower(email) = lower($1)', [email])).rows[0].id);
+  }
+
+  test("a password for another org's person is refused, and theirs still works", async () => {
+    const victim = `victim-${randomUUID()}@example.test`;
+    await upsertUser(victim, PASSWORD, otherOrgId, 'member');
+    const theirs = await signIn(victim);
+
+    const admin = await signIn(ADMIN);
+    const res = await as(admin, 'POST', '/v1/account/members', { email: victim, password: 'z'.repeat(16) });
+    assert.equal(res.statusCode, 409, res.body);
+    assert.equal(res.json().error.code, 'password_not_yours');
+
+    // The old route answered 200 here, and both of these then failed.
+    await signIn(victim, PASSWORD);
+    const bad = await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: victim, password: 'z'.repeat(16) } });
+    assert.equal(bad.statusCode, 401, 'the password the other org chose must not sign anybody in');
+    assert.equal((await as(theirs, 'GET', '/v1/account/members')).statusCode, 200,
+      'their sessions in their own org must survive another org asking');
+    // and nothing was half-done: no membership in the asking org either
+    const joined = await withSystem(async (c) => (await c.query(
+      'SELECT 1 FROM memberships WHERE org_id = $1 AND user_id = $2', [orgId, await userId(victim)])).rowCount);
+    assert.equal(joined, 0);
+  });
+
+  test('a person from another org can be added WITHOUT a password, and keeps their own', async () => {
+    const victim = `shared-${randomUUID()}@example.test`;
+    await upsertUser(victim, PASSWORD, otherOrgId, 'member');
+    const theirs = await signIn(victim);
+
+    const admin = await signIn(ADMIN);
+    const res = await as(admin, 'POST', '/v1/account/members', { email: victim, role: 'member' });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(res.json().created, false);
+    assert.equal(res.json().passwordSet, false);
+    assert.equal(res.json().added, true);
+
+    assert.equal((await as(theirs, 'GET', '/v1/account/members')).statusCode, 200,
+      'adding them to a second org must not sign them out of the first');
+    const here = await app.inject({ method: 'POST', url: '/v1/auth/login',
+      payload: { email: victim, password: PASSWORD, org: await slugOf(orgId) } });
+    assert.equal(here.statusCode, 200, 'they sign in to the new org with the password they already had');
+    assert.equal(here.json().orgId, orgId);
+
+    // Once they are in two orgs, even the org that added them may not reset them.
+    const reset = await as(admin, 'POST', '/v1/account/members', { email: victim, password: 'y'.repeat(16) });
+    assert.equal(reset.statusCode, 409);
+    await signIn(victim, PASSWORD);
+  });
+
+  test("removing a shared person does not sign them out of their other org", async () => {
+    const victim = `removed-${randomUUID()}@example.test`;
+    await upsertUser(victim, PASSWORD, otherOrgId, 'member');
+    const admin = await signIn(ADMIN);
+    assert.equal((await as(admin, 'POST', '/v1/account/members', { email: victim })).statusCode, 200);
+    // Named explicitly: with two plain memberships the default org is not defined.
+    const theirs = await signIn(victim, PASSWORD, await slugOf(otherOrgId));
+
+    const res = await as(admin, 'DELETE', `/v1/account/members/${await userId(victim)}`);
+    assert.equal(res.statusCode, 200);
+    // The old route bumped the farm-wide credential epoch here, which ended this session too.
+    assert.equal((await as(theirs, 'GET', '/v1/account/members')).statusCode, 200,
+      "one org's removal must not end a session in another org");
+  });
+
+  test('an org that adds somebody as an owner does not decide where they land next', async () => {
+    const victim = `landing-${randomUUID()}@example.test`;
+    await upsertUser(victim, PASSWORD, otherOrgId, 'member');
+    await signIn(victim);   // their only org, so this is where they last were
+    const owner = await signIn(OWNER);
+    assert.equal((await as(owner, 'POST', '/v1/account/members', { email: victim, role: 'owner' })).statusCode, 200);
+
+    const res = await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: victim, password: PASSWORD } });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().orgId, otherOrgId,
+      'with no org named, a person signs in where they last were, not where somebody made them an owner');
+  });
+
+  test('a fleet operator is never reset through an org', async () => {
+    const op = `op-${randomUUID()}@example.test`;
+    await upsertUser(op, PASSWORD, orgId, 'member');
+    await withSystem((c) => c.query('UPDATE users SET operator = true WHERE lower(email) = lower($1)', [op]));
+    const admin = await signIn(ADMIN);
+    const res = await as(admin, 'POST', '/v1/account/members', { email: op, password: 'x'.repeat(16) });
+    assert.equal(res.statusCode, 409);
+    await signIn(op, PASSWORD);
+  });
+
+  test("an admin cannot reset an owner's password, demote them, make an owner, or remove one", async () => {
+    const owner2 = `owner2-${randomUUID()}@example.test`;
+    await upsertUser(owner2, PASSWORD, orgId, 'owner');
+    const admin = await signIn(ADMIN);
+
+    const reset = await as(admin, 'POST', '/v1/account/members', { email: owner2, password: 'w'.repeat(16) });
+    assert.equal(reset.statusCode, 403);
+    await signIn(owner2, PASSWORD);
+
+    const demote = await as(admin, 'POST', '/v1/account/members', { email: owner2, role: 'member' });
+    assert.equal(demote.statusCode, 403);
+
+    const promote = await as(admin, 'POST', '/v1/account/members', { email: ADMIN, role: 'owner' });
+    assert.equal(promote.statusCode, 403, 'an admin must not be able to make themselves an owner');
+
+    const remove = await as(admin, 'DELETE', `/v1/account/members/${await userId(owner2)}`);
+    assert.equal(remove.statusCode, 403);
+  });
+
+  test('the last owner cannot be demoted', async () => {
+    const solo = await withSystem(async (c) => (await c.query<{ id: string }>(
+      `INSERT INTO orgs (slug, name) VALUES ($1,'Solo') RETURNING id`, [`acct-solo-${randomUUID()}`])).rows[0].id);
+    const only = `only-${randomUUID()}@example.test`;
+    await upsertUser(only, PASSWORD, solo, 'owner');
+    const s = await signIn(only);
+    const res = await as(s, 'POST', '/v1/account/members', { email: only, role: 'admin' });
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.json().error.code, 'last_owner');
+  });
+
+  test('a new address still needs a password', async () => {
+    const admin = await signIn(ADMIN);
+    const res = await as(admin, 'POST', '/v1/account/members', { email: `nopass-${randomUUID()}@example.test` });
+    assert.equal(res.statusCode, 400);
+  });
+});
+
+async function slugOf(id: string): Promise<string> {
+  return withSystem(async (c) => (await c.query<{ slug: string }>('SELECT slug FROM orgs WHERE id = $1', [id])).rows[0].slug);
+}
 
 // ------------------------------------------------------------------ api keys
 

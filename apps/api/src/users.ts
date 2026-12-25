@@ -100,7 +100,14 @@ export async function login(email: string, password: string, orgSlug?: string): 
          JOIN memberships m ON m.user_id = u.id
          JOIN orgs o ON o.id = m.org_id
         WHERE lower(u.email) = lower($1)
-        ORDER BY (o.slug = $2) DESC, m.role = 'owner' DESC`,
+        -- With no org named: the org this person last signed in to, then one they own. "Last signed
+        -- in to" comes first since D127: any org can ADD an existing person (keeping their own
+        -- password), and with owner-first ordering an org that added somebody as an owner decided
+        -- where that person landed next time, uploads and all.
+        ORDER BY (o.slug = $2) DESC,
+                 (SELECT max(s.created_at) FROM user_sessions s
+                   WHERE s.user_id = u.id AND s.org_id = m.org_id) DESC NULLS LAST,
+                 m.role = 'owner' DESC`,
       [email, orgSlug ?? null],
     );
 
