@@ -1,3 +1,4 @@
+import { instrumentOn, maestroAvailable, maestroOn } from '../native-runner.ts';
 import { abiBridgeOf, nativeAbisOf } from '../abi.ts';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -102,6 +103,8 @@ export interface CuttlefishOptions {
    * WORKING LIVE VIEW on this cvd build — see `powerwash()` for the measurement. A farm used
    * interactively wants powerwash; one used only for automation wants snapshot.
    */
+  /** The Maestro CLI on this host (ADR-0080). Default `maestro` on PATH; absent, no `maestro` capability. */
+  maestroPath?: string;
   resetMode?: 'snapshot' | 'powerwash';
   publicHost?: string;
   osVersion?: string;
@@ -348,6 +351,8 @@ export class CuttlefishDevice implements DeviceControl {
       capabilities: [
         'screen-stream', 'input-datachannel',
         'app-install', 'logcat', 'screenshot', 'ui-hierarchy',
+        // ADR-0080: `am instrument` needs nothing an installable device lacks.
+        'instrumentation',
       ] as Capability[],
       // The panel this device actually boots with. Unlike `model` above, this is not a claim that
       // could be false: `coldBoot` passes these exact numbers to cvd, and the console divides by
@@ -449,6 +454,7 @@ export class CuttlefishDevice implements DeviceControl {
     await this.refreshLocationCapability();
     await this.refreshNetworkCapability();
     await this.refreshCaptureCapability();
+    await this.refreshMaestroCapability();
 
     // In powerwash mode there is nothing to take and nothing to be stale: the reset is a first-boot
     // restore, so the whole snapshot apparatus below is skipped rather than kept warm for a path
@@ -1362,6 +1368,22 @@ export class CuttlefishDevice implements DeviceControl {
     if (/No activities found|Error|Exception/i.test(out)) {
       throw new Error(`could not launch ${packageName} on ${this.info.localId}: ${out.trim().split('\n').slice(-2).join(' ')}`);
     }
+  }
+
+  async instrument(testPackage: string, runner: string | undefined, args: (runner: string) => string[], timeoutMs: number): Promise<string> {
+    return instrumentOn('adb', this.adbSerial, testPackage, runner, args, timeoutMs);
+  }
+
+  /** Declared only where the host's Maestro CLI answers (ADR-0080). Not installed by the agent. */
+  private async refreshMaestroCapability(): Promise<void> {
+    const ok = await maestroAvailable(this.opts.maestroPath ?? 'maestro');
+    const listed = this.info.capabilities.includes('maestro');
+    if (ok && !listed) this.info.capabilities = [...this.info.capabilities, 'maestro'];
+    if (!ok && listed) this.info.capabilities = this.info.capabilities.filter((c) => c !== 'maestro');
+  }
+
+  async runMaestroFlow(flowYaml: string, timeoutMs: number): Promise<string> {
+    return maestroOn(this.opts.maestroPath ?? 'maestro', this.adbSerial, flowYaml, timeoutMs);
   }
 
   async uninstallApp(packageName: string): Promise<void> {

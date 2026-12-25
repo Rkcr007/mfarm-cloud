@@ -121,6 +121,13 @@ export interface UploadResult {
 
 export type AppActionKind = 'install' | 'launch' | 'uninstall';
 
+export interface TestResultSummary {
+  name: string;
+  status: 'passed' | 'failed' | 'skipped' | string;
+  failure?: string | null;
+  durationMs?: number | null;
+}
+
 export interface ActionSummary {
   id: string;
   /** Said by the control plane when the install is allowed with a caveat (ARM translation). */
@@ -133,6 +140,8 @@ export interface ActionSummary {
   error: string | null;
   requestedAt?: string;
   finishedAt?: string | null;
+  /** A native test run's counts (ADR-0080). */
+  result?: { passed: number; failed: number; skipped: number };
 }
 
 /**
@@ -404,6 +413,24 @@ export class ControlPlaneClient {
     const payload = res.body as { action?: ActionSummary; message?: string };
     if (!payload?.action?.id) throw new TransportError(`Malformed device-settings response: ${snippet(res.text)}`, 1);
     return { action: payload.action, message: typeof payload.message === 'string' ? payload.message : 'queued' };
+  }
+
+  /**
+   * Run native tests on the device a session holds (ADR-0080): `{ framework: 'espresso', testAppId,
+   * numShards?, shardIndex?, classes?, runner?, timeoutSeconds? }` or `{ framework: 'maestro', flow }`.
+   * Queued like an install; poll `getAction`, then read the tests with `getResults`.
+   */
+  async runNativeTests(sessionId: string, body: Record<string, unknown>): Promise<ActionSummary> {
+    const res = await this.request('POST', `/v1/sessions/${encodeURIComponent(sessionId)}/native-tests`, { body });
+    const payload = res.body as { action?: ActionSummary };
+    if (!payload?.action?.id) throw new TransportError(`Malformed native-tests response: ${snippet(res.text)}`, 1);
+    return payload.action;
+  }
+
+  /** Every test result a session has, in the order it was reported. */
+  async getResults(sessionId: string): Promise<TestResultSummary[]> {
+    const res = await this.request('GET', `/v1/sessions/${encodeURIComponent(sessionId)}/results`);
+    return (res.body as { results?: TestResultSummary[] })?.results ?? [];
   }
 
   async getAction(actionId: string): Promise<ActionSummary> {

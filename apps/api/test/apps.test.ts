@@ -1138,3 +1138,83 @@ describe('an app is named from its resource table', () => {
     assert.equal(await resolveViaApk(arsc), 'The Real Name');
   });
 });
+
+/** ADR-0080: a native test run is an action, and the tests it reports become the session's results. */
+describe('native tests on a session', () => {
+  const run = (sessionId: string, payload: unknown, key = keyA) => app.inject({
+    method: 'POST', url: `/v1/sessions/${sessionId}/native-tests`, headers: auth(key), payload: payload as object,
+  });
+
+  test('Espresso: queued with its shard, offered with the test APK, and every test becomes a result', async () => {
+    await clearFleet();
+    const runner = await seedDevice(hostA, ['screen-stream', 'snapshot-reset', 'app-install', 'instrumentation']);
+    const { sessionId } = await liveSession(keyA, runner);
+    const testAppId = (await uploadApk(keyA, buildApk({ packageName: 'com.acme.shop.test' }))).json().app.id;
+    const res = await run(sessionId, { framework: 'espresso', testAppId, numShards: 2, shardIndex: 1, classes: ['com.acme.LoginTest'] });
+    assert.equal(res.statusCode, 202, res.body);
+    assert.match(res.json().message, /Espresso shard 2 of 2/);
+    const actionId = res.json().action.id as string;
+
+    const beat = await app.inject({ method: 'POST', url: '/v1/workers/heartbeat', headers: auth(workerA) });
+    const offered = (beat.json().actions as Array<Record<string, unknown>>).find((a) => a.actionId === actionId)!;
+    assert.equal(offered.kind, 'instrument');
+    assert.equal(offered.packageName, 'com.acme.shop.test');
+    assert.deepEqual(offered.params, { framework: 'espresso', timeoutSeconds: 1800, numShards: 2, shardIndex: 1, classes: ['com.acme.LoginTest'] });
+    // The worker may read the test APK for this action, as it may for an install.
+    const blob = await app.inject({ method: 'GET', url: `/v1/apps/${testAppId}/blob?actionId=${actionId}`, headers: auth(workerA) });
+    assert.equal(blob.statusCode, 200);
+
+    const done = await app.inject({
+      method: 'POST', url: '/v1/workers/events', headers: auth(workerA),
+      payload: { actions: [{ actionId, ok: true, tests: [
+        { name: 'com.acme.LoginTest#signsIn', status: 'passed', durationMs: 900 },
+        { name: 'com.acme.LoginTest#rejectsBadPin', status: 'failed', failure: 'expected:<Wrong PIN>' },
+        { name: '', status: 'passed' },
+        { name: 'com.acme.LoginTest#odd', status: 'exploded' },
+      ] }] },
+    });
+    assert.deepEqual(done.json().actions, [{ actionId, accepted: true }]);
+    const action = (await app.inject({ method: 'GET', url: `/v1/app-actions/${actionId}`, headers: auth(keyA) })).json().action;
+    assert.equal(action.state, 'DONE');
+    assert.deepEqual(action.result, { passed: 1, failed: 1, skipped: 0 }, 'malformed entries are dropped, not counted');
+    const results = (await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/results`, headers: auth(keyA) })).json().results;
+    assert.deepEqual(results.map((r: { name: string; status: string }) => [r.name, r.status]), [
+      ['com.acme.LoginTest#signsIn', 'passed'], ['com.acme.LoginTest#rejectsBadPin', 'failed'],
+    ]);
+    assert.match(results[1].failure, /Wrong PIN/);
+
+    // A re-sent outcome writes nothing twice.
+    await app.inject({ method: 'POST', url: '/v1/workers/events', headers: auth(workerA),
+      payload: { actions: [{ actionId, ok: true, tests: [{ name: 'com.acme.LoginTest#signsIn', status: 'passed' }] }] } });
+    assert.equal((await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/results`, headers: auth(keyA) })).json().results.length, 2);
+    await withSystem(async (c) => {
+      await c.query('DELETE FROM app_actions WHERE device_id = $1', [runner]);
+      await c.query('DELETE FROM sessions WHERE device_id = $1', [runner]);
+      await c.query('DELETE FROM devices WHERE id = $1', [runner]);
+    });
+  });
+
+  test('refused by name: no capability, no Maestro on the host, a bad request, another org\'s test APK', async () => {
+    await clearFleet();
+    const { sessionId } = await liveSession(keyA, deviceA);
+    const mine = (await uploadApk(keyA, buildApk({ packageName: 'com.acme.mine.test' }))).json().app.id;
+    const no = await run(sessionId, { framework: 'espresso', testAppId: mine });
+    assert.equal(no.statusCode, 409);
+    assert.match(no.json().error.message, /does not declare `instrumentation`/);
+    const flow = await run(sessionId, { framework: 'maestro', flow: 'appId: com.acme\n---\n- launchApp\n' });
+    assert.equal(flow.statusCode, 409);
+    assert.match(flow.json().error.message, /Maestro CLI is not installed there/);
+    const bad = await run(sessionId, { framework: 'espresso', testAppId: mine, classes: ['x;rm'] });
+    assert.equal(bad.statusCode, 400);
+    assert.match(bad.json().error.message, /classes must be a list of class names/);
+
+    await withSystem((c) => c.query(`UPDATE devices SET capabilities = capabilities || '["instrumentation"]'::jsonb WHERE id = $1`, [deviceA]));
+    try {
+      const theirs = (await uploadApk(keyB, buildApk({ packageName: 'com.other.test' }))).json().app.id;
+      const res = await run(sessionId, { framework: 'espresso', testAppId: theirs });
+      assert.equal(res.statusCode, 404);
+    } finally {
+      await withSystem((c) => c.query(`UPDATE devices SET capabilities = capabilities - 'instrumentation' WHERE id = $1`, [deviceA]));
+    }
+  });
+});

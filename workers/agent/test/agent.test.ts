@@ -2639,3 +2639,70 @@ describe('a network log is proven undone by the reset, and its HAR is uploaded a
     await agent.shutdown();
   });
 });
+
+/** ADR-0080: a native test run installs the test APK, runs it, and reports every test it saw. */
+class InstrumentingDevice extends FakeDevice {
+  installed: string[] = [];
+  argv: string[] = [];
+  output = '';
+  async installApp(p: string) { this.installed.push(p); this.calls.push('install'); }
+  async instrument(pkg: string, runner: string | undefined, args: (r: string) => string[]) {
+    this.calls.push('instrument');
+    this.argv = args(runner ?? 'androidx.test.runner.AndroidJUnitRunner');
+    return this.output;
+  }
+  async runMaestroFlow(flow: string) {
+    this.calls.push(`maestro:${flow.length}`);
+    return '<testsuite><testcase name="login" classname="login" time="1.5"/></testsuite>';
+  }
+}
+
+describe('a native test run reports its tests on the action', () => {
+  type Act = (b: DeviceBackend, r: Record<string, unknown>) => Promise<unknown>;
+  const perform = (agent: Agent): Act => (agent as unknown as { performAction: Act }).performAction.bind(agent);
+  const stubApk = (agent: Agent) => {
+    (agent as unknown as { fetchApk: () => Promise<string> }).fetchApk = async () => '/tmp/test.apk';
+  };
+  const espresso = { framework: 'espresso', timeoutSeconds: 60, numShards: 2, shardIndex: 0 };
+
+  test('Espresso: the test APK is installed, the shard runs, and each test comes back', async () => {
+    const control = new InstrumentingDevice('ins-1');
+    control.output = 'INSTRUMENTATION_STATUS: class=com.acme.A\nINSTRUMENTATION_STATUS: test=ok\nINSTRUMENTATION_STATUS_CODE: 1\n'
+      + 'INSTRUMENTATION_STATUS: class=com.acme.A\nINSTRUMENTATION_STATUS: test=ok\nINSTRUMENTATION_STATUS_CODE: 0\n'
+      + 'INSTRUMENTATION_STATUS: class=com.acme.A\nINSTRUMENTATION_STATUS: test=bad\nINSTRUMENTATION_STATUS_CODE: 1\n'
+      + 'INSTRUMENTATION_STATUS: class=com.acme.A\nINSTRUMENTATION_STATUS: stack=boom\nINSTRUMENTATION_STATUS: test=bad\nINSTRUMENTATION_STATUS_CODE: -2\n'
+      + 'INSTRUMENTATION_CODE: -1\n';
+    const b: DeviceBackend & { control: InstrumentingDevice } = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `ins1-${randomUUID().slice(0, 8)}`);
+    stubApk(agent);
+    const tests = await perform(agent)(b, { kind: 'instrument', appId: randomUUID(), sha256: 'a'.repeat(64), packageName: 'com.acme.test', params: espresso });
+    assert.deepEqual(control.calls, ['install', 'instrument']);
+    assert.deepEqual(control.argv.slice(0, 8), ['-w', '-r', '-e', 'numShards', '2', '-e', 'shardIndex', '0']);
+    assert.deepEqual(tests, [
+      { name: 'com.acme.A#ok', status: 'passed' },
+      { name: 'com.acme.A#bad', status: 'failed', failure: 'boom' },
+    ]);
+  });
+
+  test('a run that never started fails the action with the runner\'s words', async () => {
+    const control = new InstrumentingDevice('ins-2');
+    control.output = 'INSTRUMENTATION_FAILED: com.acme.test/androidx.test.runner.AndroidJUnitRunner\n';
+    const b: DeviceBackend = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `ins2-${randomUUID().slice(0, 8)}`);
+    stubApk(agent);
+    await assert.rejects(() => perform(agent)(b, { kind: 'instrument', appId: randomUUID(), sha256: 'a'.repeat(64), packageName: 'com.acme.test', params: espresso }),
+      /com\.acme\.test\/androidx\.test\.runner\.AndroidJUnitRunner/);
+  });
+
+  test('Maestro: the flow runs on the host and its report comes back; a device without it says so', async () => {
+    const control = new InstrumentingDevice('ins-3');
+    const b: DeviceBackend = { control, media: fakeBackend().media };
+    const agent = makeAgent([b], `ins3-${randomUUID().slice(0, 8)}`);
+    const tests = await perform(agent)(b, { kind: 'maestro', params: { framework: 'maestro', flow: 'appId: com.acme\n---\n- launchApp\n', timeoutSeconds: 60 } });
+    assert.deepEqual(tests, [{ name: 'login', status: 'passed', durationMs: 1500 }]);
+    const plain = new FakeDevice('ins-4');
+    const pb: DeviceBackend = { control: plain, media: fakeBackend().media };
+    await assert.rejects(() => perform(makeAgent([pb], `ins4-${randomUUID().slice(0, 8)}`))(pb,
+      { kind: 'maestro', params: { framework: 'maestro', flow: 'appId: x', timeoutSeconds: 60 } }), /no Maestro CLI/);
+  });
+});

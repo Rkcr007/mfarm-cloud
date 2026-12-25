@@ -168,6 +168,16 @@ export interface DeviceControl {
   uninstallApp?(packageName: string): Promise<void>;
 
   /**
+   * Run `am instrument` for an INSTALLED test package and return its raw output (ADR-0080). The
+   * runner is the one asked for, or the one the package declares. `args` builds the argv for a
+   * runner. The output is returned whatever the tests did; only a run that could not start throws.
+   */
+  instrument?(testPackage: string, runner: string | undefined, args: (runner: string) => string[], timeoutMs: number): Promise<string>;
+
+  /** Run one Maestro flow against this device from its host, and return the JUnit report (ADR-0080). */
+  runMaestroFlow?(flowYaml: string, timeoutMs: number): Promise<string>;
+
+  /**
    * Stream this device's log until the returned handle is stopped.
    *
    * OPTIONAL for the same reason `installApp` is: an iOS simulator has no logcat, and a required

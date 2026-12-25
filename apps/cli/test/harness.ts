@@ -32,6 +32,8 @@ export interface FakeSession {
 }
 
 export interface FakeControlPlaneOptions {
+  /** ADR-0080: what `GET /v1/sessions/:id/results` answers after a native run. */
+  nativeResults?: Array<{ name: string; status: string; failure?: string | null; durationMs?: number | null }>;
   /** Status codes returned by POST /v1/sessions, consumed in order; the last one repeats. */
   createStatuses?: number[];
   /** States returned by GET /v1/sessions/:id, consumed in order; the last one repeats. */
@@ -95,6 +97,15 @@ export async function startControlPlane(opts: FakeControlPlaneOptions = {}): Pro
       if (req.method === 'POST' && path === '/v1/sessions') {
         const status = createStatuses.length > 1 ? createStatuses.shift()! : createStatuses[0]!;
         return respondToCreate(res, status, region);
+      }
+      if (req.method === 'GET' && /^\/v1\/sessions\/[^/]+\/results$/.test(path)) {
+        return json(res, 200, { results: opts.nativeResults ?? [] });
+      }
+      if (req.method === 'POST' && /^\/v1\/sessions\/[^/]+\/native-tests$/.test(path)) {
+        return json(res, 202, {
+          action: { id: INSTALL_ID, kind: 'instrument', appId: APP_ID, sessionId: SESSION_ID, deviceId: DEVICE_ID, state: 'PENDING', error: null },
+          message: 'Queued.',
+        });
       }
       if (req.method === 'GET' && path.startsWith('/v1/sessions/')) {
         const state = pollStates.length > 1 ? pollStates.shift()! : pollStates[0]!;

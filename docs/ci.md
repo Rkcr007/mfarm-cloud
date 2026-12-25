@@ -192,6 +192,61 @@ Or skip the plumbing entirely and raise `wait` — the CLI polls the queue for y
 costs nothing when capacity is free. That is the recommended option for most teams; the block above
 exists for jobs where holding a runner slot for fifteen minutes is itself expensive.
 
+## Native tests: Espresso and Maestro
+
+`mfarm run` wraps a WebDriver suite. For a suite that is not WebDriver, the farm runs the tests
+itself and reports every test (ADR-0080).
+
+**Espresso** (any instrumentation test: Espresso, UI Automator, Compose UI tests):
+
+```bash
+./gradlew assembleDebug assembleDebugAndroidTest
+mfarm espresso --region us-east \
+  --app app/build/outputs/apk/debug/app-debug.apk \
+  --test app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+  --shards 2 --junit mfarm-results.xml
+```
+
+- Each shard gets its own device. The app is installed, then the test APK, then
+  `am instrument -w -r -e numShards N -e shardIndex i` runs on the device.
+- `--class com.acme.LoginTest` (repeatable, `Class#method` too) narrows the run. `--runner` names
+  the instrumentation runner when the test APK declares more than one.
+- Every test becomes a result on its session, in the same run views and flake history as a WebDriver
+  test. A failed test carries its stack and asks for a screenshot, as a reported failure does.
+
+**Maestro** (one flow per run):
+
+```bash
+mfarm maestro flows/login.yaml --app app-debug.apk --region us-east --junit mfarm-results.xml
+```
+
+The flow runs from the device's own host with the Maestro CLI, so nothing is installed on your
+runner. Only a host with Maestro installed offers it. A farm without one answers "no device" (exit
+75), and the session API says why.
+
+Both write one JUnit file for every shard with `--junit`, which most CI systems read as test results.
+A shard that could not run is an `<error>` in that file, not a missing test.
+
+| Exit | Meaning |
+|---|---|
+| 0 | every test passed |
+| 1 | a test failed, a shard could not run, or the run reported no tests at all |
+| 75 | no device became available within `--wait` (retryable) |
+| 130 | interrupted; every device was released |
+
+In GitHub Actions, run it as a step (the action's inputs wrap `mfarm run` only):
+
+```yaml
+- run: npx --yes --package "@mfarm/cli@<version with espresso>" mfarm espresso --region us-east --app app.apk --test app-test.apk --junit results.xml
+  env:
+    MFARM_API_KEY: ${{ secrets.MFARM_API_KEY }}
+```
+
+Through the API instead: `POST /v1/sessions/:id/native-tests` with
+`{"framework":"espresso","testAppId":"…","numShards":2,"shardIndex":0}` or
+`{"framework":"maestro","flow":"<yaml>"}`. Poll the action at `GET /v1/app-actions/:id` (its
+`result` holds the counts), then read the tests at `GET /v1/sessions/:id/results`.
+
 ## Other CI systems
 
 There is no wrapper yet for GitLab, CircleCI, Buildkite or Jenkins, but there is nothing to wrap:

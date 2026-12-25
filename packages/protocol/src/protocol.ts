@@ -27,6 +27,8 @@ export const PROTOCOL_VERSION = 2;
 /** Oldest version the control plane still accepts. Bump only when N-1 is genuinely retired. */
 export const MIN_SUPPORTED_VERSION = 1;
 
+import type { NativeTestParams, NativeTestResult } from './native-tests.ts';
+
 export const CAPABILITIES = [
   'screen-stream',       // can produce a live media stream
   'input-datachannel',   // input over a persistent channel — NOT per-event adb shell (v2 lever L3)
@@ -68,6 +70,9 @@ export const CAPABILITIES = [
   'location',            // the worker can set where the device believes it is AND undo it at
                          // release (ADR-0077): a Cuttlefish device through its host's GNSS proxy, a
                          // phone through a test location provider it was seen to accept.
+  'instrumentation',     // the worker can install a test APK and run `am instrument` on the device,
+                         // reporting each test (ADR-0080): any device that can install apps.
+  'maestro',             // the device's host has the Maestro CLI and can run a flow against it (ADR-0080).
   'network-shaping',     // the worker can shape the device's network on the host (ADR-0078) AND
                          // prove the shaping gone at reset: Cuttlefish with passwordless `tc`.
 ] as const;
@@ -400,7 +405,9 @@ export interface WorkerHeartbeatResponse {
  * in the common case and fails in precisely the cases video exists to explain.
  */
 export type AppActionKind =
-  'install' | 'launch' | 'uninstall' | 'screenshot' | 'logcat' | 'video-start' | 'settings';
+  'install' | 'launch' | 'uninstall' | 'screenshot' | 'logcat' | 'video-start' | 'settings'
+  // ADR-0080: a native test run. `instrument` names the TEST APK as its app; `maestro` names none.
+  | 'instrument' | 'maestro';
 
 /**
  * The verbs that produce EVIDENCE rather than acting on an app.
@@ -477,6 +484,8 @@ export interface AppActionRequest {
    * and what the device said. `packageName` is the app the locale is for.
    */
   settings?: DeviceSettings;
+  /** `instrument` and `maestro` only (ADR-0080): what to run. */
+  params?: NativeTestParams;
 }
 
 /** What the worker reports back. `ok: false` carries adb's own words in `error`. */
@@ -484,6 +493,11 @@ export interface AppActionResult {
   actionId: string;
   ok: boolean;
   error?: string;
+  /**
+   * `instrument` and `maestro` only (ADR-0080): every test the run reported, parsed on the worker.
+   * `ok` says the RUNNER ran; a run with failing tests is `ok: true` and its failures are here.
+   */
+  tests?: NativeTestResult[];
 }
 
 /**

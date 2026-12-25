@@ -6,6 +6,10 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
   PROTOCOL_VERSION,
+  instrumentArgs,
+  parseInstrumentation,
+  parseJUnitXml,
+  type NativeTestResult,
   type AppActionRequest,
   type AppActionResult,
   type Capability,
@@ -1750,9 +1754,9 @@ export class Agent {
       this.actionsInFlight.add(r.actionId);
       try {
         console.log(`[agent] ${r.kind} ${r.packageName} on ${control.info.localId}`);
-        await this.performAction(backend, r);
+        const tests = await this.performAction(backend, r);
         console.log(`[agent] ${r.kind} of ${r.packageName} on ${control.info.localId} succeeded`);
-        this.report(r, true);
+        this.report(r, true, undefined, tests ?? undefined);
       } catch (e) {
         const error = (e as Error).message;
         console.error(`[agent] ${r.kind} of ${r.packageName} on ${control.info.localId} failed: ${error}`);
@@ -1766,8 +1770,8 @@ export class Agent {
     }
   }
 
-  private report(r: AppActionRequest, ok: boolean, error?: string): void {
-    this.pendingActions.push({ actionId: r.actionId, ok, ...(error ? { error } : {}) });
+  private report(r: AppActionRequest, ok: boolean, error?: string, tests?: NativeTestResult[]): void {
+    this.pendingActions.push({ actionId: r.actionId, ok, ...(error ? { error } : {}), ...(tests ? { tests } : {}) });
   }
 
   /**
@@ -1779,8 +1783,32 @@ export class Agent {
    * success. Only `install` touches the network, which is why the download lives here and not in
    * the caller — `launch` and `uninstall` carry a package name and nothing else.
    */
-  private async performAction(backend: DeviceBackend, r: AppActionRequest): Promise<void> {
+  private async performAction(backend: DeviceBackend, r: AppActionRequest): Promise<NativeTestResult[] | void> {
     const control = backend.control;
+    // ADR-0080: a native test run. Its tests are the action's result; a run that could not start
+    // at all is the action failing, with the runner's own words.
+    if (r.kind === 'instrument') {
+      const p = r.params;
+      if (!p || p.framework !== 'espresso') throw new Error('the control plane offered an instrumentation run with nothing to run');
+      if (!control.installApp || !control.instrument) {
+        throw new Error(`${control.info.localId} cannot run instrumentation tests: this device tier has no instrument path.`);
+      }
+      if (!r.sha256 || !r.appId || !r.packageName) throw new Error('the control plane offered an instrumentation run with no test APK');
+      await control.installApp(await this.fetchApk({ ...r, sha256: r.sha256, appId: r.appId }));
+      const raw = await control.instrument(r.packageName, p.runner, (runner) => instrumentArgs(p, r.packageName!, runner),
+        p.timeoutSeconds * 1000);
+      const outcome = parseInstrumentation(raw);
+      if (outcome.runError && outcome.tests.length === 0) throw new Error(outcome.runError);
+      return outcome.tests;
+    }
+    if (r.kind === 'maestro') {
+      const p = r.params;
+      if (!p || p.framework !== 'maestro') throw new Error('the control plane offered a Maestro run with no flow');
+      if (!control.runMaestroFlow) throw new Error(`${control.info.localId} cannot run Maestro flows: its host has no Maestro CLI.`);
+      const tests = parseJUnitXml(await control.runMaestroFlow(p.flow, p.timeoutSeconds * 1000));
+      if (tests.length === 0) throw new Error('Maestro wrote a report with no test in it');
+      return tests;
+    }
     if (r.kind === 'settings') {
       if (!r.settings) throw new Error('the control plane offered device settings with nothing to set');
       // A location rides the same action and its own pair of methods (ADR-0077): a phone can take

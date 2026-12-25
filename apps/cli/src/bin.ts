@@ -1,4 +1,5 @@
 #!/usr/bin/env -S node --experimental-strip-types --disable-warning=ExperimentalWarning
+import { runNative } from './native.ts';
 import { parseArgs } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
@@ -50,6 +51,9 @@ USAGE
                                                shape its network: none, offline, 2g, 3g, 4g, lossy
   mfarm session capture <id>                   record its HTTP(S) traffic as a HAR until release
                                                (restarts the device's apps; credentials redacted)
+  mfarm espresso --app <apk> --test <apk>      run Espresso (am instrument) on farm devices, per test
+                 [--shards N] [--class C] [--runner R] [--junit out.xml]
+  mfarm maestro <flow.yaml> [--app <apk>]      run one Maestro flow on a farm device [--junit out.xml]
   mfarm app upload <file.apk>                  add a build to your organisation's library
   mfarm app list [--package <name>]            list builds
   mfarm app install <app-id> --session <id>    install a build onto the device that session holds
@@ -93,6 +97,16 @@ MCP
 DEVICES OPTIONS
   --region <r>  --platform <android|ios>  --state <s>   filters, all optional
 
+NATIVE TEST OPTIONS (espresso, maestro)
+  --app <apk|id>     the app under test: a path, or an id from \`mfarm app list\`; installed first
+  --test <apk|id>    the test APK (\`./gradlew assembleAndroidTest\`)                  (espresso)
+  --shards <n>       split the tests across n devices at once, 1-50 (default 1)        (espresso)
+  --class <C[#m]>    run only this class or method; repeatable                         (espresso)
+  --runner <class>   the instrumentation runner; default: the one the test APK declares (espresso)
+  --timeout <sec>    per device, default 1800
+  --junit <file>     write every shard's results as one JUnit XML file
+  Exit 0 when every test passed, 1 when any failed or a shard could not run, 75 when no device came.
+
 APP OPTIONS
   --session <id>    which session's device to act on (app install/launch/uninstall; required)
   --package <name>  filter the library to one package        (app list)
@@ -134,6 +148,13 @@ const OPTIONS = {
   // one silently winning, which is the shape a person writing three rules expects.
   allow: { type: 'string', multiple: true },
   label: { type: 'string' },
+  app: { type: 'string' },
+  test: { type: 'string' },
+  shards: { type: 'string' },
+  class: { type: 'string', multiple: true },
+  runner: { type: 'string' },
+  timeout: { type: 'string' },
+  junit: { type: 'string' },
   help: { type: 'boolean', short: 'h', default: false },
   version: { type: 'boolean', short: 'v', default: false },
 } as const;
@@ -164,6 +185,13 @@ interface Flags {
   /** Repeatable — `multiple: true` in OPTIONS, so this is an array or absent, never a bare string. */
   allow?: string[];
   label?: string;
+  app?: string;
+  test?: string;
+  shards?: string;
+  class?: string[];
+  runner?: string;
+  timeout?: string;
+  junit?: string;
   help?: boolean;
   version?: boolean;
 }
@@ -210,6 +238,9 @@ async function main(): Promise<number> {
       return tunnelCommand(flags);
     case 'mcp':
       return mcpCommand(flags);
+    case 'espresso':
+    case 'maestro':
+      return nativeCommand(command, flags, rest);
     default:
       throw new UsageError(`Unknown command "${command}". Run "mfarm --help".`);
   }
@@ -254,6 +285,43 @@ function globals(flags: Flags): Globals {
 
 function client(g: Globals): ControlPlaneClient {
   return new ControlPlaneClient({ baseUrl: g.apiBaseUrl, apiKey: g.apiKey });
+}
+
+/** `mfarm espresso` / `mfarm maestro` (ADR-0080). */
+async function nativeCommand(framework: 'espresso' | 'maestro', flags: Flags, rest: string[]): Promise<number> {
+  const g = globals(flags);
+  const region = text(flags.region, process.env.MFARM_REGION);
+  if (!region) throw new UsageError('No region. Pass --region, or set MFARM_REGION.');
+  if (framework === 'espresso') {
+    if (!flags.test) throw new UsageError('mfarm espresso needs --test <test.apk>: the APK `./gradlew assembleAndroidTest` builds.');
+    if (!flags.app) throw new UsageError('mfarm espresso needs --app <app.apk>: the app the tests drive.');
+    if (rest.length) throw new UsageError(`mfarm espresso takes no positional arguments (got "${rest[0]}").`);
+  } else {
+    if (rest.length !== 1) throw new UsageError('mfarm maestro needs one flow file: mfarm maestro flow.yaml [--app app.apk]');
+    for (const f of ['test', 'shards', 'class', 'runner'] as const) {
+      if (flags[f] !== undefined) throw new UsageError(`--${f} is for mfarm espresso.`);
+    }
+  }
+  return runNative({
+    client: client(g),
+    framework,
+    region,
+    tier: text(flags.tier, process.env.MFARM_TIER),
+    ttlMinutes: integer('--ttl', text(flags.ttl, process.env.MFARM_TTL), 60, 1, MAX_TTL_MINUTES),
+    waitSeconds: integer('--wait', text(flags.wait, process.env.MFARM_WAIT), DEFAULT_WAIT_SECONDS, 0, 86_400),
+    app: text(flags.app),
+    test: text(flags.test),
+    flow: rest[0],
+    shards: integer('--shards', text(flags.shards), 1, 1, 50),
+    classes: flags.class,
+    runner: text(flags.runner),
+    timeoutSeconds: integer('--timeout', text(flags.timeout), 1800, 10, 3 * 3600),
+    junit: text(flags.junit),
+    json: g.json,
+    quiet: g.quiet,
+    // A test seam only: the worker beats every 10 s, so polling faster than the default buys nothing.
+    pollMs: process.env.MFARM_POLL_MS ? integer('MFARM_POLL_MS', process.env.MFARM_POLL_MS, 5_000, 10, 60_000) : undefined,
+  });
 }
 
 async function runCommand(flags: Flags, childArgv: string[], hadSeparator: boolean): Promise<number> {

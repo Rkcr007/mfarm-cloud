@@ -9,7 +9,7 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli, startControlPlane, APP_ID, INSTALL_ID, SESSION_ID } from './harness.ts';
@@ -343,6 +343,61 @@ describe('mfarm session capture', () => {
       assert.equal(res.code, 0, res.stderr);
       assert.deepEqual(cp.of('POST', `/v1/sessions/${SESSION_ID}/device-settings`).map((r) => r.body), [{ captureNetwork: true }]);
     } finally {
+      await cp.close();
+    }
+  });
+});
+
+describe('mfarm espresso / mfarm maestro (ADR-0080)', () => {
+  const env = { MFARM_POLL_MS: '10', MFARM_REGION: 'us-east' };
+
+  test('two shards: two devices, one shard each, results merged into one JUnit file; a failure exits 1', async () => {
+    const cp = await startControlPlane({ nativeResults: [
+      { name: 'com.acme.LoginTest#signsIn', status: 'passed', durationMs: 900 },
+      { name: 'com.acme.LoginTest#rejectsBadPin', status: 'failed', failure: 'expected:<Wrong PIN>' },
+    ] });
+    const dir = await mkdtemp(join(tmpdir(), 'mfarm-native-'));
+    try {
+      const appApk = join(dir, 'app.apk');
+      const testApk = join(dir, 'app-test.apk');
+      await writeFile(appApk, 'apk');
+      await writeFile(testApk, 'apk');
+      const junit = join(dir, 'out.xml');
+      const res = await runCli(['espresso', '--app', appApk, '--test', testApk, '--shards', '2', '--junit', junit, '--api', cp.url], { env });
+      assert.equal(res.code, 1, res.stderr);
+      const asked = cp.of('POST', '/v1/sessions/').filter((r) => r.path.endsWith('/native-tests')).map((r) => r.body as Record<string, unknown>);
+      assert.deepEqual(asked.map((b) => b.shardIndex).sort(), [0, 1]);
+      assert.ok(asked.every((b) => b.numShards === 2 && b.framework === 'espresso' && b.testAppId === APP_ID));
+      assert.equal(cp.of('POST', '/v1/sessions').filter((r) => r.path === '/v1/sessions').length, 2, 'one device per shard');
+      assert.deepEqual(cp.of('POST', '/v1/sessions').filter((r) => r.path === '/v1/sessions').map((r) => (r.body as { requireCapabilities: string[] }).requireCapabilities)[0],
+        ['instrumentation', 'app-install']);
+      assert.equal(cp.of('DELETE', '/v1/sessions/').length, 2, 'every device is released, once each');
+      const xml = await readFile(junit, 'utf8');
+      assert.match(xml, /tests="4" failures="2"/);
+      assert.match(xml, /<testcase classname="com\.acme\.LoginTest" name="rejectsBadPin"><failure message="expected:&lt;Wrong PIN&gt;">/);
+      assert.match(res.stdout, /^failed  com\.acme\.LoginTest#rejectsBadPin$/m);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await cp.close();
+    }
+  });
+
+  test('maestro runs one flow file and exits 0 when it passed; espresso-only flags are refused', async () => {
+    const cp = await startControlPlane({ nativeResults: [{ name: 'login', status: 'passed' }] });
+    const dir = await mkdtemp(join(tmpdir(), 'mfarm-native-'));
+    try {
+      const flow = join(dir, 'login.yaml');
+      await writeFile(flow, 'appId: com.acme\n---\n- launchApp\n');
+      const res = await runCli(['maestro', flow, '--api', cp.url], { env });
+      assert.equal(res.code, 0, res.stderr);
+      const body = cp.of('POST', '/v1/sessions/').find((r) => r.path.endsWith('/native-tests'))!.body as Record<string, unknown>;
+      assert.equal(body.framework, 'maestro');
+      assert.match(String(body.flow), /launchApp/);
+      const bad = await runCli(['maestro', flow, '--shards', '2', '--api', cp.url], { env });
+      assert.equal(bad.code, 1);
+      assert.match(bad.stderr, /--shards is for mfarm espresso/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
       await cp.close();
     }
   });
