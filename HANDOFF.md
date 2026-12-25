@@ -7059,3 +7059,18 @@ when the feature is broken. See issues 37 and 38.
         fail.
     - **Not watched on hardware.** That needs a session queued through the farm's API with the lab
       stopped, so an API key (owner step).
+
+232. **DEPENDENCY SWEEP AFTER DEPENDABOT WAS TURNED ON.** 2026-12-25. No ADR, no migration.
+    - Dependabot alerts were switched on during the 2026-12-25 evaluation and reported 94 open on
+      main. None was in what production runs: the API image installs from the root lockfile, which
+      already had fastify 5.12.7 and fast-uri 3.1.9 / 4.2.3 (all patched).
+    - `apps/api/package-lock.json` deleted: untouched since the initial commit, never used by the
+      Dockerfile, CI or npm workspaces, and the source of 33 alerts (an old fastify 5.12.0).
+    - Root: semver 7.8.5 → 7.8.6 (the one alert on the real lockfile, moderate).
+    - `examples/medishop-suite`: webdriverio ^9.0.0 → ^10.2.0 plus `npm audit fix` (60 → 13 alerts,
+      the critical cross-spawn included). The suite uses only `remote`, `$`, `back`,
+      `takeScreenshot` and `deleteSession`; the package imports and every file parses on v10, but the
+      suite was **not run against the farm** on v10. The 13 left sit inside webdriverio 10's own
+      tree (cheerio/parse5/css-what/minimatch) and have no fix upstream yet. `engines` now says
+      Node ≥ 22.12, which v10 needs; `ci-example.yml` already uses Node 22.
+    - Supersedes Dependabot PRs #464–#469 and #479–#483.
