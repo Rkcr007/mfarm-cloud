@@ -183,6 +183,14 @@ export interface WorkerRegistration {
      */
     abis?: string[];
     /**
+     * v2. The subset of `abis` the CPU executes WITHOUT translation (D128, ADR-0070). `abis` is what
+     * PackageManager accepts, and on the farm's x86_64 Cuttlefish image it includes arm64-v8a with
+     * nothing behind it to run it. Optional: absent, the preflight judges by `abis` alone.
+     */
+    nativeAbis?: string[];
+    /** v2. The native bridge that runs the other accepted ABIs (`ro.dalvik.vm.native.bridge`), or null. */
+    abiBridge?: string | null;
+    /**
      * v2. Base url the hub should dial for THIS device — the worker's automation gateway
      * (`https://<host>:<port>/automation/<localId>`), not Appium itself. Appium stays on loopback;
      * see ADR-0004.

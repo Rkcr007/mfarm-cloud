@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import type { AppActionKind, DeviceSettings } from '@mfarm/protocol';
 import { withTenant } from './db.ts';
+import { abiVerdict, fleetAbiCheck, type AbiVerdict, type DeviceAbiFacts, type FleetAbiCheck } from './apk.ts';
 
 /**
  * Requesting an app action, and waiting for one.
@@ -19,6 +20,44 @@ import { withTenant } from './db.ts';
  *
  * Two copies of that would drift, and the way it would drift is silent.
  */
+
+/**
+ * Can this build's native code run on this device? (D128, ADR-0070.)
+ *
+ * The ONE preflight both install doors use — the console/CLI `POST /sessions/:id/app-actions` and
+ * the hub's `mfarm:appId`. Until D128 only the first had any ABI check, so a suite naming an
+ * arm64-only build got a session whose app crashed on launch. Runs under the caller's RLS: another
+ * org's build is simply not found, and the caller answers that as it always has.
+ */
+export async function installAbiVerdict(c: PoolClient, appId: string, deviceId: string): Promise<AbiVerdict> {
+  const { rows } = await c.query<{ abis: string[] | null; device_abis: string[] | null;
+    native_abis: string[] | null; abi_bridge: string | null; model: string | null }>(
+    `SELECT a.abis, d.abis AS device_abis, d.native_abis, d.abi_bridge, d.model
+       FROM app_builds a, devices d WHERE a.id = $1 AND d.id = $2`,
+    [appId, deviceId],
+  );
+  const r = rows[0];
+  if (!r) return { verdict: 'ok' };
+  return abiVerdict({ abis: r.abis ?? [] },
+    { abis: r.device_abis, nativeAbis: r.native_abis, abiBridge: r.abi_bridge, model: r.model });
+}
+
+/**
+ * How many of the devices this org can be given would run a build (ADR-0070): the upload's answer.
+ * Every device the org can see and nobody has forgotten, whatever its state, since a stopped host's
+ * devices are still the farm's.
+ */
+export async function fleetAbiCheckFor(c: PoolClient, abis: string[] | null): Promise<FleetAbiCheck | null> {
+  if (!abis?.length) return null;
+  const { rows } = await c.query<{ abis: string[] | null; native_abis: string[] | null;
+    abi_bridge: string | null; model: string | null }>(
+    `SELECT abis, native_abis, abi_bridge, model FROM devices
+      WHERE retired_at IS NULL AND platform = 'android' AND abis IS NOT NULL`,
+  );
+  const devices: DeviceAbiFacts[] = rows.map((r) =>
+    ({ abis: r.abis, nativeAbis: r.native_abis, abiBridge: r.abi_bridge, model: r.model }));
+  return fleetAbiCheck({ abis }, devices);
+}
 
 /** Sessions that still hold a device. An action against anything else has nowhere to land. */
 export const LIVE_SESSION_STATES = ['ALLOCATING', 'ACTIVE'];

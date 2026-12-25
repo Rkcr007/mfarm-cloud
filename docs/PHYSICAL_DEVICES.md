@@ -400,6 +400,9 @@ Omitting `failureReason` is fine and means *unclassified* — never "the app's f
 
 ## 9. Known limitations
 
+- **A phone does not report its ABIs yet**, so the install preflight (ADR-0070) allows every build
+  on it. Phones are arm64, which is the right answer for the arm64-only builds the preflight refuses
+  on the farm's x86_64 virtual devices: an arm64-only app is what a phone is for.
 - **A OnePlus on factory settings cannot run a session until §1's switch is on and the phone has
   been restarted** — and the same is expected of OPPO and realme, which share the ROM. The agent now
   detects it and withholds `webdriver` (D60 in [DEFECTS.md](DEFECTS.md)); it does not fix it, and

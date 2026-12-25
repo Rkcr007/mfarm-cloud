@@ -1780,6 +1780,43 @@ describe('mfarm:appId', () => {
     assert.equal(await deviceState(dev), 'CLEANING', 'released, not left reserved');
   });
 
+  test('D128: an arm64-only build on an x86_64 device is refused before the install, by name', async () => {
+    // The lab, 2026-12-25: abilist `x86_64,arm64-v8a`, no native bridge. The install succeeded and
+    // the app died on launch, so this door used to hand the suite a session whose app was dead.
+    await clearFleet();
+    const [dev] = await seedDevices(1, { appInstall: true });
+    await withSystem((c) => c.query(
+      `UPDATE devices SET abis = '["x86_64","arm64-v8a"]', native_abis = '["x86_64"]', abi_bridge = NULL,
+              model = 'MFARM X1' WHERE id = $1`, [dev]));
+    const appId = await seedBuild(orgA, { packageName: 'com.acme.armonly' });
+    await withSystem((c) => c.query(`UPDATE app_builds SET abis = '["arm64-v8a"]' WHERE id = $1`, [appId]));
+
+    const { reply, offered } = await createSession(androidCaps({ 'mfarm:appId': appId }), {});
+    assert.equal(reply.json().value.error, 'session not created');
+    assert.equal(reply.json().value['mfarm:code'], 'abi_not_executable');
+    assert.match(reply.json().value.message, /arm64-v8a/);
+    assert.match(reply.json().value.message, /no ARM translation/);
+    assert.match(reply.json().value.message, /UnsatisfiedLinkError/);
+    assert.equal(offered.length, 0, 'no install was ever queued for the worker');
+    assert.equal(recorded.filter((r) => r.url === '/session').length, 0);
+    assert.notEqual(await deviceState(dev), 'ALLOCATED', 'the device is given back, not held');
+  });
+
+  test('D128: the same build on a device that translates ARM opens, and an older worker blocks nothing', async () => {
+    for (const [native, bridge] of [[['x86_64'], 'libndk_translation.so'], [null, null]] as const) {
+      await clearFleet();
+      const [dev] = await seedDevices(1, { appInstall: true });
+      await withSystem((c) => c.query(
+        `UPDATE devices SET abis = '["x86_64","arm64-v8a"]', native_abis = $2::jsonb, abi_bridge = $3
+          WHERE id = $1`, [dev, native ? JSON.stringify(native) : null, bridge]));
+      const appId = await seedBuild(orgA, { packageName: 'com.acme.armonly' });
+      await withSystem((c) => c.query(`UPDATE app_builds SET abis = '["arm64-v8a"]' WHERE id = $1`, [appId]));
+
+      const { reply } = await createSession(androidCaps({ 'mfarm:appId': appId }), {});
+      assert.equal(reply.statusCode, 200, `${bridge}: ${reply.body}`);
+    }
+  });
+
   test('an install that never finishes times out instead of holding the request open', async () => {
     await clearFleet();
     const [dev] = await seedDevices(1, { appInstall: true });

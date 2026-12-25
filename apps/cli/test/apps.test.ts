@@ -82,6 +82,21 @@ describe('mfarm app upload', () => {
     }
   });
 
+  test('ADR-0070: a build the farm cannot run is uploaded, and the CLI says why on stderr', async () => {
+    const message = "None of the farm's 2 devices can run this build. This build ships native code for arm64-v8a only.";
+    const cp = await startControlPlane({ uploadExtra: { aiRuns: [], abiCheck: { runnable: 0, translated: 0, refused: 2, message } } });
+    try {
+      const res = await withApk((path) => runCli(['app', 'upload', path, '--api', cp.url]));
+      assert.equal(res.code, 0, 'an upload is still an upload: the build may be meant for a phone');
+      assert.equal(res.stdout.trim(), APP_ID, 'stdout stays the id alone, so $(mfarm app upload) still works');
+      assert.match(res.stderr, /warning: None of the farm's 2 devices can run this build/);
+      const json = await withApk((path) => runCli(['app', 'upload', path, '--api', cp.url, '--json']));
+      assert.equal(JSON.parse(json.stdout).abiCheck.refused, 2);
+    } finally {
+      await cp.close();
+    }
+  });
+
   test('an older control plane that sends no aiRuns field is not an error', async () => {
     const cp = await startControlPlane();
     try {

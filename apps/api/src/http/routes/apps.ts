@@ -5,7 +5,7 @@ import type { Readable } from 'node:stream';
 import { withTenant, withSystem } from '../../db.ts';
 import { loadConfig } from '../../config.ts';
 import { appStore, BlobTooLargeError } from '../../appstore.ts';
-import { abiMismatchReason, ApkParseError, readApkMetadata } from '../../apk.ts';
+import { ApkParseError, readApkMetadata } from '../../apk.ts';
 import type { AppActionKind, CaptureKind } from '@mfarm/protocol';
 import { CAPTURE_KINDS } from '@mfarm/protocol';
 
@@ -13,7 +13,7 @@ import { CAPTURE_KINDS } from '@mfarm/protocol';
 function isCaptureKind(k: AppActionKind): k is CaptureKind {
   return (CAPTURE_KINDS as readonly string[]).includes(k);
 }
-import { LIVE_SESSION_STATES, requestAppAction, type AppActionRow } from '../../appactions.ts';
+import { fleetAbiCheckFor, installAbiVerdict, LIVE_SESSION_STATES, requestAppAction, type AppActionRow } from '../../appactions.ts';
 import { requireTenant, requireWorker } from '../server.ts';
 import { badRequest, notFound, conflict } from '../errors.ts';
 
@@ -188,7 +188,10 @@ export async function appRoutes(app: FastifyInstance) {
       ?? safeFilename(req.headers['x-filename'])
       ?? `${meta.packageName}.apk`;
 
-    const { row, created } = await withTenant(orgId, async (c) => {
+    const { row, created, abiCheck } = await withTenant(orgId, async (c) => {
+      // ADR-0070: whether the farm can run this build, said at upload, before anyone opens a
+      // session for it. Null when it ships no native code or no device has reported its ABIs.
+      const abiCheck = await fleetAbiCheckFor(c, meta.abis);
       const insert = await c.query<AppRow>(
         `INSERT INTO app_builds (org_id, package_name, version_name, version_code, label,
                                  min_sdk, sha256, size_bytes, filename, abis)
@@ -198,13 +201,13 @@ export async function appRoutes(app: FastifyInstance) {
         [orgId, meta.packageName, meta.versionName, meta.versionCode, meta.label,
          meta.minSdk, blob.sha256, blob.sizeBytes, filename, JSON.stringify(meta.abis)],
       );
-      if (insert.rows[0]) return { row: insert.rows[0], created: true };
+      if (insert.rows[0]) return { row: insert.rows[0], created: true, abiCheck };
       // Lost the race, or simply a re-upload. Either way the existing row is the answer, and it is
       // the ORIGINAL metadata — re-parsing cannot disagree with it, because the bytes are the same.
       const existing = await c.query<AppRow>(
         'SELECT * FROM app_builds WHERE org_id = $1 AND sha256 = $2', [orgId, blob.sha256],
       );
-      return { row: existing.rows[0]!, created: false };
+      return { row: existing.rows[0]!, created: false, abiCheck };
     });
 
     /**
@@ -227,6 +230,7 @@ export async function appRoutes(app: FastifyInstance) {
 
     return reply.code(created ? 201 : 200).send({
       app: appJson(row), deduplicated: !created, aiRuns, ...(aiSkipped ? { aiRunsSkipped: aiSkipped } : {}),
+      ...(abiCheck ? { abiCheck } : {}),
     });
   });
 
@@ -251,14 +255,15 @@ export async function appRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string } }>('/apps/:id', async (req) => {
     const { orgId } = requireTenant(req);
-    const row = await withTenant(orgId, async (c) => {
+    const found = await withTenant(orgId, async (c) => {
       const { rows } = await c.query<AppRow>('SELECT * FROM app_builds WHERE id = $1', [req.params.id]);
-      return rows[0];
+      if (!rows[0]) return null;
+      return { row: rows[0], abiCheck: await fleetAbiCheckFor(c, rows[0].abis) };
     });
     // RLS makes another org's build indistinguishable from one that does not exist, which is the
     // right disclosure boundary: a 403 would confirm the id.
-    if (!row) throw notFound('App');
-    return { app: appJson(row) };
+    if (!found) throw notFound('App');
+    return { app: appJson(found.row), ...(found.abiCheck ? { abiCheck: found.abiCheck } : {}) };
   });
 
   /**
@@ -384,11 +389,9 @@ export async function appRoutes(app: FastifyInstance) {
         const needs = isCaptureKind(kind) ? kind : 'app-install';
         const { rows: pre } = await c.query<{
           state: string; device_id: string | null; capable: boolean | null;
-          device_abis: string[] | null; device_model: string | null;
         }>(
           `SELECT s.state::text AS state, s.device_id,
-                  (d.capabilities ? $2) AS capable,
-                  d.abis AS device_abis, d.model AS device_model
+                  (d.capabilities ? $2) AS capable
              FROM sessions s LEFT JOIN devices d ON d.id = s.device_id
             WHERE s.id = $1`,
           [sessionId, needs],
@@ -419,17 +422,14 @@ export async function appRoutes(app: FastifyInstance) {
          * ONLY for `install`. A `launch` or `uninstall` acts on something already on the device, and
          * a build's ABIs say nothing about whether that is possible.
          */
+        let abiWarning: string | null = null;
         if (kind === 'install' && appId) {
-          const { rows: build } = await c.query<{ abis: string[] | null }>(
-            'SELECT abis FROM app_builds WHERE id = $1', [appId],
-          );
-          // A missing row is left to `requestAppAction` below, which already answers it as a 404 —
-          // RLS hides another org's build, and duplicating that here would leak its existence.
-          const reason = build[0] && abiMismatchReason(
-            { abis: build[0].abis ?? [] },
-            { abis: pre[0].device_abis, model: pre[0].device_model },
-          );
-          if (reason) throw conflict('abi_mismatch', reason);
+          // D128: judged by what the device EXECUTES, not only what it accepts. A missing build is
+          // left to `requestAppAction` below, which already answers it as a 404 — RLS hides another
+          // org's build, and duplicating that here would leak its existence.
+          const v = await installAbiVerdict(c, appId, pre[0].device_id);
+          if (v.verdict === 'refuse') throw conflict(v.code, v.reason);
+          if (v.verdict === 'translated') abiWarning = v.reason;
         }
 
         const action = await requestAppAction(c, { sessionId, appId, kind });
@@ -437,11 +437,12 @@ export async function appRoutes(app: FastifyInstance) {
         // now is the build — which RLS hides when it belongs to another org. A screenshot names no
         // build, so for that kind this cannot fire at all.
         if (!action) throw notFound('App');
-        return action;
+        return { action, abiWarning };
       });
 
       return reply.code(202).send({
-        action: actionJson(row),
+        action: actionJson(row.action),
+        ...(row.abiWarning ? { warning: row.abiWarning } : {}),
         message: `Queued. The worker holding this device performs the ${kind} on its next heartbeat.`,
       });
     },

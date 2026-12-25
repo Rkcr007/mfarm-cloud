@@ -287,10 +287,12 @@ export async function workerRoutes(app: FastifyInstance) {
           `INSERT INTO devices (host_id, region, platform, tier, model, os_version,
                                 capabilities, local_id, state, automation_endpoint,
                                 adb_serial, system_port, mjpeg_server_port, org_id,
-                                profile, screen, abis, away_since, away_reason)
+                                profile, screen, abis, away_since, away_reason,
+                                native_abis, abi_bridge)
            VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,
                    $15,$16::jsonb,$17::jsonb,
-                   CASE WHEN $18::text IS NULL THEN NULL ELSE now() END, $18::text)
+                   CASE WHEN $18::text IS NULL THEN NULL ELSE now() END, $18::text,
+                   $19::jsonb, $20::text)
            ON CONFLICT (host_id, local_id) WHERE local_id IS NOT NULL DO UPDATE SET
              capabilities = EXCLUDED.capabilities,
              -- Re-asserted every registration, exactly like model and os_version above. A device
@@ -299,6 +301,10 @@ export async function workerRoutes(app: FastifyInstance) {
              profile = EXCLUDED.profile,
              screen = EXCLUDED.screen,
              abis = EXCLUDED.abis,
+             -- D128: what of that list the CPU runs, and what translates the rest. Re-asserted like
+             -- abis, and NULL from an older worker, which the preflight reads as "judge by abis".
+             native_abis = EXCLUDED.native_abis,
+             abi_bridge = EXCLUDED.abi_bridge,
              -- Inherited from the host, which is what keeps a device that cannot be powerwashed
              -- out of the shared pool. allocate_device already filters on
              -- (d.org_id IS NULL OR d.org_id = p_org), so this single column is the whole of
@@ -404,7 +410,11 @@ export async function workerRoutes(app: FastifyInstance) {
            d.profile ?? null,
            d.screen ? JSON.stringify(d.screen) : null,
            d.abis ? JSON.stringify(d.abis) : null,
-           (d.localId && awayAtRegistration[d.localId]) || null],
+           (d.localId && awayAtRegistration[d.localId]) || null,
+           Array.isArray(d.nativeAbis) && d.nativeAbis.length
+             && d.nativeAbis.every((x) => typeof x === 'string' && x.length <= 32)
+             ? JSON.stringify(d.nativeAbis.slice(0, 16)) : null,
+           typeof d.abiBridge === 'string' && d.abiBridge ? d.abiBridge.slice(0, 128) : null],
         );
         if (d.localId && dev[0]?.id) deviceIds[d.localId] = dev[0].id as string;
       }

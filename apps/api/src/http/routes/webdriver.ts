@@ -8,7 +8,7 @@ import { mintSessionToken, type SessionClaims } from '../../tokens.ts';
 import { ApiError } from '../errors.ts';
 import { parseCapabilities, type ParsedCapabilities } from '../webdriver/capabilities.ts';
 import { describeAppRef, resolveAppRef, type ResolvedApp } from '../../appref.ts';
-import { awaitAppAction, requestAppAction } from '../../appactions.ts';
+import { awaitAppAction, installAbiVerdict, requestAppAction } from '../../appactions.ts';
 import { findOrCreateRun, stampSessionRun, type Run } from '../../runs.ts';
 import {
   WebDriverError, invalidSessionId, sessionNotCreated, toW3cBody, fromApiError, invalidArgument,
@@ -1267,6 +1267,16 @@ export async function webdriverRoutes(app: FastifyInstance) {
         `\`mfarm:appId\` cannot be honoured. Its worker must expose an install path for this tier.`,
         'no_app_install',
       );
+    }
+
+    // D128: the same ABI preflight the console's install has had since ADR-0016, and that this door
+    // never ran. An arm64-only build on the farm's x86_64 devices installs and crashes on launch, so
+    // the suite would have got a session whose app is already dead. Refused here, by name, before
+    // the device is spent on it; a translated build opens with the warning in the log and timeline.
+    const verdict = await withTenant(orgId, (c) => installAbiVerdict(c, build.id, deviceId));
+    if (verdict.verdict === 'refuse') throw sessionNotCreated(verdict.reason, verdict.code);
+    if (verdict.verdict === 'translated') {
+      req.log.warn({ sessionId, appId: build.id }, verdict.reason);
     }
 
     const action = await withTenant(orgId, (c) =>

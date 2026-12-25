@@ -472,6 +472,8 @@ export class Agent {
           screen: d.control.info.screen,
           profile: d.control.info.profile ?? null,
           abis: d.control.info.abis ?? null,
+          nativeAbis: d.control.info.nativeAbis ?? null,
+          abiBridge: d.control.info.abiBridge ?? null,
         };
       })
       .sort((a, b) => a.localId.localeCompare(b.localId));
@@ -632,6 +634,8 @@ export class Agent {
           profile: d.control.info.profile,
           screen: d.control.info.screen,
           abis: d.control.info.abis,
+          nativeAbis: d.control.info.nativeAbis,
+          abiBridge: d.control.info.abiBridge,
           automationEndpoint: endpoint,
           // The device's real identity, as the driver knows it (B3).
           adbSerial: d.control.info.adbSerial,

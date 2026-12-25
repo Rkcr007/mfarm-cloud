@@ -1,3 +1,4 @@
+import { abiBridgeOf, nativeAbisOf } from '../abi.ts';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readdir, rm, stat } from 'node:fs/promises';
@@ -940,6 +941,20 @@ export class CuttlefishDevice implements DeviceControl {
         process.cwd(), 15_000);
       const abis = out.trim().split(',').map((a) => a.trim()).filter(Boolean);
       if (abis.length) this.info.abis = abis;
+      if (!abis.length) return;
+      // WHICH OF THOSE ACTUALLY RUN (D128). Read separately so a failure here costs only this half:
+      // the accepted list above is still right, and an unknown native list blocks nothing.
+      const prop = (name: string) => run('adb', ['-s', this.adbSerial, 'shell', 'getprop', name], process.cwd(), 15_000)
+        .then((o) => o.trim(), () => undefined);
+      const primary = await prop('ro.product.cpu.abi');
+      const native = nativeAbisOf(primary, abis);
+      const bridge = native ? await prop('ro.dalvik.vm.native.bridge') : undefined;
+      // Both or neither: a native list published beside an unread bridge would claim "no
+      // translation" on a device nobody asked, and that claim refuses installs.
+      if (native && bridge !== undefined) {
+        this.info.nativeAbis = native;
+        this.info.abiBridge = abiBridgeOf(bridge);
+      }
     } catch {
       // Leave it undefined. A device that cannot answer getprop has bigger problems, and they will
       // surface somewhere that can say more than this can.
