@@ -167,6 +167,15 @@ export async function startControlPlane(opts: FakeControlPlaneOptions = {}): Pro
           message: 'Queued.',
         });
       }
+      if (req.method === 'POST' && /^\/v1\/sessions\/[^/]+\/device-settings$/.test(path)) {
+        return json(res, 202, {
+          action: {
+            id: INSTALL_ID, kind: 'settings', appId: null, sessionId: SESSION_ID, deviceId: DEVICE_ID,
+            state: 'PENDING', error: null,
+          },
+          message: 'Queued: location. It is undone when the session ends.',
+        });
+      }
       if (req.method === 'GET' && path.startsWith('/v1/app-actions/')) {
         const state = actionStates.length > 1 ? actionStates.shift()! : actionStates[0]!;
         return json(res, 200, {

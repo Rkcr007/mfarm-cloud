@@ -2,7 +2,7 @@ import { spawn, execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Capability } from '@mfarm/protocol';
+import type { Capability, DeviceLocation } from '@mfarm/protocol';
 import type {
   DeviceBackend, DeviceControl, DeviceHealth, DeviceInfo, KeyName, LogcatHandle, MediaSource, Screen,
   SignalChannel, SignalOptions,
@@ -374,6 +374,7 @@ export class PhysicalDevice implements DeviceControl {
     await this.waitForBoot();
     await this.openShell();
     this.started = true;
+    await this.refreshLocationCapability();
   }
 
   /**
@@ -476,8 +477,73 @@ export class PhysicalDevice implements DeviceControl {
    * next session a device carrying the last one's logins.
    */
   async resetToSnapshot(): Promise<void> {
-    if (this.resetMode === 'install-scoped') return this.resetByUninstall();
-    return this.resetBySweep();
+    if (this.resetMode === 'install-scoped') await this.resetByUninstall();
+    else await this.resetBySweep();
+    // A session's mock location is the phone's state, not an app's: no uninstall removes it.
+    await this.restoreLocation();
+  }
+
+  /* ------------------------------------------------------------------ location (ADR-0077) */
+
+  /**
+   * `default` once the test provider is gone, `set` while a session holds one, `unknown` when a
+   * command failed. Only `default` passes a reset.
+   */
+  private locationState: 'default' | 'set' | 'unknown' = 'unknown';
+
+  /**
+   * A PHONE TAKES A LOCATION ONLY IF IT LETS ADB MOCK ONE, and that is found by trying (the rule
+   * learned on OxygenOS, which refuses `settings put` and `pm grant` from adb by default). The shell
+   * is given `android:mock_location`, read back, and put back to `default`; a phone that refuses or
+   * reads back anything else does not declare `location`, and a session asking for one never
+   * reaches it.
+   */
+  private async refreshLocationCapability(): Promise<void> {
+    let ok = false;
+    try {
+      await this.adb(['shell', 'appops', 'set', 'com.android.shell', 'android:mock_location', 'allow'], 10_000);
+      ok = /allow/i.test(await this.adb(['shell', 'appops', 'get', 'com.android.shell', 'android:mock_location'], 10_000));
+      await this.adb(['shell', 'appops', 'set', 'com.android.shell', 'android:mock_location', 'default'], 10_000);
+    } catch { ok = false; }
+    const listed = this.info.capabilities.includes('location');
+    if (ok && !listed) this.info.capabilities = [...this.info.capabilities, 'location'];
+    if (!ok && listed) this.info.capabilities = this.info.capabilities.filter((c) => c !== 'location');
+    if (ok) await this.restoreLocation();
+  }
+
+  /**
+   * A test provider named `gps`, which is what both `LocationManager` and Google's fused provider
+   * read on a phone. Its limits are the platform's: no altitude (the shell command has no flag for
+   * one), and an app that checks `Location.isMock()` can tell.
+   */
+  async setLocation(location: DeviceLocation | null): Promise<void> {
+    this.locationState = 'unknown';
+    const sh = (...a: string[]) => this.adb(['shell', ...a], 15_000);
+    if (!location) {
+      await sh('cmd', 'location', 'providers', 'remove-test-provider', 'gps').catch(() => { /* none was added */ });
+      await sh('appops', 'set', 'com.android.shell', 'android:mock_location', 'default');
+      this.locationState = 'default';
+      return;
+    }
+    await sh('appops', 'set', 'com.android.shell', 'android:mock_location', 'allow');
+    await sh('cmd', 'location', 'providers', 'add-test-provider', 'gps', '--supportsAltitude', '--supportsSpeed', '--supportsBearing')
+      .catch(() => { /* already added by an earlier call this session */ });
+    await sh('cmd', 'location', 'providers', 'set-test-provider-enabled', 'gps', 'true');
+    await sh('cmd', 'location', 'providers', 'set-test-provider-location', 'gps',
+      '--location', `${location.latitude},${location.longitude}`, '--accuracy', '5');
+    this.locationState = 'set';
+  }
+
+  private async restoreLocation(): Promise<void> {
+    if (!this.info.capabilities.includes('location')) return;
+    await this.setLocation(null).catch((e: unknown) => {
+      console.warn(`[physical:${this.serial}] could not remove the mock location: ${(e as Error).message}`);
+    });
+  }
+
+  async locationLeft(): Promise<string | null> {
+    if (!this.info.capabilities.includes('location')) return null;
+    return this.locationState === 'default' ? null : 'its mock location could not be removed';
   }
 
   /**

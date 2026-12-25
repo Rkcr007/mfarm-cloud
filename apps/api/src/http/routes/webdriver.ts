@@ -13,7 +13,7 @@ import { findOrCreateRun, stampSessionRun, type Run } from '../../runs.ts';
 import {
   WebDriverError, invalidSessionId, sessionNotCreated, toW3cBody, fromApiError, invalidArgument,
 } from '../webdriver/errors.ts';
-import { parseTunnelAutomationUrl, DEVICE_SETTINGS_CAPABILITY, describeDeviceSettings, type DeviceSettings } from '@mfarm/protocol';
+import { parseTunnelAutomationUrl, DEVICE_SETTINGS_CAPABILITY, describeDeviceSettings, settingsCapabilities, type DeviceSettings } from '@mfarm/protocol';
 import { callOverTunnel } from '../automation-tunnel.ts';
 import type { TunnelRegistry } from '../tunnel.ts';
 import { recordSessionEvent, recordRunEvent } from '../../executionEvents.ts';
@@ -356,7 +356,8 @@ export async function webdriverRoutes(app: FastifyInstance) {
           ...(build ? ['app-install'] : []),
           ...(caps.tunnel ? ['network-proxy'] : []),
           // Only a device whose reset is proven to undo them (ADR-0064 §5). A phone never has it.
-          ...(caps.deviceSettings ? ['device-settings'] : []),
+          // A location alone needs only `location`, which a phone may declare (ADR-0077).
+          ...(caps.deviceSettings ? settingsCapabilities(caps.deviceSettings) : []),
         ],
         /**
          * WHAT THE SUITE ASKED FOR THAT IS NOT AN ALLOCATION CONSTRAINT (migration 052).
@@ -1120,8 +1121,14 @@ export async function webdriverRoutes(app: FastifyInstance) {
     const cls = !caps.matchDeviceClass ? ''
       : caps.deviceClass === null ? ' of no device class (unprofiled)'
       : ` of class ${caps.deviceClass}`;
-    const settings = caps.deviceSettings
-      ? ' whose reset is proven to undo device settings (Cuttlefish in powerwash mode)' : '';
+    // Named by what was asked for: a location alone needs `location`, which a phone may have, and
+    // "proven to undo device settings" would send its reader looking for the wrong device.
+    const needs = caps.deviceSettings ? settingsCapabilities(caps.deviceSettings) : [];
+    const settings = [
+      needs.includes('device-settings') ? ' whose reset is proven to undo device settings (Cuttlefish in powerwash mode)' : '',
+      needs.includes('location') ? `${needs.includes('device-settings') ? ' and' : ''} that can take a location` : '',
+      needs.includes('network-shaping') ? `${needs.length > 1 ? ' and' : ''} whose network the host can shape` : '',
+    ].join('');
     return `${cls} ${build ? 'with an automation server that can install apps' : 'with an automation server'}${settings}`.trim();
   };
 
@@ -1211,7 +1218,20 @@ export async function webdriverRoutes(app: FastifyInstance) {
   ): Promise<void> {
     // The bound path chose its device without the allocator, so the allocator's filter is checked
     // again here: a device whose reset cannot undo the settings is never set up with them.
-    if (!(deviceCapabilities ?? []).includes('device-settings')) {
+    const missing = settingsCapabilities(settings).filter((c) => !(deviceCapabilities ?? []).includes(c));
+    if (missing.includes('location') && !missing.includes('device-settings')) {
+      throw sessionNotCreated(
+        `The device on session ${sessionId} cannot take a location: it does not declare \`location\`.`,
+        'no_location',
+      );
+    }
+    if (missing.includes('network-shaping') && !missing.includes('device-settings')) {
+      throw sessionNotCreated(
+        `The device on session ${sessionId} cannot have its network shaped: it does not declare \`network-shaping\`.`,
+        'no_network_shaping',
+      );
+    }
+    if (missing.length) {
       throw sessionNotCreated(
         `The device on session ${sessionId} cannot take \`${DEVICE_SETTINGS_CAPABILITY}\`: its reset is not `
         + 'proven to undo them, so the next session would inherit them.',

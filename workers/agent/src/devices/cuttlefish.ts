@@ -3,7 +3,15 @@ import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Capability, DeviceSettings } from '@mfarm/protocol';
+import type { Capability, DeviceLocation, DeviceSettings, NetworkProfile } from '@mfarm/protocol';
+import { applyShape, canShape, clearShape, presentTaps, shapeLeft, type PrivExec } from '../netshape.ts';
+
+/**
+ * Where a Cuttlefish guest is before anyone sets it: the fix its GNSS proxy reports at boot, read
+ * from the lab's guests on 2026-12-25 (`dumpsys location`: gps 37.422001,-122.084061, alt 1.6).
+ * A reset puts every device back here.
+ */
+export const CUTTLEFISH_DEFAULT_LOCATION = { latitude: 37.422001, longitude: -122.084061, altitude: 1.6 };
 import { applyDeviceSettings, settingsLeftBehind } from '../device-settings.ts';
 import type {
   DeviceBackend, DeviceControl, DeviceHealth, DeviceInfo, LogcatHandle, MediaSource,
@@ -48,6 +56,11 @@ const ORPHAN_EVIDENCE_MS = 2 * 60 * 1000;
 export interface CuttlefishOptions {
   localId: string;
   instanceNum: number;
+  /**
+   * The `sudo` that runs `tc` and `ip` for network shaping (ADR-0078), always with `-n`. Tests point
+   * it at a fake; a host without passwordless sudo simply does not declare `network-shaping`.
+   */
+  sudoPath?: string;
   /** Holds both the host tools (`bin/`) and the device images. cvd needs it named explicitly. */
   imageDir: string;
   /**
@@ -186,9 +199,9 @@ export function findFleetInstance(
   return walk(doc);
 }
 
-function run(bin: string, args: string[], cwd: string, timeoutMs = 300_000): Promise<string> {
+function run(bin: string, args: string[], cwd: string, timeoutMs = 300_000, env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { cwd });
+    const p = spawn(bin, args, { cwd, ...(env ? { env } : {}) });
     let out = '', err = '';
     const t = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(`timeout: ${bin} ${args.join(' ')}`)); }, timeoutMs);
     p.stdout.on('data', (d) => (out += d));
@@ -419,6 +432,8 @@ export class CuttlefishDevice implements DeviceControl {
     await this.refreshAbis();
     await this.refreshRecordingCapability();
     await this.refreshProxyCapability();
+    await this.refreshLocationCapability();
+    await this.refreshNetworkCapability();
 
     // In powerwash mode there is nothing to take and nothing to be stale: the reset is a first-boot
     // restore, so the whole snapshot apparatus below is skipped rather than kept warm for a path
@@ -802,11 +817,18 @@ export class CuttlefishDevice implements DeviceControl {
    * of the snapshot, and passing them again is a good way to get a confusing failure.
    */
   async resetToSnapshot(): Promise<void> {
-    if (this.opts.resetMode === 'powerwash') return this.powerwash();
-    const path = this.snapshotPath();
-    await run('cvd', this.sel('stop'), this.opts.imageDir, 60_000).catch(() => { /* already stopped */ });
-    await run('cvd', this.sel('start', `--snapshot_path=${path}`, '--daemon'), this.opts.imageDir, 120_000);
-    await this.waitForBoot(60_000);
+    if (this.opts.resetMode === 'powerwash') await this.powerwash();
+    else {
+      const path = this.snapshotPath();
+      await run('cvd', this.sel('stop'), this.opts.imageDir, 60_000).catch(() => { /* already stopped */ });
+      await run('cvd', this.sel('start', `--snapshot_path=${path}`, '--daemon'), this.opts.imageDir, 120_000);
+      await this.waitForBoot(60_000);
+    }
+    // HOST-SIDE STATE OUTLIVES THE GUEST (ADR-0077). The GNSS proxy is a host process and a
+    // powerwash does not restart it, so the last session's location would still be the next one's.
+    await this.restoreLocation();
+    // The same for a network shape (ADR-0078): it is on the host's taps, which no guest reset touches.
+    await this.clearNetwork();
   }
 
   /**
@@ -1040,6 +1062,105 @@ export class CuttlefishDevice implements DeviceControl {
     const offered = this.info.capabilities.includes('device-settings');
     if (settings && !offered) this.info.capabilities = [...this.info.capabilities, 'device-settings'];
     if (!settings && offered) this.info.capabilities = this.info.capabilities.filter((c) => c !== 'device-settings');
+  }
+
+  /* ------------------------------------------------------------------ location (ADR-0077) */
+
+  /**
+   * Where the location is: `default` once the device was put back at its own, `set` while a session
+   * holds one, `unknown` when a write failed and nobody can say. Only `default` passes a reset.
+   */
+  private locationState: 'default' | 'set' | 'unknown' = 'unknown';
+
+  /** `cvd_update_location` ships in the cvd host package, beside `record_cvd`. */
+  private updateLocationPath(): string {
+    return join(this.opts.imageDir, 'bin', 'cvd_update_location');
+  }
+
+  private async refreshLocationCapability(): Promise<void> {
+    const has = await stat(this.updateLocationPath()).then(() => true).catch(() => false);
+    const listed = this.info.capabilities.includes('location');
+    if (has && !listed) this.info.capabilities = [...this.info.capabilities, 'location'];
+    if (!has && listed) this.info.capabilities = this.info.capabilities.filter((c) => c !== 'location');
+    // An agent that restarted cannot know what its last run left set: put it back now.
+    if (has) await this.restoreLocation();
+  }
+
+  /**
+   * Tell the device's GNSS proxy where it is.
+   *
+   * THE GROUP'S OWN HOME, NOT THE USER'S. Each device here is its own cvd group with a HOME under
+   * `/var/tmp/cvd/<uid>/<id>/home`; the tool reads the instance's config from `$HOME/cuttlefish`,
+   * and with the user's HOME it reads a stale config and fails with "Failed to send gps location
+   * data" (measured on the lab, 2026-12-25). With the group's HOME it reaches the right proxy port.
+   */
+  async setLocation(location: DeviceLocation | null): Promise<void> {
+    const at = location ?? CUTTLEFISH_DEFAULT_LOCATION;
+    const instanceDir = (await this.findExisting())?.instanceDir;
+    const home = instanceDir?.split('/cuttlefish/instances/')[0];
+    this.locationState = 'unknown';
+    await run(this.updateLocationPath(), [
+      `--instance_num=${this.opts.instanceNum}`,
+      `--latitude=${at.latitude}`, `--longitude=${at.longitude}`,
+      `--elevation=${at.altitude ?? CUTTLEFISH_DEFAULT_LOCATION.altitude}`,
+    ], this.opts.imageDir, 30_000, home && home !== instanceDir ? { ...process.env, HOME: home } : undefined);
+    this.locationState = location ? 'set' : 'default';
+  }
+
+  /** Put the default back, and remember whether that worked; never throws (a reset must finish). */
+  private async restoreLocation(): Promise<void> {
+    if (!this.info.capabilities.includes('location')) return;
+    await this.setLocation(null).catch((e: unknown) => {
+      console.warn(`[cuttlefish] ${this.info.localId}: could not put the location back: ${(e as Error).message}`);
+    });
+  }
+
+  async locationLeft(): Promise<string | null> {
+    if (!this.info.capabilities.includes('location')) return null;
+    return this.locationState === 'default'
+      ? null
+      : 'its location could not be put back to the default, so the last session\'s may still be in force';
+  }
+
+  /* ------------------------------------------------------------------ network (ADR-0078) */
+
+  /** This device's host interfaces, found at start. Empty means it cannot be shaped. */
+  private taps: string[] = [];
+
+  private priv: PrivExec = (args) => run(this.opts.sudoPath ?? 'sudo', ['-n', ...args], process.cwd(), 15_000);
+
+  /**
+   * Declared only when this host can actually shape this device's taps, which is found by trying:
+   * a host without passwordless `tc`, or without the `ifb` module, says nothing it cannot do. Any
+   * shape a crashed agent left is taken off here, before the device is offered to anyone.
+   */
+  private async refreshNetworkCapability(): Promise<void> {
+    const taps = await presentTaps(this.priv, this.opts.instanceNum).catch(() => []);
+    const ok = await canShape(this.priv, taps);
+    this.taps = ok ? taps : [];
+    const listed = this.info.capabilities.includes('network-shaping');
+    if (ok && !listed) this.info.capabilities = [...this.info.capabilities, 'network-shaping'];
+    if (!ok && listed) this.info.capabilities = this.info.capabilities.filter((c) => c !== 'network-shaping');
+    if (ok) await this.clearNetwork();
+  }
+
+  async setNetwork(profile: NetworkProfile | null): Promise<void> {
+    if (!this.taps.length) throw new Error(`${this.info.localId}: this host cannot shape the device's network`);
+    if (!profile || profile.name === 'none') await clearShape(this.priv, this.taps);
+    else await applyShape(this.priv, this.taps, profile);
+  }
+
+  /** Never throws: a reset must finish, and `networkLeft` is what says whether this worked. */
+  private async clearNetwork(): Promise<void> {
+    if (!this.taps.length) return;
+    await clearShape(this.priv, this.taps).catch((e: unknown) => {
+      console.warn(`[cuttlefish] ${this.info.localId}: could not take the network shape off: ${(e as Error).message}`);
+    });
+  }
+
+  async networkLeft(): Promise<string | null> {
+    if (!this.taps.length) return null;
+    return shapeLeft(this.priv, this.taps);
   }
 
   /** One `adb shell` command, argv only (ADR-0064 §5's settings). */

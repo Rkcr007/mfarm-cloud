@@ -395,6 +395,17 @@ export class ControlPlaneClient {
     return typeof payload.warning === 'string' ? { ...payload.action, warning: payload.warning } : payload.action;
   }
 
+  /**
+   * Set the device a session holds up mid-session — a location today (ADR-0077). Queued like an
+   * install; the worker applies it on its next heartbeat and undoes it when the session ends.
+   */
+  async setDeviceSettings(sessionId: string, settings: Record<string, unknown>): Promise<{ action: ActionSummary; message: string }> {
+    const res = await this.request('POST', `/v1/sessions/${encodeURIComponent(sessionId)}/device-settings`, { body: settings });
+    const payload = res.body as { action?: ActionSummary; message?: string };
+    if (!payload?.action?.id) throw new TransportError(`Malformed device-settings response: ${snippet(res.text)}`, 1);
+    return { action: payload.action, message: typeof payload.message === 'string' ? payload.message : 'queued' };
+  }
+
   async getAction(actionId: string): Promise<ActionSummary> {
     const res = await this.request('GET', `/v1/app-actions/${encodeURIComponent(actionId)}`);
     const payload = res.body as { action?: ActionSummary };

@@ -71,6 +71,10 @@ case "$verb" in
     echo "Success"
     ;;
   shell)
+    echo "$*" >> "${statePath}.shell"
+    case "$*" in
+      *"android:mock_location"*) [ -f "${statePath}.appopsfail" ] && { echo "Security exception: no mock" >&2; exit 1; } ;;
+    esac
     case "$*" in
       *"list packages"*) sed 's/^/package:/' "$state" ;;
       *"settings get global verifier_verify_adb_installs"*) cat "${statePath}.verify" 2>/dev/null || echo null ;;
@@ -98,6 +102,8 @@ exit 0
 beforeEach(async () => {
   await setPackages(['com.owner.bank', 'com.owner.chat']);
   await rm(ledgerPath, { force: true });
+  await rm(`${statePath}.shell`, { force: true });
+  await rm(`${statePath}.appopsfail`, { force: true });
 });
 
 after(async () => {
@@ -271,5 +277,54 @@ describe('the install-verification setting', () => {
     await writeFile(`${statePath}.verify`, '1\n');
     await device().restoreInstallVerification();
     assert.equal((await readFile(`${statePath}.verify`, 'utf8')).trim(), '1');
+  });
+});
+
+/**
+ * ADR-0077: a mock location is a per-session mutation of somebody's phone, so the release takes it
+ * away — and a phone whose release could not take it away says so, which keeps it out of the pool.
+ */
+describe('a mock location does not outlive the session', () => {
+  const shellCalls = async (): Promise<string[]> =>
+    (await readFile(`${statePath}.shell`, 'utf8').catch(() => '')).split('\n').filter(Boolean);
+  const withLocation = () => {
+    const d = device();
+    d.info.capabilities = [...d.info.capabilities, 'location'];
+    return d;
+  };
+
+  test('setting one installs a gps test provider at exactly that point', async () => {
+    const d = withLocation();
+    await d.setLocation({ latitude: 12.9716, longitude: 77.5946 });
+    const calls = await shellCalls();
+    assert.ok(calls.includes('appops set com.android.shell android:mock_location allow'));
+    assert.ok(calls.some((c) => /add-test-provider gps/.test(c)));
+    assert.ok(calls.includes('cmd location providers set-test-provider-location gps --location 12.9716,77.5946 --accuracy 5'));
+    assert.match((await d.locationLeft())!, /could not be removed/, 'a location in force is not a clean phone');
+  });
+
+  test('the release removes the provider and hands mock_location back to the default', async () => {
+    const d = withLocation();
+    await d.setLocation({ latitude: 48.8566, longitude: 2.3522 });
+    await d.resetToSnapshot();
+    const calls = await shellCalls();
+    const removed = calls.lastIndexOf('cmd location providers remove-test-provider gps');
+    const restored = calls.lastIndexOf('appops set com.android.shell android:mock_location default');
+    assert.ok(removed > -1 && restored > removed, 'remove the provider, then take the permission back');
+    assert.equal(await d.locationLeft(), null);
+  });
+
+  test('a release that could not take it back says so and still finishes', async () => {
+    const d = withLocation();
+    await d.setLocation({ latitude: 48.8566, longitude: 2.3522 });
+    await writeFile(`${statePath}.appopsfail`, '');
+    await d.resetToSnapshot();
+    assert.match((await d.locationLeft())!, /could not be removed/,
+      'the agent reads this after the reset and withholds the phone (settingsAfterReset)');
+  });
+
+  test('a phone with no location capability is never touched', async () => {
+    await device().resetToSnapshot();
+    assert.ok(!(await shellCalls()).some((c) => /mock_location|test-provider/.test(c)));
   });
 });
