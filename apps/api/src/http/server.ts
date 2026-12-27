@@ -44,6 +44,7 @@ import { GIT_SHA, BUILT_AT, shortSha } from '../version.ts';
 import type { Pool } from 'pg';
 import { TunnelRegistry, attachTunnel } from './tunnel.ts';
 import { CustomerTunnelRegistry, mountCustomerTunnel } from './customer-tunnel.ts';
+import { mountBidi } from './bidi.ts';
 import { makeProxyRouter } from './proxy-router.ts';
 import { aiRoutes, aiTestRoutes } from './routes/ai.ts';
 import { aiSecretRoutes } from './routes/ai-secrets.ts';
@@ -465,6 +466,9 @@ export async function buildServer(opts: ServerOptions = {}): Promise<FastifyInst
     app.tunnels,
     mountCustomerTunnel(app, app.customerTunnels),
     makeProxyRouter(app, app.customerTunnels),
+    // ADR-0069: a Vibium client drives a device. Every command it sends is a hub request made with
+    // app.inject, so the hub must be registered by the time a socket sends one; it is, below.
+    mountBidi(app),
   );
   app.addHook('onClose', async () => { app.customerTunnels.closeAll(); });
   app.decorate('secureCookies', opts.secureCookies ?? false);

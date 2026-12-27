@@ -8,6 +8,7 @@ import {
   type TunnelChannelKind, type TunnelFrame,
 } from '@mfarm/protocol';
 import { authenticate } from '../auth.ts';
+import { BIDI_PATH } from './bidi.ts';
 
 /**
  * The control plane's end of the data-plane tunnel.
@@ -431,6 +432,9 @@ export function attachTunnel(
   /** Where an agent-opened `proxy` channel goes. Absent means proxy channels are refused, which is
    *  the honest answer for a control plane with no customer tunnels mounted. */
   proxyRouter?: (o: ProxyOpen) => void | Promise<void>,
+  /** The Vibium endpoint's upgrade handler (ADR-0069), for `BIDI_PATH` only. It authenticates the
+   *  socket itself and always takes or refuses it, so nothing falls through to the 404 below. */
+  bidiUpgrade?: (req: IncomingMessage, socket: Duplex, head: Buffer) => void,
 ): void {
   if (proxyRouter) registry.setProxyRouter(proxyRouter);
   const agentWss = new WebSocketServer({ noServer: true, maxPayload: TUNNEL_MAX_FRAME_BYTES });
@@ -514,6 +518,11 @@ export function attachTunnel(
           registry.attach(principal.hostId, ws, app.log, principal.fleet);
         });
       }).catch(() => refuse(socket, '500 Internal Server Error'));
+      return;
+    }
+
+    if (bidiUpgrade && path === BIDI_PATH) {
+      bidiUpgrade(req, socket, head);
       return;
     }
 

@@ -7074,3 +7074,31 @@ when the feature is broken. See issues 37 and 38.
       tree (cheerio/parse5/css-what/minimatch) and have no fix upstream yet. `engines` now says
       Node ≥ 22.12, which v10 needs; `ci-example.yml` already uses Node 22.
     - Supersedes Dependabot PRs #464–#469 and #479–#483.
+
+233. **A VIBIUM CLIENT DRIVES A FARM DEVICE (ADR-0069, ACCEPTED AND BUILT).** 2026-12-26. No migration.
+    - `apps/api/src/http/bidi.ts` serves `wss://<farm>/bidi/session`.
+      - `tunnel.ts` gives it the upgrade for that path, before the customer tunnel and the 404.
+      - The key must be in the `Authorization` header; a cookie is never read.
+      - Each command is a hub request made with `app.inject`: allocation, quota, metering, evidence
+        and release are the hub's.
+      - One socket holds one session. Closing it ends the session, and a session that arrives after
+        the close is released.
+      - The queue is held at 50 s, under Vibium's 60 s. A socket idle for 5 minutes is closed.
+      - Limits: 64 upgrades authenticating, 1 MiB per frame, and `orgs.max_concurrent` + 2 sockets
+        per org.
+      - Parameters are never logged.
+      - Metrics: `mfarm_bidi_sockets`, and `mfarm_bidi_commands_total{method,outcome}`, where an
+        unknown method is counted as `other`.
+    - On a stopped farm (ADR-0081), a failed `session.new` names the host that is starting and says
+      to run `vibium start` again. It starts the host if the sweep has not yet.
+    - Tests: `bidi.test.ts`, 13, against a listening server with a real `ws` client and a stub
+      Appium. Mutations caught:
+      - a late session not released;
+      - a mouse left as a mouse;
+      - parameters logged;
+      - no socket cap;
+      - no cold-farm note.
+    - The local test database was at migration 093 while main was at 099. `http.test.ts` failed with
+      500s until `npm run migrate` was run; that was the database, not this change.
+    - Not yet watched on the farm: the real Vibium CLI against `wss://farm.mfarm.app/bidi/session`.
+      It needs the lab started and a temporary key (owner steps).

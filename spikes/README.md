@@ -159,7 +159,8 @@ each new tree.
 - The two lab devices are different sizes (720×1348 and 1080×2340).
 
 `vibium map`, `a11y-tree` and `click "<text>"` need page scripts, and fail on any phone, Roadie
-included. The hosted version this argues for is ADR-0069.
+included. The hosted version this argued for is ADR-0069, built in `apps/api/src/http/bidi.ts`;
+the bridge stays as a way to drive a farm from a laptop without the hosted path.
 
 ---
 

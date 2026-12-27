@@ -1,6 +1,7 @@
 # ADR-0069 — a Vibium client drives a farm device over WebDriver BiDi
 
-**Status:** Proposed · 2026-12-25 · not built · no migration · the spike behind it
+**Status:** Accepted · 2026-12-26 (proposed 2026-12-25) · no migration · built in
+`apps/api/src/http/bidi.ts`, tested in `apps/api/test/bidi.test.ts` · the spike behind it
 (`spikes/vibium-bidi/`) ran the real Vibium CLI against a lab Cuttlefish device
 
 ## Context
@@ -119,6 +120,26 @@ The hub's per-org limit still governs the commands, because each one is a hub re
 **8. It is measured.** `mfarm_bidi_sockets` counts open sockets. `mfarm_bidi_commands_total` counts
 commands by method and outcome, with `unknown command` as its own outcome, so a method Vibium starts
 sending shows up there.
+
+## As built
+
+- `http/bidi.ts` holds the dialect (pure, and unit-tested) and the socket. `tunnel.ts` hands it the
+  upgrade for `BIDI_PATH` before the customer tunnel and the 404.
+- A caller's own `mfarm:queueTimeoutSeconds` is honoured below 50 and held at 50 above it.
+- **A stopped farm (ADR-0081, which landed between the proposal and the build).** The hub's
+  50 s wait creates a QUEUED session, and the farm's sweep starts a host for it. A host takes about
+  8 minutes, far past Vibium's 60 s, so `session.new` still fails. Its message then says which host is
+  starting, how long it will take, and to run `vibium start` again. If the sweep has not reached the
+  region yet, this starts the host itself, as `POST /v1/sessions` does. The REST sentence ("the
+  session starts by itself") is not used, because here nothing would start it.
+- `MFARM_BIDI_IDLE_MS` winds the 5-minute idle close. It is read when a socket opens, not at import.
+- The tests run against a listening server with a real `ws` client, because what this owns is a
+  socket's lifecycle and `app.inject` has no socket to close. Mutations they catch:
+  - a late session not released;
+  - a mouse left as a mouse;
+  - parameters in a log line;
+  - no per-org socket cap;
+  - a cold farm's failure with no note.
 
 ## What was rejected
 

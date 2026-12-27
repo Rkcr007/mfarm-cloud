@@ -490,6 +490,15 @@ export const reaperFailures = c(
 );
 export const reaperExpired = c('mfarm_reaper_sessions_expired_total', 'Sessions expired by the reaper.');
 export const reaperPromoted = c('mfarm_reaper_sessions_promoted_total', 'Queued sessions promoted by the reaper.');
+
+/** ADR-0069: Vibium clients on `/bidi/session`. Set in-process by `http/bidi.ts`, never from the DB. */
+export const bidiSockets = g('mfarm_bidi_sockets', 'WebDriver BiDi (Vibium) connections open on this instance.');
+export const bidiCommands = c(
+  'mfarm_bidi_commands_total',
+  'WebDriver BiDi commands answered. `method` is one this endpoint serves or `other`, never the name a ' +
+    'client sent, so a client cannot mint series; `outcome` is ok, error or unknown_command.',
+  ['method', 'outcome'],
+);
 export const reaperDuration = registry.register(
   new Histogram('mfarm_reaper_duration_seconds', 'Reaper sweep duration.', [], [0.01, 0.05, 0.1, 0.5, 1, 5, 15]),
 );
